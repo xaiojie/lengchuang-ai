@@ -13,6 +13,7 @@ import {
 import {
   clearSubmittedDraft,
   emptyDraft,
+  homeInteractive,
   readDraft,
   readDraftModel,
   requestIdFor,
@@ -186,6 +187,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
   }, []);
 
   useEffect(() => {
+    document.dispatchEvent(new Event(homeInteractive));
     let active = true;
     const refreshUser = () => {
       void ensureSession()

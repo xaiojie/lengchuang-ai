@@ -3,6 +3,31 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
 
+test("the native landing form preserves early input and model through sign-in navigation, reload and hydration", async t => {
+  const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
+  const browser = await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
+  const chunks = /\/_next\/static\/.*\.js(?:\?|$)/;
+  await context.route(chunks, route => route.abort());
+  const page = await context.newPage();
+  const input = page.getByLabel("描述你想创建的网页"), picker = page.getByLabel("生成模型");
+  const draft = "  先输入两行需求。\n在客户端加载前打开登录。  ";
+  const model = "openai:gpt-4.1-mini";
+  await page.goto(base);
+  await input.fill(draft); await picker.selectOption(model);
+  await page.getByRole("link",{name:"登录",exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get("next"),"/");
+  await page.getByRole("link",{name:"返回首页"}).click();
+  assert.equal(await input.inputValue(),draft); assert.equal(await picker.inputValue(),model);
+  await page.reload();
+  assert.equal(await input.inputValue(),draft); assert.equal(await picker.inputValue(),model);
+  await context.unroute(chunks);
+  const hydrated = page.waitForResponse(response => new URL(response.url()).pathname === "/api/models");
+  await page.reload(); await hydrated;
+  assert.equal(await input.inputValue(),draft); assert.equal(await picker.inputValue(),model);
+});
+
 // Run against the production build; Vinext's development router behaves differently.
 test("a visitor can open account pages from the built site and retain the project", async t => {
   const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";

@@ -3,6 +3,47 @@ const modelKey = "lc-home-model";
 let memoryModel = "";
 let modelMemoryOnly = false;
 const requestKey = "lc-home-request";
+export const homeInteractive = "lc:home-interactive";
+
+// The native form and account links work as soon as the server HTML is parsed. Capture edits
+// in that interval and restore the controls before React takes over the same session keys.
+export const earlyDraftScript = `(() => {
+  let storage;
+  try { storage = window.sessionStorage; } catch { return; }
+  const draftKey = ${JSON.stringify(draftKey)}, modelKey = ${JSON.stringify(modelKey)};
+  const events = new AbortController();
+  const listen = {capture:true, signal:events.signal};
+  function capture(event) {
+    const field = event.target;
+    const key = field.id === "lc-prompt" ? draftKey : field.name === "modelChoice" && field.form?.id === "create" ? modelKey : "";
+    if (!key) return;
+    try { if (field.value) storage.setItem(key, field.value); else storage.removeItem(key); } catch {}
+  }
+  function accountLink(event) {
+    const link = event.target.closest?.(".mk-actions a");
+    if (link && (link.pathname === "/login" || link.pathname === "/register") && document.getElementById("lc-prompt")?.value.trim()) {
+      link.search = "?next=%2F";
+    }
+  }
+  document.addEventListener("input", capture, listen);
+  document.addEventListener("change", capture, listen);
+  document.addEventListener("click", accountLink, listen);
+  function restore() {
+    const form = document.getElementById("create");
+    if (!form?.querySelector("button[type=submit]")) return;
+    observer.disconnect();
+    const field = form.elements.namedItem("prompt"), select = form.elements.namedItem("modelChoice");
+    try {
+      if (!field.value) field.value = storage.getItem(draftKey) || "";
+      const model = storage.getItem(modelKey);
+      if (model && Array.from(select.options).some(option => option.value === model)) select.value = model;
+    } catch {}
+  }
+  const observer = new MutationObserver(restore);
+  observer.observe(document.body, {childList:true, subtree:true});
+  restore();
+  document.addEventListener(${JSON.stringify(homeInteractive)}, () => { observer.disconnect(); events.abort(); }, {once:true});
+})();`;
 const listeners = new Set<() => void>();
 let memoryDraft = "";
 let memoryOnly = false;
