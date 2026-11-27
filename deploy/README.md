@@ -26,7 +26,7 @@ deploy/release.sh runner 20261127-02
 1. 在私有测试库验证迁移，使用模拟供应商运行两个账号的八任务验收。生产构建使用 `LC_BUILD_ONLY=1`，对应标签下的主站镜像包含完整的 MySQL 迁移脚本。
 2. 执行 `public-window.sh prepare 20261127-03`，在回环 18756 端口启动旧版公开页服务。其数据库账号仅可读取公开指针和版本，服务会逐一比对已发布网页。用 `check-legacy-drain.sh` 检查旧队列和真正运行的 Harness 轮次。将候选的 `routes-public-window.conf` 安装到服务器部署目录后，执行 `public-window.sh enter` 暂停工作台写入，复查当前任务已收尾。现有作品由只读服务持续提供。
 3. 运行仓库中的 `scripts/verify-server-backup.sh`。它在服务器私有目录备份数据库、连接配置、工作文件和已有的独立工作盘，实际恢复到独立位置并校验。新版本的工作盘应先释放挂载。使用候选镜像的 `scripts/verify-migration-state.mjs` 在迁移前记录原始字段摘要，再运行 `scripts/migrate-mysql.mjs`，最后传入先前的摘要文件逐表比对。各命令使用生产主站的数据库连接。
-4. 从候选目录的 `activate.sh` 依次切换生成服务和主站。验证迁移重复运行、旧项目和现有作品链接，创建 `/srv/lengchuang-ai/config/threads-live` 标记，再执行 `public-window.sh leave` 开放工作台。已启用的站点可切回经过测试、同样支持多对话的主站镜像。
+4. 从候选目录的 `activate.sh` 依次切换生成服务和主站。验证迁移重复运行、旧项目和现有作品链接，创建 `/srv/lengchuang-ai/config/threads-live` 标记，再执行 `public-window.sh leave` 开放工作台。发布脚本等待本域名的 HTTPS 工作台实际返回 200 后报告就绪。随后从外网复核官网、工作台及旧作品。已启用的站点可切回经过测试、同样支持多对话的主站镜像。
 5. 如需退回旧版公开页服务，执行 `public-window.sh enter`。工作台在这个窗口内显示维护提示，已发布的作品沿用原网址。恢复编辑时启用兼容多对话的镜像并执行 `public-window.sh leave`。旧共享生成器的数据目录用于历史恢复。
 
 主站的 `LC_QUEUE_SLOTS` 控制总名额，`LC_QUEUE_USER_SLOTS` 控制每个账号的名额。两个变量默认均为 2。排队候选优先考虑占用较少、等待较久的账号。单个账号也可同时运行不同项目或不同对话。`LC_QUEUE_SINCE` 使用首次迁移的既有分界，供后台轮询和旧任务归档共用。运维日志中的项目、对话和任务 ID 可将排队时间、生成耗时与用量记录关联起来。

@@ -47,8 +47,21 @@ if [[ ${1:-} == publish && $# == 1 ]]; then
     mv -Tf "$next/routes.enabled" routes.enabled
     exit 1
   fi
-  echo "Published HTTPS routes."
-  exit 0
+  # Nginx acknowledges reload before its new workers begin serving requests.
+  site=lengchuang.papaclaoud.top
+  for _ in {1..20}; do
+    code=$(curl --noproxy '*' --resolve "$site:443:127.0.0.1" -s -o /dev/null -w '%{http_code}' \
+      --max-time 3 "https://$site/workspace" || :)
+    if [[ $code == 200 ]]; then echo "Published HTTPS routes. The studio is ready."; exit 0; fi
+    sleep 1
+  done
+  if [[ $previous != routes-live.conf ]]; then
+    ln -s "$previous" "$next/routes.enabled"
+    mv -Tf "$next/routes.enabled" routes.enabled
+    nginx -t && nginx -s reload
+  fi
+  echo "Public HTTPS studio did not become ready in the release window." >&2
+  exit 1
 fi
 service=${1:-}
 tag=${2:-}
