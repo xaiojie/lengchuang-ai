@@ -1,0 +1,12 @@
+# 私有服务器验收
+
+`multiuser.mjs` 使用浏览器、真实的主站和官方 Harness 容器验证完整流程。`provider.mjs` 仅装入测试主站进程，代替供应商返回工具调用流。每项任务会实际写出自己的便签网页。测试需要服务器上的独立 MySQL 测试库、两个运行名额和每账号一个名额。
+
+当前测试栈位于 `sub2api-US:/srv/lengchuang-ai/staging/multiuser`。18754 是仅绑定回环的测试站入口。它将网页请求转发到 18755 的测试主站，将原生会话转发到 18665 的测试生成器。三者共用测试站 origin。模型调用使用测试账号临时生成的模拟凭据。平台接口单元测试会清理自己的测试记录，使用与这套整机环境不同的 MySQL 测试库。
+
+1. 让测试主站加载候选构建，使用独立的测试数据库和测试签名，并以 `NODE_OPTIONS=--import=/fixture/provider.mjs` 加载模拟供应商。将本目录的 `provider.mjs` 挂在该路径，同时挂载测试栈的 `fixture/signals` 目录。确认测试主站容器名为 `lc-multiuser-stage-web`、镜像名以 `lengchuang-stage-web:` 开头。
+2. 启动测试管理服务和测试生成器。此次部署中两者分别为 `lengchuang-units-staging.service` 和 `lc-broker-stagemulti`。使用 SSH 将本机的 127.0.0.1:18754 转发到服务器相同端口。
+   先运行 `APP_BASE_URL=http://127.0.0.1:18754 PLAYWRIGHT_CHANNEL=chrome node --test --test-concurrency=1 tests/browser/*.mjs`。这样各测试文件依次使用转发连接，同一用例中的八个标签页仍并行打开。
+3. 在仓库执行 `PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs`。它创建两名测试用户和八项任务，在模型请求等待期间重启测试主站。随后检查账号权限、双方草稿、固定公开地址、数据保留和源码 ZIP，并离线打开导出的 HTML。最后它重启一个正在生成的测试工作容器，核对另一名用户的任务继续完成以及两边的实际用量。
+   需要验收服务回滚时，先准备好名为 `lc-multiuser-stage-fallback`、可写入同一测试库的上一版容器，并在命令前设置 `LC_STAGE_ROLLBACK_PROBE=1`。脚本会切换到上一版，读取原对话，保存两份有冲突的修改，再返回候选版验证草稿、公开页和便签。整机测试会重启服务，应在普通浏览器回归结束后单独执行。
+4. 完成后运行测试栈目录里的 `stop-broker.sh` 释放测试运行名额和挂载，再关闭测试主站及其转发。服务端保留测试数据与镜像以便复验。

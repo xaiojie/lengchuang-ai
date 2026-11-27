@@ -126,6 +126,7 @@ async function boot(withLocalKey, mounted = false) {
   child = spawn(process.execPath, [fileURLToPath(new URL("./start.mjs", import.meta.url))], {
     env: {
       PATH: process.env.PATH, LANG: "en_US.UTF-8", HOME: safeHome,
+      NARB_DISABLE_NATIVE_CACHE: "1",
       ...(process.env.NODE_PATH && { NODE_PATH: process.env.NODE_PATH }), DSH_HOME: join(root, "state"),
       DSH_TELEMETRY_MODE: "DISABLED", LC_WORKSPACE: join(root, "workspace"), LC_PROJECT_ID: projectId,
       LC_PROJECT_TOKEN: token, LC_PUBLIC_ORIGIN: origin, LC_PORT: String(port),
