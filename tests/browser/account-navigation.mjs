@@ -37,3 +37,30 @@ test("a visitor can open account pages from the built site and retain the projec
   assert.equal(await page.locator(".project-card").first().getAttribute("href"), new URL(project).pathname);
   assert.deepEqual(errors, []);
 });
+
+test("native forms start a project and post credentials before client scripts load", async t => {
+  const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto(base);
+  const prompt = "网页原文\n下一行";
+  await page.getByLabel("描述你想创建的网页").fill(prompt);
+  await page.getByRole("button", { name: "开始创作" }).click();
+  await page.waitForURL(/\/workspace\/[a-f0-9-]+$/);
+  const project = new URL(page.url());
+  const apiPath = base + "/api/projects/" + project.pathname.split("/").pop();
+  assert.equal((await (await context.request.get(apiPath)).json()).messages[0].content, prompt);
+  await page.goto(base + "/register?next=" + encodeURIComponent(project.pathname));
+  const email = "native-" + randomUUID() + "@example.invalid";
+  await page.getByLabel("邮箱", { exact: true }).fill(email);
+  await page.getByLabel("密码", { exact: true }).fill(randomBytes(24).toString("hex"));
+  const request = page.waitForRequest(r => r.url().includes("/auth/register"));
+  await page.getByRole("button", { name: "注册并继续" }).click();
+  assert.equal((await request).method(), "POST");
+  assert.equal(new URL((await request).url()).search, "");
+  await page.waitForURL(project.href);
+  assert.equal((await (await context.request.get(base + "/api/session")).json()).user.email, email);
+  assert.equal((await (await context.request.get(apiPath)).json()).messages[0].content, prompt);
+});

@@ -39,13 +39,7 @@ function mediaType(request: Request): string {
   return request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
 }
 
-export async function readObject(
-  request: Request,
-  maxBytes = 100_000,
-): Promise<Record<string, unknown>> {
-  if (mediaType(request) !== "application/json") {
-    throw new ApiError(415, "请使用 JSON 格式提交请求。");
-  }
+export async function readText(request: Request, maxBytes: number): Promise<string> {
   const tooLarge = () => new ApiError(413, "提交内容过长，请缩短后重试。");
   if (Number(request.headers.get("Content-Length")) > maxBytes) throw tooLarge();
   const reader = request.body?.getReader();
@@ -67,8 +61,14 @@ export async function readObject(
   } finally {
     reader.releaseLock();
   }
+  return data + decoder.decode();
+}
+
+export async function readObject(request: Request, maxBytes = 100_000): Promise<Record<string, unknown>> {
+  if (mediaType(request) !== "application/json") throw new ApiError(415, "请使用 JSON 格式提交请求。");
+  const text = await readText(request, maxBytes);
   try {
-    const payload: unknown = JSON.parse(data + decoder.decode());
+    const payload: unknown = JSON.parse(text);
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       return payload as Record<string, unknown>;
     }

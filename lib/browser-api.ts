@@ -26,9 +26,3 @@ export function errorText(error: unknown) {
   if (error instanceof RequestError) return error.message;
   return "网络连接中断，请重新尝试。";
 }
-
-export function validDestination(value: string | null): string {
-  if (value === "/" || value === "/workspace") return value;
-  if (value && /^\/workspace\/[A-Za-z0-9_-]{1,80}$/.test(value)) return value;
-  return "";
-}

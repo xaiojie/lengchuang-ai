@@ -100,11 +100,11 @@ function ProcessSection() {
 
 class CreationError extends Error {}
 
-export function LandingPage() {
+export function LandingPage({ formId, initialError }: { formId: string; initialError: string }) {
   const draft = useSyncExternalStore(subscribeToDraft, readDraft, emptyDraft);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<{ message: string; invalid?: boolean } | null>(null);
+  const [error, setError] = useState<{ message: string; invalid?: boolean } | null>(initialError ? {message: initialError} : null);
   const input = useRef<HTMLTextAreaElement>(null);
   const ime = useRef({ active: false, endedAt: Number.NEGATIVE_INFINITY });
   const touchInput = useRef(false);
@@ -231,10 +231,11 @@ export function LandingPage() {
               <p><span>用中文描述你想做的网页或工具，</span><span>在工作台里继续和 AI 对话。</span></p>
             </div>
             <div className="lc-prompt-area">
-              <form id="create" className="lc-composer" onSubmit={startProject} noValidate aria-busy={creating}>
+              <form id="create" method="post" action="/start" className="lc-composer" onSubmit={startProject} noValidate aria-busy={creating}>
                 <label htmlFor="lc-prompt" className="lc-sr-only">描述你想创建的网页</label>
                 <span id="lc-keyboard-hint" className="lc-sr-only">桌面键盘按 Enter 开始创作，按 Shift + Enter 换行。</span>
-                <textarea id="lc-prompt" ref={input} value={draft} maxLength={8000} rows={2} readOnly={creating}
+                <input type="hidden" name="requestId" value={formId} />
+                <textarea name="prompt" id="lc-prompt" ref={input} value={draft} maxLength={8000} rows={2} readOnly={creating}
                   placeholder="例如，给我的咖啡馆做一个网页，展示本周菜单和门店位置…"
                   aria-invalid={error?.invalid || undefined}
                   aria-describedby={error ? "lc-keyboard-hint lc-create-error" : "lc-keyboard-hint"}

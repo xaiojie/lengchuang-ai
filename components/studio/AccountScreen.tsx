@@ -2,7 +2,8 @@
 
 import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Eye, EyeOff, ExternalLink } from "lucide-react";
-import { api, errorText, validDestination } from "@/lib/browser-api";
+import { api, errorText } from "@/lib/browser-api";
+import { validDestination } from "@/lib/destination";
 import { Brand } from "./Brand";
 import "./studio.css";
 
@@ -18,12 +19,12 @@ function listenNavigation(change: () => void) {
   return () => window.removeEventListener("popstate", change);
 }
 
-export function AccountScreen({ mode }: { mode: "login" | "register" }) {
+export function AccountScreen({ mode, initialNext, initialError }: { mode: "login" | "register"; initialNext: string; initialError: string }) {
   const registering = mode === "register";
-  const next = useSyncExternalStore(listenNavigation, destination, () => "/workspace");
+  const next = useSyncExternalStore(listenNavigation, destination, () => initialNext);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
   const lock = useRef(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -50,7 +51,8 @@ export function AccountScreen({ mode }: { mode: "login" | "register" }) {
         <div className="account-form-wrap">
           <h1>{registering ? "创建棱创AI账号" : "欢迎回来"}</h1>
           <p>{registering ? "用邮箱保存你的项目，随时回来继续创作。" : "登录棱创AI，继续你的网页项目。"}</p>
-          <form onSubmit={submit} className="account-form">
+          <form method="post" action={"/auth/" + mode} onSubmit={submit} className="account-form">
+            <input type="hidden" name="next" value={next} />
             <label htmlFor="email">邮箱</label>
             <input id="email" name="email" type="email" placeholder="you@example.com" autoComplete="email" inputMode="email" autoCapitalize="none" maxLength={254} required />
             <label htmlFor="password">密码</label>
