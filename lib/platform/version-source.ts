@@ -1,0 +1,18 @@
+import type { PlatformDatabase } from "@/db";
+import { normalizeBundle, type WebBundle } from "@/shared/web-bundle.mjs";
+import { ApiError } from "./http";
+
+export async function readBundle(db: PlatformDatabase, projectId: string, versionId: string): Promise<WebBundle | null> {
+  const json = await db.prepare("SELECT bundle_json FROM version_bundles WHERE project_id=? AND version_id=?")
+    .bind(projectId, versionId).first<string>("bundle_json");
+  return json === null ? null : normalizeBundle(JSON.parse(json));
+}
+
+export function submittedBundle(input: unknown, html?: unknown): WebBundle {
+  let bundle: WebBundle;
+  try { bundle = normalizeBundle(input); }
+  catch (error) { throw new ApiError(400, error instanceof Error ? error.message : "项目源码格式无效。"); }
+  if (html !== undefined && html !== bundle.files["index.html"])
+    throw new ApiError(400, "网页和源码包中的 index.html 不一致。");
+  return bundle;
+}

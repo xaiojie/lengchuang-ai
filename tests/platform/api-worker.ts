@@ -3,6 +3,8 @@ import * as usage from "@/app/api/account/usage/route";
 export { PlatformDatabase } from "@/db";
 import * as versions from "@/app/api/projects/[id]/versions/route";
 import * as sourceImport from "@/app/api/projects/import/route";
+import * as previewBackend from "@/app/api/projects/[id]/backend/route";
+import * as publishedBackend from "@/app/api/apps/[id]/backend/route";
 import * as profile from "@/app/api/account/model/route";
 import * as inference from "@/app/api/inference/[id]/v1/messages/route";
 import * as session from "@/app/api/session/route";
@@ -39,6 +41,10 @@ const worker = {
     const path = new URL(request.url).pathname;
     const route = routes[`${request.method} ${path}`];
     if (route) return route(request);
+    const backend = /^\/api\/(projects|apps)\/([^/]+)\/backend$/.exec(path);
+    if (backend && request.method === "POST") {
+      return (backend[1] === "apps" ? publishedBackend : previewBackend).POST(request, {params: Promise.resolve({id: backend[2]})});
+    }
     const editor = /^\/api\/runtime-access\/([^/]+)$/.exec(path);
     if (editor && request.method === "GET")
       return runtimeAccess.GET(request, { params: Promise.resolve({ id: editor[1] }) });

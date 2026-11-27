@@ -29,6 +29,20 @@
       "when": 1795775083061,
       "tag": "0003_version_parents",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1795781105738,
+      "tag": "0004_web_apps",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1795782119341,
+      "tag": "0005_app_write_locks",
+      "breakpoints": true
     }
   ]
 }

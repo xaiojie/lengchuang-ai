@@ -1,6 +1,8 @@
 import type { PlatformDatabase } from "@/db";
 import type { ModelSelection } from "@/lib/models";
 import { ApiError } from "./http";
+import { type WebBundle } from "@/shared/web-bundle.mjs";
+import { readBundle } from "./version-source";
 
 export interface ProjectThread extends ModelSelection {
   id: string;
@@ -138,13 +140,17 @@ export function checkSource(source: unknown): asserts source is string {
 /** The transaction must already hold this thread's write lock. */
 export async function appendVersion(tx: PlatformDatabase, thread: ProjectThread, version: {
   id: string; label: string; html: string; at: string; detached?: boolean; publishedBaseVersionId?: string | null;
-  parentVersionId: string | null | undefined; restoredFromVersionId?: string; editHash?: string;
+  parentVersionId: string | null | undefined; restoredFromVersionId?: string; editHash?: string; bundle?: WebBundle | null;
 }) {
   const { id, label, html, at, detached = false, publishedBaseVersionId = thread.publishedBaseVersionId } = version;
   await tx.prepare(`INSERT INTO versions (id,project_id,thread_id,label,html,created_at,published_base_version_id,detached,
       parent_version_id,parent_known,restored_from_version_id,edit_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(id, thread.projectId, thread.id, label, html, at, publishedBaseVersionId, detached,
       version.parentVersionId ?? null, version.parentVersionId !== undefined, version.restoredFromVersionId ?? null, version.editHash ?? null).run();
+  if (version.bundle) {
+    await tx.prepare("INSERT INTO version_bundles (version_id,project_id,runtime,bundle_json) VALUES (?,?,?,?)")
+      .bind(id, thread.projectId, version.bundle.runtime, JSON.stringify(version.bundle)).run();
+  }
   await tx.prepare(`UPDATE project_threads SET updated_at=GREATEST(updated_at,?),
       head_version_id=IF(?,head_version_id,?) WHERE project_id=? AND id=?`)
     .bind(at, detached, id, thread.projectId, thread.id).run();
@@ -153,7 +159,7 @@ export async function appendVersion(tx: PlatformDatabase, thread: ProjectThread,
 
 /** Called in the same transaction as settling a still-running job. A late result remains recoverable in history. */
 export async function writeGeneratedVersion(tx: PlatformDatabase, data: {
-  projectId: string; threadId: string; jobId: string; baseVersionId: string | null; html: string; at: string;
+  projectId: string; threadId: string; jobId: string; baseVersionId: string | null; html: string; at: string; bundle?: WebBundle | null;
 }): Promise<"saved" | "unchanged" | "conflict"> {
   checkSource(data.html);
   const { projectId, threadId, jobId } = data;
@@ -167,7 +173,8 @@ export async function writeGeneratedVersion(tx: PlatformDatabase, data: {
   if (replay) return replay.detached ? "conflict" : "saved";
   const head = thread.headVersionId && await tx.prepare("SELECT html FROM versions WHERE project_id=? AND id=?")
     .bind(projectId, thread.headVersionId).first<string>("html");
-  if (head === data.html) return "unchanged";
+  if (head === data.html && thread.headVersionId &&
+      JSON.stringify(await readBundle(tx, projectId, thread.headVersionId)) === JSON.stringify(data.bundle ?? null)) return "unchanged";
   const detached = thread.headVersionId !== data.baseVersionId;
   // A fork from a late result inherits the input version's publication baseline. The current
   // thread might already have published a different manual edit while this result was running.
@@ -176,7 +183,7 @@ export async function writeGeneratedVersion(tx: PlatformDatabase, data: {
   const anchor = parent === undefined ? null : await draftPublicationBase(tx, thread, parent);
   await appendVersion(tx, thread, {
     id: jobId, label: detached ? "生成草稿（待应用）" : "对话生成", html: data.html, at: data.at,
-    detached, publishedBaseVersionId: anchor, parentVersionId: parent,
+    detached, publishedBaseVersionId: anchor, parentVersionId: parent, bundle: data.bundle,
   });
   return detached ? "conflict" : "saved";
 }

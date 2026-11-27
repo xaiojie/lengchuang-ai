@@ -134,6 +134,36 @@ export const publications = mysqlTable("publications", {
   publishedAt: time("published_at").notNull(),
 });
 
+// The HTML column remains safe to serve to older public-page readers.
+export const versionBundles = mysqlTable("version_bundles", {
+  versionId: id("version_id").primaryKey().references(() => versions.id, { onDelete: "cascade" }),
+  projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  runtime: varchar("runtime", { length: 16 }).notNull(),
+  bundleJson: longtext("bundle_json").notNull(),
+});
+
+export const appStates = mysqlTable("app_states", {
+  scopeId: char("scope_id", { length: 64 }).primaryKey(),
+  projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  revision: counter("revision").notNull(),
+  stateJson: longtext("state_json").notNull(),
+  sizeBytes: int("size_bytes", { unsigned: true }).notNull(),
+}, (table) => [index("app_states_project_idx").on(table.projectId)]);
+
+// Public visitors may serialize business-data writes without write access to studio projects.
+export const appWriteLocks = mysqlTable("app_write_locks", {
+  projectId: id("project_id").primaryKey().references(() => projects.id, { onDelete: "cascade" }),
+});
+
+export const appRequests = mysqlTable("app_requests", {
+  id: char("id", { length: 64 }).primaryKey(),
+  projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  fingerprint: char("fingerprint", { length: 64 }).notNull(),
+  resultJson: longtext("result_json").notNull(),
+  sizeBytes: int("size_bytes", { unsigned: true }).notNull(),
+  expiresAt: counter("expires_at").notNull(),
+}, (table) => [index("app_requests_project_expiry_idx").on(table.projectId, table.expiresAt)]);
+
 export const modelKeys = mysqlTable("model_keys", {
   identity: id("identity").notNull(),
   provider: provider(),

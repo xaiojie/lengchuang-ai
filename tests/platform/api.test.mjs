@@ -613,3 +613,91 @@ test("two owners develop eight isolated conversations with two fair slots, durab
   await publish(second,first.head,true);
   assert.equal((await call(path+"/versions"+query,{cookie:own})).data.publication.versionId,second.head);
 });
+
+test("full-stack versions, conditional publication, isolated data, racing writes and request replay", async t => {
+  const {createServer} = await import("node:http");
+  const {call} = await fixture(t);
+  const socket = "/tmp/lc-backend-" + crypto.randomUUID() + ".sock";
+  const previousSocket = process.env.LC_APP_EXECUTOR_SOCKET;
+  process.env.LC_APP_EXECUTOR_SOCKET = socket;
+  let pause, failProbe = false;
+  const server = createServer(async (req, res) => {
+    let text = ""; for await (const chunk of req) text += chunk;
+    const {bundle, request, state} = JSON.parse(text);
+    const send = value => { res.setHeader("Content-Type","application/json"); res.end(JSON.stringify(value)); };
+    assert.equal(req.url, "/execute");
+    if (request.path === "/api/health") return send({status: failProbe ? 500 : 404, body: null});
+    if (request.method === "GET") return send({status: 200, body: state});
+    const held = pause;
+    if (held) { pause = null; held.enter(); await held.done; }
+    const items = [...(state.items ?? []), request.body];
+    send({status: 201, body: {count: items.length, language: bundle.runtime}, state: {items}});
+  });
+  await new Promise((resolve,reject) => server.once("error",reject).listen(socket,resolve));
+  t.after(async () => {
+    if (previousSocket === undefined) delete process.env.LC_APP_EXECUTOR_SOCKET; else process.env.LC_APP_EXECUTOR_SOCKET = previousSocket;
+    await new Promise(resolve => server.close(resolve));
+  });
+  const make = (runtime, shared = true) => ({
+    format:"lengchuang.web.v1",runtime,files:{
+      "index.html":"<h1>页面相同</h1>",
+      "lengchuang.json":JSON.stringify({format:"lengchuang.web.v1",runtime,...(shared && {dataAccess:"shared"})}),
+      [runtime === "node" ? "server.mjs" : "server.py"]:"fixture backend",
+    },
+  });
+  const source = make("node"), token = crypto.randomUUID();
+  const account = (await call("/api/session")).cookie;
+  const other = (await call("/api/session")).cookie;
+  const imported = (await call("/api/projects/import",{cookie:account,body:{title:"在线簿",bundle:source,requestId:token},status:201})).data.id;
+  await call("/api/projects/import",{cookie:account,body:{title:"在线簿",bundle:make("python"),requestId:token},status:409});
+  const path = "/api/projects/"+imported, versions = path+"/versions", cloud = "/api/apps/"+imported+"/backend";
+  const request = (url, method, body = null, cookie = account, requestId = crypto.randomUUID(), status=200) =>
+    call(url, {cookie, body:{method,path:"/api/notes",body,requestId},status});
+  const first = (await call(versions,{cookie:account})).data;
+  assert.deepEqual(first.bundle,source);
+  const one = first.thread.headVersionId;
+  const draft = path+"/backend?version="+one;
+  await request(draft,"GET",null,other,undefined,404);
+  await request(cloud,"GET",null,undefined,undefined,404);
+  await request(draft,"POST","draft");
+  const branch = (await call(path+"/threads",{cookie:account,status:201,body:{title:"分支",baseVersionId:one,requestId:crypto.randomUUID()}})).data.thread.id;
+  assert.deepEqual((await request(draft+"&thread="+branch,"GET")).data.body,{});
+  const publish = (version, base, status=200) => call(versions,{cookie:account,body:{action:"publish",version,basePublishedVersionId:base},status});
+  await publish(one,null);
+  const visitor = (await request(cloud,"GET",null,other)).cookie;
+  assert.ok(visitor);
+  assert.deepEqual((await request(cloud,"GET",null,visitor)).data.body,{});
+  const once = crypto.randomUUID();
+  const writes = await Promise.all([request(cloud,"POST","one",visitor,once),request(cloud,"POST","one",visitor,once)]);
+  assert.equal(writes[0].data.body.count,1);
+  assert.equal(writes[1].data.body.count,1);
+  await request(cloud,"POST","different",visitor,once,409);
+  await Promise.all(["two","three"].map(value => request(cloud,"POST",value,visitor)));
+  assert.deepEqual((await request(cloud,"GET")).data.body.items.sort(),["one","three","two"]);
+  const next = structuredClone(source);
+  next.files["server.mjs"] += " updated";
+  const two = (await call(versions,{cookie:account,body:{action:"save",base:one,bundle:next}})).data.version;
+  const conflict = await call(versions,{cookie:account,body:{action:"save",base:one,bundle:make("python")},status:409});
+  assert.equal((await call(versions+"?version="+conflict.data.retainedVersionId,{cookie:account})).data.bundle.runtime,"python");
+  failProbe = true; await publish(two,one,422); failProbe = false;
+  assert.deepEqual((await request(cloud+"?version="+one,"GET",null,visitor)).data.body.items.sort(),["one","three","two"]);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  pause = {enter:entered.resolve, done:release.promise};
+  const stale = request(cloud+"?version="+one,"POST","stale",visitor,undefined,409);
+  await entered.promise;
+  try { await publish(two,one); } finally { release.resolve(); }
+  await stale;
+  assert.equal((await request(cloud+"?version="+two,"GET",null,visitor)).data.body.items.length,3);
+  const restored = (await call(versions,{cookie:account,body:{action:"restore",base:two,version:one}})).data.version;
+  await publish(restored,two);
+  assert.deepEqual((await call(versions,{cookie:account})).data.bundle,source);
+  const personal = make("python",false);
+  const privateVersion = (await call(versions,{cookie:account,body:{action:"save",base:restored,bundle:personal}})).data.version;
+  await publish(privateVersion,restored);
+  await request(cloud,"POST","private",visitor);
+  assert.deepEqual((await request(cloud,"GET",null,visitor)).data.body,{items:["private"]});
+  assert.deepEqual((await request(cloud,"GET",null,other)).data.body,{});
+  const htmlOnly = (await call(versions,{cookie:account,body:{action:"save",base:privateVersion,html:"<p>编辑首页</p>"}})).data;
+  assert.ok(htmlOnly.version);
+  assert.equal((await call(versions,{cookie:account})).data.bundle.files["server.py"],"fixture backend");
+});

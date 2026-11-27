@@ -1,4 +1,5 @@
 // Preload in the private staging web process. Production builds never import this file.
+import { fullstackTurn } from "./fullstack-fixture.mjs";
 import { access } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -53,6 +54,8 @@ globalThis.fetch = async function stagedFetch(input, init) {
   if (url.pathname === "/models") return Response.json({ data: [{ id: "deepseek-flash" }] });
   if (url.pathname !== "/anthropic/v1/messages") return new Response(null, { status: 404 });
   const body = await request.json();
+  const generated = fullstackTurn(body, identity[1]);
+  if (generated) return streamBlock(generated);
   const markers = JSON.stringify(body.messages).match(/lc-fixture-[ab]-[0-9a-f-]{36}/g) || [];
   const marker = markers.at(-1);
   if (!marker?.startsWith("lc-fixture-" + identity[1] + "-")) return new Response(null, { status: 422 });

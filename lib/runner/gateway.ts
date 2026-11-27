@@ -19,6 +19,8 @@ import {
 import { projectHasKey } from "@/lib/platform/model-key";
 import { ApiError } from "@/lib/platform/http";
 import { projectToken } from "./project-token";
+import { submittedBundle, readBundle } from "@/lib/platform/version-source";
+import type { WebBundle } from "@/shared/web-bundle.mjs";
 
 const encoder = new TextEncoder();
 function instance(projectId: string) {
@@ -65,6 +67,7 @@ interface Receipt {
   state?: "missing" | "pending" | "running" | "ready" | "failed" | "cancelled";
   accepted?: boolean;
   html?: string;
+  bundle?: unknown;
   text?: string;
 }
 type Target = NonNullable<ReturnType<typeof instance>>;
@@ -113,8 +116,10 @@ async function deliver(db: PlatformDatabase, job: Job) {
       provider: job.provider,
       model: job.model,
       wantProgress: true,
-      ...(job.baseVersionId &&
-        material.html !== null && { base: { id: job.baseVersionId, html: material.html } }),
+      ...(job.baseVersionId && material.html !== null ? { base: {
+        id: job.baseVersionId, html: material.html,
+        bundle: await readBundle(db, job.projectId, job.baseVersionId),
+      }} : target.managedModel ? {base: null} : {}),
     });
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;
@@ -176,13 +181,28 @@ async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
       cause = "invalid_preview";
       detail = "生成的网页为空或超过 512 KB，请在本对话中调整后重试。";
     }
-    if (status === "ready" && typeof receipt.html === "string") {
+    let bundle: WebBundle | null = null;
+    if (status === "ready") {
+      try {
+        if (receipt.bundle != null) {
+          bundle = submittedBundle(receipt.bundle, receipt.html);
+        } else if (typeof receipt.html === "string" && job.baseVersionId && await readBundle(tx, job.projectId, job.baseVersionId)) {
+          throw new Error("Incomplete full-stack receipt");
+        }
+      } catch {
+        status = "failed";
+        cause = "invalid_bundle";
+        detail = "生成器未返回完整、有效的项目源码。先前的版本已保留。";
+      }
+    }
+    const html = bundle?.files["index.html"] ?? receipt.html;
+    if (status === "ready" && typeof html === "string") {
       const result = await writeGeneratedVersion(tx, {
         projectId: job.projectId,
         threadId: job.threadId,
         jobId: job.id,
         baseVersionId: job.baseVersionId,
-        html: receipt.html,
+        html, bundle,
         at,
       });
       if (result === "conflict") detail = "草稿基线已更新。本轮结果已单独保存在版本历史中。";

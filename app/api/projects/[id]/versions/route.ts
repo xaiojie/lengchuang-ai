@@ -3,6 +3,9 @@ import type { PlatformDatabase } from "@/db";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { appendVersion, checkSource, draftPublicationBase, type ProjectThread } from "@/lib/platform/threads";
+import { readBundle, submittedBundle } from "@/lib/platform/version-source";
+import { checkBackendForPublish } from "@/lib/platform/app-executor";
+import { MAX_HANDOFF_BYTES, type WebBundle } from "@/shared/web-bundle.mjs";
 
 type Context = {params: Promise<{id: string}>};
 type Publication = {versionId: string; publishedAt: string};
@@ -33,7 +36,8 @@ export function GET(request: Request, {params}: Context) {
         parentKnown: number; restoredFromVersionId: string | null; createdAt: string}>();
     const selected = new URL(request.url).searchParams.get("version") ?? thread.headVersionId;
     const source = selected === null ? null : await versionSource(db, thread, selected, current?.versionId ?? null);
-    return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached, parentKnown: !!row.parentKnown})), source, publication: current});
+    const bundle = selected === null ? null : await readBundle(db, thread.projectId, selected);
+    return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached, parentKnown: !!row.parentKnown})), source, bundle, publication: current});
   });
 }
 
@@ -44,7 +48,7 @@ function publicationConflict(thread: ProjectThread, current: string | null) {
   }, 409);
 }
 
-async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record<string, unknown>, at: string) {
+async function checkPublish(tx: PlatformDatabase, thread: ProjectThread, data: Record<string, unknown>) {
   if (typeof data.version !== "string") throw new ApiError(400, "请选择要发布的版本。");
   const found = await tx.prepare(`SELECT id FROM versions WHERE project_id=? AND id=?
     AND (COALESCE(thread_id,project_id)=? OR id=?)`).bind(thread.projectId, data.version, thread.id, thread.baseVersionId).first();
@@ -61,10 +65,17 @@ async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record
   // compare the public version the user reviewed, under the same project write lock as the update.
   if ((seen === undefined ? current !== null || data.reapply === true : seen !== current) ||
       (thread.publishedBaseVersionId !== current && data.reapply !== true)) return publicationConflict(thread, current);
+  return null;
+}
+
+async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record<string, unknown>, at: string) {
+  const denied = await checkPublish(tx, thread, data);
+  if (denied) return denied;
+  const version = data.version as string;
   await tx.prepare(`INSERT INTO publications (project_id,version_id,published_at) VALUES (?,?,?)
-    ON DUPLICATE KEY UPDATE version_id=?,published_at=?`).bind(thread.projectId, data.version, at, data.version, at).run();
+    ON DUPLICATE KEY UPDATE version_id=?,published_at=?`).bind(thread.projectId, version, at, version, at).run();
   await tx.prepare("UPDATE project_threads SET published_base_version_id=? WHERE id=? AND project_id=?")
-    .bind(data.version, thread.id, thread.projectId).run();
+    .bind(version, thread.id, thread.projectId).run();
   return reply({url: "/p/" + thread.projectId});
 }
 
@@ -76,7 +87,15 @@ function retainedDraft(thread: ProjectThread, retainedVersionId: string) {
 export function POST(request: Request, {params}: Context) {
   return withApi(request, async db => {
     const {id} = await params;
-    const data = await readObject(request, 1_080_000);
+    const data = await readObject(request, MAX_HANDOFF_BYTES);
+    if (data.action === "publish") {
+      const {thread} = await requireThread(db, request, id);
+      const denied = await checkPublish(db, thread, data);
+      if (denied) return denied;
+      const candidate = await readBundle(db, id, data.version as string);
+      // Boot the immutable candidate with empty disposable data before taking the publication lock.
+      if (candidate) await checkBackendForPublish(id, candidate);
+    }
     return db.transaction(async tx => {
       const {thread} = await requireThread(tx, request, id, undefined, true);
       const at = new Date().toISOString();
@@ -87,17 +106,26 @@ export function POST(request: Request, {params}: Context) {
       const base = data.base || null;
       const anchor = await draftPublicationBase(tx, thread, base);
       let source = data.html;
+      let bundle: WebBundle | null = null;
       let restoredFrom: string | undefined;
       if (data.action === "restore") {
         if (typeof data.version !== "string") throw new ApiError(400, "请选择要恢复的版本。");
         restoredFrom = data.version;
         source = await versionSource(tx, thread, restoredFrom, null);
+        bundle = await readBundle(tx, id, restoredFrom);
+      } else if (data.bundle != null) {
+        bundle = submittedBundle(data.bundle, source);
+        source = bundle.files["index.html"];
+      } else if (base) {
+        // An older open editor may submit just HTML. Preserve the version's backend files.
+        const previous = await readBundle(tx, id, base);
+        if (previous) bundle = submittedBundle({...previous, files: {...previous.files, "index.html": source}});
       }
       checkSource(source);
       // The same edit can be delivered by two tabs or retried after a lost response. The unique
       // per-thread digest covers its input, action and exact source bytes, including trailing spaces.
       const editHash = createHash("sha256").update(JSON.stringify([data.action,base,restoredFrom ?? null]))
-        .update("\0").update(source).digest("hex");
+        .update("\0").update(bundle ? JSON.stringify(bundle) : source).digest("hex");
       const replay = await tx.prepare("SELECT id FROM versions WHERE project_id=? AND thread_id=? AND edit_hash=?")
         .bind(thread.projectId,thread.id,editHash).first<string>("id");
       if (replay) return replay === thread.headVersionId ? reply({version: replay}) : retainedDraft(thread, replay);
@@ -105,7 +133,7 @@ export function POST(request: Request, {params}: Context) {
       const detached = base !== thread.headVersionId;
       const actionLabel = data.action === "restore" ? "恢复历史版本" : "手动编辑";
       await appendVersion(tx, thread, {id: version, label: detached ? actionLabel + "（待应用）" : actionLabel,
-        html: source, at, detached, parentVersionId: base, restoredFromVersionId: restoredFrom,
+        html: source, bundle, at, detached, parentVersionId: base, restoredFromVersionId: restoredFrom,
         publishedBaseVersionId: anchor, editHash});
       return detached ? retainedDraft(thread, version) : reply({version});
     });

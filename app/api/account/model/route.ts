@@ -10,7 +10,8 @@ export function GET(request: Request) {
     const counts = await db
       .prepare(
         `SELECT count(*) AS projects, count(pub.project_id) AS published,
-          (SELECT coalesce(sum(octet_length(html)), 0) FROM versions v
+          (SELECT coalesce(sum(octet_length(COALESCE(b.bundle_json,v.html))), 0) FROM versions v
+            LEFT JOIN version_bundles b ON b.version_id=v.id AND b.project_id=v.project_id
             JOIN projects p ON v.project_id = p.id
             JOIN owners o ON o.id = p.owner_id
            WHERE o.account_id = ?) AS bytes
