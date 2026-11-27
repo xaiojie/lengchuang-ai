@@ -69,7 +69,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
             这些想法，<br /><span>变成了应用。</span>
           </h2>
           <div className="mk-cases__lead">
-            <p>从一个人的灵感，到每天用的工具。<br />选一个案例，做出你自己的版本。</p>
+            <p>菜单、图鉴、排期表，各有各的用处。<br />点开案例，可以带着它的需求继续创作。</p>
             <button type="button" className="mk-cases__outline" aria-expanded={expanded}
               aria-controls="mk-cases-grid" onClick={() => toggleAll(true)}>
               {expanded ? "收起更多案例" : "查看全部案例"}

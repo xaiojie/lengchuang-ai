@@ -305,3 +305,7 @@
   .mk-cases__cover img,
   .mk-cases__open { transition: none; }
 }
+
+.mk-cases__item:is(:hover,:focus-visible) .mk-cases__cover {
+  border-color:color-mix(in srgb,var(--brand-mint) 45%,var(--brand-indigo));
+}

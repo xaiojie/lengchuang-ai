@@ -21,6 +21,7 @@ import {
   subscribeToDraft,
 } from "./draft";
 import { ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
+import { ChapterAccents } from "./chapter-accents";
 import { useBrandTheme } from "@/lib/local-preference";
 import { BrandMark } from "@/components/BrandMark";
 import { ShowcaseGallery } from "./gallery";
@@ -309,7 +310,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
             <p className="mk-lead">
               用中文说说你想做什么。
               <br />
-              一起把想法做成能打开、能用的网页。
+              先做出第一版，再一边试用一边改。
             </p>
             <div className="mk-prompt-area">
               <form
@@ -430,6 +431,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         </div>
       </footer>
       <ReadingRail />
+      <ChapterAccents />
     </div>
   );
 }

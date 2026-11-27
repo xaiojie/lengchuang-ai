@@ -1,42 +1,29 @@
-# 棱创AI 正式版开发交接
+# 棱创AI 开发交接
 
-交接日期为 2026-11-27，现有产品功能对应提交 `9d00e5e`。请在 `main` 的最新版本上继续开发。本机的工作目录是 `/Volumes/OS/Work/个人开发/棱创AI`。远端仓库是 [xaiojie/lengchuang-ai](https://github.com/xaiojie/lengchuang-ai)。
+工作目录为 `/Volumes/OS/Work/个人开发/棱创AI`，分支为 `main`。官网、工作台、生成服务与项目数据运行在自有服务器。站点入口是 [lengchuang.papaclaoud.top](https://lengchuang.papaclaoud.top)。
 
-## 产品和当前状态
+## 已确定的产品方向
 
-棱创AI 是一个用中文对话制作 Web 应用的平台。用户在官网首屏输入需求，进入工作台，看到生成的网页后可以继续提修改意见。满意后可以一键发布，也可以下载源码。首版专注于 Web 应用，在本机验收，保留主站和生成服务在云端运行的能力。
+首版制作 Web 应用。用户在官网输入需求，进入工作台边看边改，满意后一键发布并可下载源码。官网和工作台以 `6727d3b` 为视觉基准。官网保留居中输入框、轨道、案例墙与各板块顺序，仅调整少量引导文案、案例描边和章节入场动画。工作台保留侧栏、左侧对话和右侧预览。模型选择、密钥和用量放在已有界面内。支付、充值和余额扣款暂缓。
 
-| 环节 | 已有能力 | 当前边界 |
-| --- | --- | --- |
-| 官网与账号 | 首屏居中输入框、动效、案例、关于、服务、教程、价格、注册和登录。访客项目可在登录或注册后归入账号 | 沿用已确认的环形 Logo 与靛蓝、紫、薄荷青配色。支付和充值暂缓 |
-| 项目工作台 | 每个项目有独立的官方 DeepSeek Harness Web 会话。可以连续提需求、预览实际网页、编辑源码、保存和恢复版本 | 真正接通的供应商只有 DeepSeek。输入框中的 `Auto` 还不能切换模型 |
-| 模型密钥 | 登录用户可验证、保存或移除一把个人 DeepSeek 密钥。主站按项目归属选择个人密钥或平台密钥 | 每个账号目前只有一条密钥记录，尚未保存每次模型调用的用量 |
-| 发布与导出 | 选定的版本发布到固定路径 `/p/<项目ID>`。后续编辑保存为草稿，再次发布才更新该地址。支持导入静态源码和下载 ZIP | 成品是最多 512 KiB 的自包含 HTML。成品内的便签等数据保存在使用者的浏览器，跨设备共享业务数据仍待开发。本机网址仅供本机访问 |
+## 数据与模型
 
-主站使用 React、TypeScript、Vinext 和 Cloudflare D1。D1 保存平台账号、项目、消息、版本和发布记录。生成服务固定使用官方 `@deepseek-ai/dsh@0.2.3-alpha.2`。本机由项目服务按需启动实例，公网部署和跨设备联调尚待验收。云端运行方式见[生成服务说明](services/harness/README.md)。
+- 主站使用 Next.js 和远程 MySQL 8.4，生成器使用官方 DeepSeek Harness。开发环境沿用远端持久化服务。首次从 D1 迁入时已核对 15 个历史账号、23 个项目、19 个版本和 4 个发布记录。
+- 首句话在创建项目时保存模型，每次后续发送在同一写入事务里保存该轮的模型快照。账号可以为四家供应商分别管理加密密钥。真实用量根据网关收到的上游响应写入 MySQL。
+- 当前公网环境没有给访客配置共享付费密钥。测试密钥仅在授权的测试账号使用。其他账号可在个人中心添加相应供应商的个人密钥。
+- 2026 年 11 月 27 日，线上用个人密钥和 DeepSeek Flash 生成便签，再通过第二轮对话添加搜索。试跑、发布、写入便签、改版和再次发布均完成，原网址在同一浏览器读到了旧便签。两轮共记录 12 次成功调用，输入 4083 token、输出 3513 token。验收后已移除测试账号的临时密钥。
+- DeepSeek V4 Pro、GPT-4.1 mini、Kimi K2.5 和 GLM-4.7 已在真实 Harness 上使用模拟供应商验证工具调用与生成文件。它们仍待真实凭据验收。
 
-## 下一项交付
+## 常用入口
 
-让用户能够为每个项目选择 DeepSeek、GPT、Kimi 或 GLM，用对应供应商的个人密钥或已配置的平台密钥生成网页，并在个人中心查看实际用量。
-
-1. **从第一句话开始选模型。** 官网和工作台都可以创建项目。把供应商和模型随创建请求一起保存，因为后台可能在工作台打开前就开始处理第一条消息。之后修改模型的选择只作用于后续发送的消息，已经排队或执行的轮次沿用发送时的选择。
-2. **兼容现有项目与密钥。** 用增量迁移给旧项目设置 DeepSeek 默认值，保留账号下已经加密的 DeepSeek 密钥。个人中心按供应商分别提供验证、保存、移除。使用所选供应商对应的个人密钥，或使用该供应商已配置的平台密钥。两种来源都缺失时，界面应说明怎样配置。
-3. **复用官方 Harness。** 现有依赖带有多模型适配器 `@deepseek-ai/dsh-llm-pi-ai`，以及 `sessionController.selectModel` 会话选模接口。接通它们与主站网关，保留流式返回和工具调用。上游模型密钥由主站持有，生成实例使用项目级凭据。GPT、Kimi 和 GLM 的真实请求仍待验证。
-4. **记录真实用量。** 记录每次上游调用的项目、供应商、模型、密钥来源、时间、成功或失败状态，以及供应商实际返回的输入和输出 token。一次对话可能因工具调用触发多次模型请求。缺失的用量显示为「未知」。本次范围只到用量展示，支付、充值和余额扣款已暂缓。
-
-| 要改的环节 | 先读这些文件 |
+| 环节 | 入口 |
 | --- | --- |
-| 首页、原生表单与工作台创建入口 | `components/landing/homepage.tsx`、`app/start/route.ts`、`components/studio/Workspace.tsx` |
-| 项目、消息队列与任务交接 | `lib/platform/projects.ts`、`lib/runner/gateway.ts`、`db/schema.ts`、`drizzle/` |
-| 账号密钥、模型网关与个人中心 | `lib/platform/model-key.ts`、`app/api/account/model/route.ts`、`app/api/inference/[id]/v1/messages/route.ts`、`components/studio/AccountPage.tsx` |
-| Harness 配置与会话 | `services/harness/profile.mjs`、`services/harness/project.mjs`、`services/harness/start.mjs` |
+| 官网与工作台 | `components/landing/`、`components/studio/` |
+| 模型清单、个人密钥、用量查询 | `services/harness/models.json`、`lib/platform/model-key.ts`、`app/api/account/usage/` |
+| 项目、排队与会话投递 | `lib/platform/projects.ts`、`lib/runner/gateway.ts`、`lib/runner/queue.ts` |
+| 网关与流式计量 | `lib/platform/inference.ts`、`lib/platform/inference-meter.ts` |
+| 生成器和浏览器编辑器路由 | `services/harness/profile.mjs`、`project.mjs`、`local-broker.mjs`、`editor-proxy.mjs`（均位于生成服务目录） |
+| 数据库与迁移 | `db/mysql/`、`db/index.ts`、`scripts/migrate-mysql.mjs`、`scripts/import-d1.mjs` |
+| 服务器部署、证书和更新 | [部署说明](deploy/README.md) |
 
-## 启动与验收
-
-本机已安装两套依赖并保留原数据库。直接访问官网和工作台即可。如果服务已停止，在项目目录执行 `npm run dev -- --hostname 127.0.0.1`。新机器需要 Node.js 24.9 或以上，并按 README 安装、配置和迁移本地数据库。[本机官网](http://127.0.0.1:5173/) · [工作台](http://127.0.0.1:5173/workspace) · [新环境启动步骤](README.md)
-
-本机 D1 数据在 `.wrangler/state`。默认的 Harness 项目历史、工作文件和服务密钥配置在 `~/Library/Application Support/棱创AI/`。`.dev.vars` 只是本机配置链接。这些运行数据由 Git 忽略，其他机器可使用自己的测试配置。
-
-本次交接在新目录通过类型检查、Lint、生产构建、5 项平台测试、5 项生成服务单测和 2 项生产页面浏览器测试。另用官方 Harness 配合本地模拟模型验证了文件写入、实际预览和重启后的会话去重。原有发布页面和对应的 Harness 预览均可读取。此前已用真实 DeepSeek 完成两轮生成和修改，本次搬迁未产生新的付费模型请求。
-
-接手后的首轮验收可以用一个便签网页。第一句话选定模型并要求创建便签，第二句话要求增加搜索。确认实际网页可以记事和搜索，再发布、记录一条便签、改版并发布到同一网址，检查同一浏览器仍能读到它。再核对两轮请求的模型、密钥来源和真实用量，检查切换模型、缺少密钥、旧账号迁移及账号之间的数据隔离。验收报告逐家标明真实供应商调用、模拟协议验证和仍待验证的项目。
+在测试库运行自动化检查。回归时，实际创建便签、增加搜索、预览、发布、写入便签，改版后再打开同一个网址检查数据。发布平台升级时也应打开一个原有的作品链接。成品浏览器存储的边界及开发命令见 [README](README.md)。
