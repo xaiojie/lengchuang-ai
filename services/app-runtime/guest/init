@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t devtmpfs -o nosuid,noexec devtmpfs /dev
+# A diskless boot with console=null can leave descriptors 0 through 2 closed.
+# Reserve them before opening the VM channel or passing the result file to a child.
+exec </dev/null >/dev/null 2>&1
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys
+mount -t tmpfs -o size=8m,nosuid,nodev,noexec,mode=1777 tmpfs /tmp
+modprobe virtio_pci
+modprobe virtio_console
+exec /usr/bin/python3 -I -B /opt/runtime/supervisor.py
