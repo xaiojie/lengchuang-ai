@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { ModelSelection } from "@/lib/models";
 import type { ProjectSummary } from "./Sidebar";
+import type { WebBundle } from "@/shared/web-bundle.mjs";
 
 export type Thread = ModelSelection & {
   id: string; projectId: string; title: string; updatedAt: string;
@@ -17,7 +18,7 @@ export type Detail = {
 };
 export type Version = { id: string; label: string; createdAt: string; detached?: boolean; threadId?: string };
 export type Versions = {
-  thread: Thread; versions: Version[]; source: string | null;
+  thread: Thread; versions: Version[]; source: string | null; bundle?: WebBundle | null;
   publication: { versionId: string; publishedAt: string } | null;
 };
 export function workspaceLink(project: string, thread?: string) {

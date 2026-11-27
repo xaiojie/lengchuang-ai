@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Activity,
   Check,
@@ -20,7 +20,8 @@ import { api, errorText, RequestError } from "@/lib/browser-api";
 import { modelGroups, type ModelSelection } from "@/lib/models";
 import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
-import { previewDocument, readAppStorage } from "./preview";
+import { bundleDataAccess, normalizeBundle, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
+import { AppFrame, TrialFrame } from "./AppFrame";
 import { threadQuery, useTabDraft, type Versions } from "./thread-state";
 
 export type Tool = "preview" | "publish" | "code" | "activity" | "history" | "settings";
@@ -33,96 +34,40 @@ const tools = [
   ["settings", "会话设置", SlidersHorizontal],
 ] as const;
 
-function LiveFrame({ html, projectId }: { html: string; projectId: string }) {
-  const ref = useRef<HTMLIFrameElement>(null);
-  const key = "lc-preview-app:v1:" + projectId;
-  const source = useMemo(() => previewDocument(html, readAppStorage(key)), [html, key]);
-  useEffect(() => {
-    function store(e: MessageEvent) {
-      if (
-        e.source !== ref.current?.contentWindow ||
-        e.data?.type !== "lc-app-storage" ||
-        !e.data.value ||
-        typeof e.data.value !== "object"
-      )
-        return;
-      try {
-        const v = JSON.stringify(e.data.value);
-        if (v.length <= 1000000) localStorage.setItem(key, v);
-      } catch {}
-    }
-    window.addEventListener("message", store);
-    return () => window.removeEventListener("message", store);
-  }, [key]);
-  // A newer snapshot can arrive during the previous srcdoc navigation. A new frame ensures
-  // Chromium displays the new document and only accepts storage messages from that frame.
-  return (
-    <iframe
-      key={source}
-      ref={ref}
-      className="ws-frame"
-      sandbox="allow-scripts allow-downloads"
-      title="网页运行预览"
-      srcDoc={source}
-    />
-  );
-}
-function TrialFrame({ html, onResult }: { html: string; onResult: (passed: boolean) => void }) {
-  const ref = useRef<HTMLIFrameElement>(null);
-  const [nonce] = useState(() => crypto.randomUUID());
-  const callback = useRef(onResult);
-  useEffect(() => {
-    callback.current = onResult;
-  }, [onResult]);
-  // Listen before the HTML is assigned, including synchronous script errors during parsing.
-  useEffect(() => {
-    const frame = ref.current;
-    if (!frame) return;
-    let finished = false;
-    function finish(value: boolean) {
-      if (!finished) {
-        finished = true;
-        callback.current(value);
-      }
-    }
-    function receive(e: MessageEvent) {
-      if (e.source === frame?.contentWindow && e.data?.trial === nonce) finish(e.data.passed === true);
-    }
-    window.addEventListener("message", receive);
-    const timer = window.setTimeout(() => finish(false), 8500);
-    const monitor =
-      '<script>(()=>{let broken=false;window.addEventListener("error",()=>{broken=true});window.addEventListener("unhandledrejection",()=>{broken=true});' +
-      'window.addEventListener("load",()=>{let tries=0;const probe=()=>{const visible=[...document.body.querySelectorAll("*")].some(el=>el.getBoundingClientRect().height>0&&getComputedStyle(el).visibility!=="hidden")||Boolean(document.body.innerText.trim());' +
-      "if(!visible&&!broken&&++tries<20){setTimeout(probe,150);return}parent.postMessage({trial:" +
-      JSON.stringify(nonce) +
-      ',passed:visible&&!broken},"*")};setTimeout(probe,120)})})();</script>';
-    frame.srcdoc = previewDocument(monitor + html);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("message", receive);
-    };
-  }, [html, nonce]);
-  return (
-    <iframe
-      ref={ref}
-      title="正在试跑网页"
-      className="ws-test-frame"
-      sandbox="allow-scripts"
-      aria-hidden="true"
-      tabIndex={-1}
-    />
-  );
-}
 type Review = {
   kind: "publication" | "source" | "restore";
   mine: string; mineId: string; other: string | null; otherId: string | null; retainedVersionId?: string;
+  mineBundle?: WebBundle | null; otherBundle?: WebBundle | null;
 };
-function ConflictReview({review, busy, keep, apply}: {review: Review; busy: boolean; keep: () => void; apply: () => void}) {
+type EditorDraft = {base: string; text: string; bundle?: WebBundle | null};
+
+function checkedBundle(bundle: WebBundle) {
+  try { return normalizeBundle({...bundle, runtime: readBundleManifest(bundle.files["lengchuang.json"]).runtime}); }
+  catch (error) { throw new RequestError(error instanceof Error ? error.message : "全栈源码包格式无效。", 400); }
+}
+
+function runtimeLabel(bundle: WebBundle) {
+  return (bundle.runtime === "python" ? "Python" : "Node.js") + " 后端 · " +
+    (bundleDataAccess(bundle) === "shared" ? "访客共享业务数据" : "每位访客有独立数据");
+}
+
+function SourceFiles({bundle, selected, change}: {bundle: WebBundle; selected: string; change: (name: string) => void}) {
+  return <select aria-label="源码文件" className="ws-source-file" value={selected} onChange={e => change(e.target.value)}>
+    {["index.html", ...Object.keys(bundle.files).filter(name => name !== "index.html").sort()].map(name => <option key={name}>{name}</option>)}
+  </select>;
+}
+
+function ConflictReview({review, busy, keep, apply, backendFor}: {review: Review; busy: boolean; keep: () => void; apply: () => void;
+  backendFor: (version: string, bundle?: WebBundle | null) => string | undefined}) {
   const [view, setView] = useState<"mine" | "other">("mine");
+  const [file, setFile] = useState("index.html");
   const published = review.kind === "publication";
   const mine = review.kind === "restore" ? "所选版本" : "我的草稿";
   const other = published ? "线上版本" : "当前对话版本";
   const source = view === "mine" ? review.mine : review.other;
+  const bundle = view === "mine" ? review.mineBundle : review.otherBundle;
+  const version = view === "mine" ? review.retainedVersionId ?? review.mineId : review.otherId;
+  const selectedFile = bundle && Object.hasOwn(bundle.files, file) ? file : "index.html";
   return <div className="ws-pane ws-review" role="region" aria-label="版本对比">
     <h2>{published ? "线上版本已更新" : "对比草稿"}</h2>
     <p>{published ? "另一次发布更新了作品链接。可以保留这份草稿，也可以比较后用它更新线上作品。"
@@ -132,7 +77,11 @@ function ConflictReview({review, busy, keep, apply}: {review: Review; busy: bool
       <button aria-pressed={view === "mine"} onClick={() => setView("mine")}>预览{mine}</button>
       <button aria-pressed={view === "other"} disabled={!review.other} onClick={() => setView("other")}>预览{other}</button>
     </div>
-    {source && <iframe key={view} title={view === "mine" ? mine : other} className="ws-compare-frame" sandbox="allow-scripts" srcDoc={previewDocument(source)}/>}
+    {source && <AppFrame key={view} title={view === "mine" ? mine : other} className="ws-compare-frame" html={source}
+      backend={version ? backendFor(version, bundle) : undefined}/>}
+    {bundle && <details className="ws-source-details"><summary>比较源码文件</summary>
+      <SourceFiles bundle={bundle} selected={selectedFile} change={setFile}/>
+      <pre tabIndex={0}>{bundle.files[selectedFile]}</pre></details>}
     <div className="ws-buttons"><button className="ws-outlined" disabled={busy} onClick={keep}>保留草稿</button>
       <button className="ws-primary" disabled={busy} onClick={apply}>{published ? "重新应用并发布" : "应用为新版本"}</button></div>
   </div>;
@@ -176,30 +125,45 @@ export function ProjectTools({
   model: ModelSelection;
   signedIn: boolean;
 }) {
-  const [preview, setPreview] = useState<{ id: string; html: string } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; html: string; bundle?: WebBundle | null } | null>(null);
   const [review, setReview] = useState<Review | null>(null);
+  const [file, setFile] = useState("index.html");
   const [editorText, writeEditor] = useTabDraft("lc:workspace:" + id + ":" + threadId + ":source");
   const editor = useMemo(() => {
-    try { const item = JSON.parse(editorText); return typeof item?.base === "string" && typeof item.text === "string" ? item as {base: string; text: string} : null; }
+    try { const item = JSON.parse(editorText); return typeof item?.base === "string" && typeof item.text === "string" ? item as EditorDraft : null; }
     catch { return null; }
   }, [editorText]);
-  function setEditor(next: {base: string; text: string} | null) { writeEditor(next ? JSON.stringify(next) : ""); }
+  function setEditor(next: EditorDraft | null) { writeEditor(next ? JSON.stringify(next) : ""); }
   const [tested, setTested] = useState(""),
     [testing, setTesting] = useState(false),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
     [failed, setFailed] = useState(false);
-  const [trial, setTrial] = useState<{ html: string; version: string; publish: boolean; publishedBase: string | null } | null>(null);
+  const [trial, setTrial] = useState<{ html: string; version: string; backend?: string; publish: boolean; publishedBase: string | null } | null>(null);
   const path = "/api/projects/" + encodeURIComponent(id) + "/versions";
   const endpoint = path + threadQuery(threadId);
   const version = data.thread.headVersionId ?? "";
   const previewScope = id === threadId ? id : id + ":" + threadId;
+  const storageKey = "lc-preview-app:v1:" + previewScope;
+  const backendFor = (version: string, bundle?: WebBundle | null) => version && bundle ?
+    "/api/projects/" + encodeURIComponent(id) + "/backend" + threadQuery(threadId, version) : undefined;
   const reviewTool: Tool | undefined = review?.kind === "publication" ? "publish" : review?.kind === "restore" ? "history" : review ? "code" : undefined;
   const comparing = tool === reviewTool && review !== null;
   const snapshot = (versionId: string) => api<Versions>(path + threadQuery(threadId, versionId));
   const current = data.source || live;
-  const visible = preview?.html || (pending && live ? live : current);
-  const code = editor?.text ?? current ?? "";
+  // An incomplete live file has no immutable backend of its own. Keep the last runnable workspace version paired.
+  const visible = preview?.html ?? (pending && live && !data.bundle ? live : current);
+  const visibleBundle = preview ? preview.bundle : data.bundle;
+  const visibleBackend = backendFor(preview?.id ?? version, visibleBundle);
+  const codeHtml = editor?.text ?? current ?? "";
+  const codeBundle = editor ? (editor.bundle === undefined && editor.base === version && data.bundle
+    ? {...data.bundle, files: {...data.bundle.files, "index.html": editor.text}} : editor.bundle ?? null) : data.bundle;
+  const selectedFile = codeBundle && Object.hasOwn(codeBundle.files, file) ? file : "index.html";
+  function editFile(text: string) {
+    const base = editor?.base ?? version;
+    const bundle = codeBundle ? {...codeBundle, files: {...codeBundle.files, [selectedFile]: text}} : null;
+    setEditor({base, text: bundle ? bundle.files["index.html"] : text, bundle});
+  }
   const link = "/p/" + id;
   const group = modelGroups.find(item => item.provider === model.provider);
   const modelName = group?.models.find(item => item.id === model.model)?.name || model.model;
@@ -245,21 +209,26 @@ export function ProjectTools({
       }
       const online = fresh.publication?.versionId ?? null;
       const published = online ? await snapshot(online) : null;
-      setReview({kind: "publication", mine: fresh.source, mineId: selected, other: published?.source ?? null, otherId: online});
+      setReview({kind: "publication", mine: fresh.source, mineId: selected, mineBundle: fresh.bundle,
+        other: published?.source ?? null, otherId: online, otherBundle: published?.bundle});
       setTool("publish"); return;
     }
     setReview(null); await load();
     setNotice("已发布，可以打开或复制作品链接。");
   }
-  async function saveSource(text: string, base: string | null, retainedVersionId?: string) {
+  async function saveSource(text: string, base: string | null, bundle?: WebBundle | null, retainedVersionId?: string) {
     try {
-      await api(endpoint, retainedVersionId ? {action: "restore", version: retainedVersionId, base} : {action: "save", html: text, base});
+      await api(endpoint, retainedVersionId ? {action: "restore", version: retainedVersionId, base} :
+        {action: "save", html: text, base, ...(bundle && {bundle: checkedBundle(bundle)})});
     }
     catch (e) {
       if (!(e instanceof RequestError) || e.status !== 409) throw e;
       const fresh = await load();
       if ((fresh.thread.headVersionId ?? "") === (base ?? "")) throw e;
-      setReview({kind: "source", mine: text, mineId: "", other: fresh.source, otherId: fresh.thread.headVersionId, retainedVersionId: e.retainedVersionId});
+      // Older editor drafts recorded only index.html; the server kept the backend from their original base.
+      const retainedBundle = !bundle && e.retainedVersionId ? (await snapshot(e.retainedVersionId)).bundle : bundle;
+      setReview({kind: "source", mine: text, mineId: "", mineBundle: retainedBundle, other: fresh.source, otherId: fresh.thread.headVersionId,
+        otherBundle: fresh.bundle, retainedVersionId: e.retainedVersionId});
       return;
     }
     setEditor(null); setPreview(null); setReview(null); await load(); setNotice("源码已保存为新版本。");
@@ -267,7 +236,8 @@ export function ProjectTools({
   async function reviewVersion(id: string, fresh: Versions, retainedVersionId?: string) {
     const selected = await snapshot(id);
     if (!selected.source) throw new RequestError("找不到这份草稿，请刷新版本历史。", 404);
-    setReview({kind: "restore", mine: selected.source, mineId: id, other: fresh.source, otherId: fresh.thread.headVersionId, retainedVersionId});
+    setReview({kind: "restore", mine: selected.source, mineId: id, mineBundle: selected.bundle, other: fresh.source,
+      otherId: fresh.thread.headVersionId, otherBundle: fresh.bundle, retainedVersionId});
   }
   async function restore(id: string, base: string | null) {
     try { await api(endpoint, {action: "restore", version: id, base}); }
@@ -282,7 +252,7 @@ export function ProjectTools({
   async function applyReview() {
     if (!review) return;
     if (review.kind === "publication") await publish(review.mineId, review.otherId, true);
-    else if (review.kind === "source") await saveSource(review.mine, review.otherId, review.retainedVersionId);
+    else if (review.kind === "source") await saveSource(review.mine, review.otherId, review.mineBundle, review.retainedVersionId);
     else await restore(review.retainedVersionId ?? review.mineId, review.otherId);
   }
   function runTrial(withPublish: boolean) {
@@ -294,7 +264,7 @@ export function ProjectTools({
     setNotice("");
     setFailed(false);
     setTesting(true);
-    setTrial({ html: data.source, version, publish: withPublish, publishedBase: data.publication?.versionId ?? null });
+    setTrial({ html: data.source, version, backend: backendFor(version, data.bundle), publish: withPublish, publishedBase: data.publication?.versionId ?? null });
   }
   function trialDone(passed: boolean) {
     const result = trial;
@@ -303,12 +273,12 @@ export function ProjectTools({
     setTesting(false);
     if (!passed) {
       setFailed(true);
-      setNotice("试跑时页面空白、出现脚本错误或加载超时。请在预览中检查并修改后重试。");
+      setNotice(result.backend ? "试跑未通过。请在预览中检查页面和后端响应，然后重试。" : "试跑时页面空白、出现脚本错误或加载超时。请在预览中检查并修改后重试。");
       return;
     }
     setTested(result.version);
     if (result.publish) void action(() => publish(result.version, result.publishedBase));
-    else setNotice("试跑完成，网页已在浏览器中加载。");
+    else setNotice(result.backend ? "试跑完成，页面和草稿后端都已响应。" : "试跑完成，网页已在浏览器中加载。");
   }
   const Empty = ({ icon: Icon, heading, body }: { icon: typeof Monitor; heading: string; body: string }) => (
     <div className="ws-empty">
@@ -328,13 +298,14 @@ export function ProjectTools({
             {notice}
           </p>
         )}
-        {comparing && <ConflictReview key={review.kind + review.mineId + review.otherId} review={review} busy={busy}
+        {comparing && <ConflictReview key={review.kind + review.mineId + review.otherId} review={review} busy={busy} backendFor={backendFor}
           keep={() => { setReview(null); setNotice("草稿已保留。"); }} apply={() => void action(applyReview)}/>}
         {tool === "preview" && (
           <>
             <div className="ws-panel-title">
               <Monitor size={17} />
               <h2>应用预览</h2>
+              {visibleBundle && <small className="ws-runtime">{runtimeLabel(visibleBundle)}</small>}
               {preview && (
                 <button className="ws-link" onClick={() => setPreview(null)}>
                   退出历史预览
@@ -342,7 +313,7 @@ export function ProjectTools({
               )}
             </div>
             {visible ? (
-              <LiveFrame html={visible} projectId={previewScope} />
+              <AppFrame html={visible} storageKey={storageKey} backend={visibleBackend} />
             ) : (
               <Empty icon={Monitor} heading="等待第一版网页" body={status} />
             )}
@@ -354,13 +325,13 @@ export function ProjectTools({
               <div className="ws-code-view">
                 <div className="ws-panel-title">
                   <FileCode2 size={16} />
-                  <h2>index.html</h2>
+                  {codeBundle ? <SourceFiles bundle={codeBundle} selected={selectedFile} change={setFile}/> : <h2>index.html</h2>}
                   <button
                     className="ws-link"
                     onClick={() =>
                       void action(async () => {
                         const { downloadSource } = await import("./source-archive");
-                        downloadSource(code, title + "-" + data.thread.title);
+                        downloadSource(codeHtml, title + "-" + data.thread.title, codeBundle && checkedBundle(codeBundle));
                       })
                     }
                   >
@@ -369,10 +340,10 @@ export function ProjectTools({
                   </button>
                 </div>
                 <textarea
-                  aria-label="网页源码"
+                  aria-label={codeBundle ? "文件源码" : "网页源码"}
                   spellCheck={false}
-                  value={code}
-                  onChange={(e) => setEditor({ base: editor?.base ?? version, text: e.target.value })}
+                  value={codeBundle?.files[selectedFile] ?? codeHtml}
+                  onChange={(e) => editFile(e.target.value)}
                 />
                 <div className="ws-code-actions">
                   <button className="ws-outlined" disabled={busy || !editor} onClick={() => setEditor(null)}>
@@ -381,7 +352,7 @@ export function ProjectTools({
                   <button
                     className="ws-primary"
                     disabled={!editor || busy}
-                    onClick={() => void action(() => saveSource(code, editor?.base ?? null))}
+                    onClick={() => void action(() => saveSource(codeHtml, editor?.base ?? null, codeBundle))}
                   >
                     <Save size={14} />
                     保存新版本
@@ -400,7 +371,7 @@ export function ProjectTools({
         {tool === "publish" && !comparing && (
           <div className="ws-pane">
             <h2>发布</h2>
-            <p>先在浏览器中试跑这一版，满意后发布到作品链接。</p>
+            <p>{data.bundle ? runtimeLabel(data.bundle) : "先在浏览器中试跑这一版，满意后发布到作品链接。"}</p>
             <h4>已发布版本</h4>
             <div className="ws-inset">
               <h3>{data.publication ? "网页已发布" : "还没有发布过"}</h3>
@@ -434,7 +405,7 @@ export function ProjectTools({
               <h3>
                 {!version ? "等待第一个版本" : tested === version ? "当前版本已试跑" : "当前版本可以试跑"}
               </h3>
-              <p>试跑会打开真实网页。发布后，原作品链接会显示这一版。</p>
+              <p>{data.bundle ? "试跑使用草稿数据。发布时会复核后端，成功后原作品链接会显示这一版。" : "试跑会打开真实网页。发布后，原作品链接会显示这一版。"}</p>
               <div className="ws-buttons">
                 <button
                   className="ws-outlined"
@@ -453,14 +424,16 @@ export function ProjectTools({
                 </button>
               </div>
             </div>
-            {tested === version && version && data.source && (
+            {tested === version && version && data.source && (data.bundle ? (
+              <button className="ws-outlined" disabled={busy || testing} onClick={() => switchTool("preview")}>打开草稿预览</button>
+            ) : (
               <div className="ws-trial-result">
-                <LiveFrame html={data.source} projectId={previewScope} />
+                <AppFrame html={data.source} storageKey={storageKey} />
               </div>
-            )}
+            ))}
           </div>
         )}
-        {trial && <TrialFrame html={trial.html} onResult={trialDone} />}
+        {trial && <TrialFrame html={trial.html} backend={trial.backend} onResult={trialDone} />}
         {tool === "history" && !comparing && (
           <div className="ws-pane">
             <h2>版本历史</h2>
@@ -487,7 +460,7 @@ export function ProjectTools({
                         void action(async () => {
                           const saved = await snapshot(v.id);
                           if (saved.source) {
-                            setPreview({ id: v.id, html: saved.source });
+                            setPreview({ id: v.id, html: saved.source, bundle: saved.bundle });
                             setTool("preview");
                           }
                         })
@@ -500,7 +473,7 @@ export function ProjectTools({
                         const saved = await snapshot(v.id);
                         if (!saved.source) throw new RequestError("找不到这个版本的源码。", 404);
                         const {downloadSource} = await import("./source-archive");
-                        downloadSource(saved.source, "V" + (data.versions.length - i) + "-" + title + "-" + data.thread.title);
+                        downloadSource(saved.source, "V" + (data.versions.length - i) + "-" + title + "-" + data.thread.title, saved.bundle);
                       })}>
                       <Download size={13}/>下载此版源码
                     </button>

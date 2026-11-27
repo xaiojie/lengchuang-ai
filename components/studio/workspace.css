@@ -734,6 +734,21 @@
   padding: 15px;
   tab-size: 2;
 }
+.ws-source-file {
+  min-width: 0;
+  max-width: 68%;
+  padding: 5px 8px;
+  border: 1px solid var(--w-line);
+  border-radius: 6px;
+  background: var(--w-card);
+  color: var(--w-ink);
+  font: 13px ui-monospace, monospace;
+}
+.ws-runtime { color: var(--w-muted); font-size: 11px; }
+.ws-source-details { margin: 12px 0; }
+.ws-source-details summary { cursor: pointer; }
+.ws-source-details select { margin-top: 8px; }
+.ws-source-details pre { max-height: 220px; overflow: auto; font-size: 12px; }
 .ws-code-actions {
   justify-content: flex-end;
   border-top: 1px solid var(--w-line);

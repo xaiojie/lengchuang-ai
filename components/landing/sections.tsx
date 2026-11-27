@@ -118,7 +118,7 @@ const services: { title: string; text: string; icon: LucideIcon }[] = [
   },
   {
     title: "运行与预览",
-    text: "在工作台打开真实网页，核对布局、输入框和按钮，随时查看当前源码。",
+    text: "在工作台试用页面和表单。带后端的应用可以为每位访客单独保存数据，也可以让多个人共享。",
     icon: PanelsTopLeft,
   },
   {
@@ -128,7 +128,7 @@ const services: { title: string; text: string; icon: LucideIcon }[] = [
   },
   {
     title: "源码交付",
-    text: "把生成的网页源码带走，在自己的电脑上打开，也可以放到自己的静态网站空间。",
+    text: "下载所选版本的完整源码。静态网页可以直接打开，带 Node.js 或 Python 后端的应用附有本地启动说明。",
     icon: Code2,
   },
 ];
@@ -157,7 +157,7 @@ const guides = [
     title: "怎样带走自己做好的网页？",
     note: "下载源码",
     content:
-      "在「源码」中查看当前网页，下载后解压，用浏览器打开 index.html。单文件网页里的样式和交互会随源码一起保存。",
+      "在「源码」中下载当前项目，也可以在「版本历史」下载指定版本。解压后，静态网页直接打开 index.html。带后端的应用按 README.md 启动，就能在自己电脑上继续使用和保存数据。",
   },
 ];
 export function MarketingDetails({ onChoose, catalog }: { onChoose: (prompt: string) => void; catalog: ReturnType<typeof useModelCatalog> }) {

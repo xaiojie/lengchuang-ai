@@ -1,10 +1,12 @@
 import { Gunzip, strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { MAX_SOURCE_BYTES, normalizeBundle, readBundleManifest, type WebBundle } from "../../shared/web-bundle.mjs";
+import { nodeLauncher, pythonLauncher } from "./source-launchers.mjs";
 
 const maxBytes = 20 * 1024 * 1024;
 const allowed = (path: string) =>
   !path.startsWith("/") &&
   !path.includes("\\") &&
-  !path.split("/").some((part) => part.startsWith(".") || part === "node_modules");
+  !path.split("/").some((part) => part.startsWith(".") || part === "node_modules" || part === "prototype" || Object.hasOwn(Object.prototype, part));
 const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 function unpackTar(raw: Uint8Array) {
@@ -37,10 +39,10 @@ function unpackTar(raw: Uint8Array) {
   }
   return files;
 }
-export function unpackPage(buffer: ArrayBuffer, fileName: string) {
+export function unpackProject(buffer: ArrayBuffer, fileName: string): {html: string; bundle?: WebBundle} {
   const bytes = new Uint8Array(buffer);
   if (bytes.length > maxBytes) throw Error("文件超过 20 MB。");
-  if (/\.html?$/i.test(fileName)) return checked(text(bytes));
+  if (/\.html?$/i.test(fileName)) return {html: checked(text(bytes))};
   let total = 0;
   const files =
     bytes[0] === 31 && bytes[1] === 139
@@ -53,6 +55,24 @@ export function unpackPage(buffer: ArrayBuffer, fileName: string) {
             return true;
           },
         });
+  const manifests = Object.keys(files).filter(path => /(^|\/)lengchuang\.json$/.test(path))
+    .sort((a, b) => a.split("/").length - b.split("/").length);
+  if (manifests.length) {
+    const manifestPath = manifests[0], root = manifestPath.slice(0, -"lengchuang.json".length);
+    if (manifests.some(path => !path.startsWith(root))) throw Error("压缩包包含多个全栈项目，请选择其中一个单独打包。");
+    const manifest = readBundleManifest(text(files[manifestPath]));
+    let sourceBytes = 0;
+    const sources: Record<string, string> = Object.create(null);
+    for (const [path, bytes] of Object.entries(files)) {
+      if (!path.startsWith(root)) continue;
+      sourceBytes += bytes.length;
+      if (sourceBytes > MAX_SOURCE_BYTES) throw Error("全栈源码总量超过 512 KiB。");
+      // Preserve a leading UTF-8 BOM as part of the selected file, including on ZIP round-trips.
+      sources[path.slice(root.length)] = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(bytes);
+    }
+    const bundle = normalizeBundle({format: manifest.format, runtime: manifest.runtime, files: sources});
+    return {html: bundle.files["index.html"], bundle};
+  }
   const entries = Object.keys(files)
     .filter((name) => /(^|\/)index\.html?$/i.test(name))
     .sort((a, b) => a.split("/").length - b.split("/").length);
@@ -106,14 +126,32 @@ export function unpackPage(buffer: ArrayBuffer, fileName: string) {
       tag.replaceWith(style);
     }
   }
-  return checked("<!doctype html>\n" + doc.documentElement.outerHTML);
+  return {html: checked("<!doctype html>\n" + doc.documentElement.outerHTML)};
 }
+export function unpackPage(buffer: ArrayBuffer, fileName: string) { return unpackProject(buffer, fileName).html; }
 function checked(html: string) {
   if (!html.trim() || new Blob([html]).size > 512 * 1024) throw Error("合并后的网页需在 512 KB 以内。");
   return html;
 }
-export function downloadSource(html: string, name: string) {
-  const zip = zipSync({ "index.html": strToU8(html) });
+export function createSourceArchive(html: string, bundle?: WebBundle | null) {
+  if (!bundle) return zipSync({"index.html": strToU8(html)});
+  const source = normalizeBundle(bundle), files: Record<string, Uint8Array> = Object.create(null);
+  for (const [name, content] of Object.entries(source.files)) files["app/" + name] = strToU8(content);
+  const node = source.runtime === "node";
+  files[node ? "start.mjs" : "start.py"] = strToU8(node ? nodeLauncher : pythonLauncher);
+  files["README.md"] = strToU8([
+    "# 在自己电脑上运行作品", "", "1. 解压整个 ZIP，进入包含本说明的目录。",
+    "2. 安装 " + (node ? "Node.js 22 或更新版本，在终端运行 `node start.mjs`。" : "Python 3.9 或更新版本，在终端运行 `python3 start.py`（Windows 可用 `py -3 start.py`）。"),
+    "3. 在浏览器打开终端打印的地址，默认是 http://127.0.0.1:8000。按 Ctrl+C 停止。", "",
+    "`app/` 内是所选版本的完整源码。重新导入工作台时可选择这个 ZIP。前端入口是 `app/index.html`，样式和脚本内嵌在页面中。后端入口是 `app/" + (node ? "server.mjs" : "server.py") + "`。",
+    "", "启动器仅监听本机。请求 `/api/...` 会调用后端，成功写入的业务数据保存在同级 `data/` 目录。重启时会继续读取这里的记录。保留此目录即可保留本地数据。",
+    "", "`app/lengchuang.json` 的 `dataAccess` 默认为 `visitor`，每个浏览器访客有独立数据。设为 `shared` 时，所有访客读写同一份数据。", "",
+  ].join("\n"));
+  return zipSync(files);
+}
+
+export function downloadSource(html: string, name: string, bundle?: WebBundle | null) {
+  const zip = createSourceArchive(html, bundle);
   const url = URL.createObjectURL(new Blob([new Uint8Array(zip).buffer], { type: "application/zip" }));
   const a = document.createElement("a");
   a.href = url;

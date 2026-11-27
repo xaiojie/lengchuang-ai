@@ -40,15 +40,20 @@ export function ImportSource({ onClose }: { onClose: () => void }) {
         name = (url.replace(/\/$/, "").split("/").pop() || "网页") + ".zip";
         data = await response.arrayBuffer();
       } else return;
-      const { unpackPage } = await import("./source-archive");
-      const html = unpackPage(data, name);
-      if (pending.current?.source !== html) pending.current = { source: html, id: crypto.randomUUID() };
+      const { unpackProject } = await import("./source-archive");
+      const {html, bundle} = unpackProject(data, name);
+      const page = new DOMParser().parseFromString(html, "text/html");
+      if (bundle && page.querySelector("script[src],link[rel~=stylesheet][href]"))
+        throw Error("全栈作品需要将前端脚本和样式内嵌在 index.html 中。后端模块可以单独保存。");
+      const source = bundle ? JSON.stringify(bundle) : html;
+      if (pending.current?.source !== source) pending.current = { source, id: crypto.randomUUID() };
       const title =
-        new DOMParser().parseFromString(html, "text/html").title ||
+        page.title ||
         name.replace(/(\.tar\.gz|\.tgz|\.zip|\.html?)$/i, "");
       const result = await api<{ id: string }>("/api/projects/import", {
         title: title.slice(0, 96),
         html,
+        ...(bundle && {bundle}),
         requestId: pending.current.id,
       });
       // Load the new project using the session cookie returned by the import.
@@ -78,7 +83,7 @@ export function ImportSource({ onClose }: { onClose: () => void }) {
           <X size={18} />
         </button>
         <h2 id="ws-import-title">从已有源代码开始</h2>
-        <p>导入一个静态网页，接着预览、修改和发布。</p>
+        <p>导入静态网页或带 Node.js、Python 后端的作品，继续预览、修改和发布。</p>
         <div className="ws-tabs" aria-label="源码来源">
           {(["file", "git"] as const).map((t) => (
             <button
@@ -122,8 +127,8 @@ export function ImportSource({ onClose }: { onClose: () => void }) {
           )}
           <ul>
             <li>支持单个 HTML、ZIP 和 tar.gz 压缩包。</li>
-            <li>压缩包最多 20 MB，合并后的静态网页最多 512 KB。</li>
-            <li>需要编译的项目请先导出静态单页。工作台下载的源码包可以直接导入。</li>
+            <li>压缩包最多 20 MB，作品源码最多 512 KiB。</li>
+            <li>全栈项目需要 lengchuang.json、内嵌脚本和样式的 index.html，以及 server.mjs 或 server.py。工作台下载的源码包可以直接导入。</li>
           </ul>
           {error && (
             <p role="alert" className="ws-error">

@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
-import { publishedDocument } from "../../components/studio/preview.ts";
+import { publishedDocument, publishedPolicy } from "../../components/studio/preview.ts";
+import { createSourceArchive } from "../../components/studio/source-archive.ts";
 
 const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
 const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url)));
@@ -49,8 +50,8 @@ async function setup(t, options={}) {
     messages.get(id).push({id:randomUUID(),role:"user",content:`项目 ${i+1} 的原始要求`,createdAt:date});
     return project;
   });
-  function draft(thread, source, label="手动编辑", detached=false) {
-    const id=randomUUID(); versions.set(id,{id,label,createdAt:date,source,threadId:thread.id,detached});
+  function draft(thread, source, label="手动编辑", detached=false, bundle=null) {
+    const id=randomUUID(); versions.set(id,{id,label,createdAt:date,source,bundle,threadId:thread.id,detached});
     lists.get(thread.id).unshift(id);
     if (!detached) thread.headVersionId=id;
     return id;
@@ -60,7 +61,9 @@ async function setup(t, options={}) {
   await context.route("**/runtime/fixture/*",route=>route.fulfill({contentType:"text/plain",body:"测试对话编辑器"}));
   await context.route("**/p/*", route=>{
     const id=new URL(route.request().url()).pathname.split("/").at(-1);
-    return route.fulfill({contentType:"text/html",body:publishedDocument(id,versions.get(published.get(id)).source)});
+    const version=versions.get(published.get(id));
+    return route.fulfill({contentType:"text/html",headers:{"Content-Security-Policy":publishedPolicy(Boolean(version.bundle))},
+      body:publishedDocument(id,version.source,version.bundle ? version.id : undefined)});
   });
   await context.route("**/api/**",async route=>{
     const req=route.request(), u=new URL(req.url()), path=u.pathname, q=u.searchParams;
@@ -103,7 +106,7 @@ async function setup(t, options={}) {
     if(action==="launch" && runtime.has(thread.id)) return ok({url:"/runtime/fixture/"+thread.id});
     if(action==="versions" && !post) {
       const selected=q.get("version") || thread.headVersionId;
-      return ok({thread,version:selected,source:versions.get(selected)?.source ?? null,versions:lists.get(thread.id).map(id=>{
+      return ok({thread,version:selected,source:versions.get(selected)?.source ?? null,bundle:versions.get(selected)?.bundle ?? null,versions:lists.get(thread.id).map(id=>{
         const {label,createdAt,threadId,detached}=versions.get(id); return {id,label,createdAt,threadId,detached};
       }),
         publication: published.has(id)?{versionId:published.get(id),publishedAt:date}:null});
@@ -116,12 +119,13 @@ async function setup(t, options={}) {
       return ok({url:"/p/"+id});
     }
     if(action==="versions" && ["save","restore"].includes(post?.action)) {
+      const source=post.action==="restore" ? versions.get(post.version).source : post.html;
+      const bundle=post.action==="restore" ? versions.get(post.version).bundle : post.bundle;
       if((post.base || null)!==thread.headVersionId) {
-        const source=post.action==="restore" ? versions.get(post.version).source : post.html;
-        const retainedVersionId=draft(thread,source,"冲突保留稿",true);
+        const retainedVersionId=draft(thread,source,"冲突保留稿",true,bundle);
         return route.fulfill({status:409,json:{code:"draft_conflict",error:"当前草稿已更改。",retainedVersionId}});
       }
-      const version=draft(thread,post.action==="restore" ? versions.get(post.version).source:post.html,post.action==="restore" ? "恢复历史版本":"手动编辑");
+      const version=draft(thread,source,post.action==="restore" ? "恢复历史版本":"手动编辑",false,bundle);
       return ok({version});
     }
     if(action==="messages" && post) {
@@ -420,4 +424,121 @@ test("a delayed create keeps its unnamed thread and request ID through a concurr
   const writes=calls.filter(c=>c.path.endsWith("/threads")&&c.post).map(c=>c.post);
   assert.equal(writes.length,4); assert.deepEqual(writes[0],writes[1]); assert.deepEqual(writes[2],writes[3]);
   assert.equal([...threads.values()].filter(x=>x.projectId===project).length,3);
+});
+
+function bundledWeb() {
+  const source = `<!doctype html><title>团队笔记</title><h1>团队笔记</h1><output aria-label="接口结果">载入中</output>
+    <script>fetch('/api/notes').then(async r=>{document.querySelector('output').textContent=(await r.json()).tag}).catch(()=>{document.querySelector('output').textContent='接口暂时不可用'})</script>`;
+  return {format:"lengchuang.web.v1", runtime:"node", files:{
+    "index.html":source, "lengchuang.json":JSON.stringify({format:"lengchuang.web.v1",runtime:"node",dataAccess:"shared"}),
+    "server.mjs":"import {tag} from './lib/tag.mjs'; export default () => ({status:200,body:{tag}});",
+    "lib/tag.mjs":"export const tag='only-in-server';",
+  }};
+}
+
+test("backend previews, trials and published pages bind each opaque frame to its version", async t => {
+  const {context, projects, threads, published: online, draft} = await setup(t);
+  const id = projects[0].id, thread = threads.get(id), prior = online.get(id), bundle = bundledWeb();
+  const active = draft(thread, bundle.files["index.html"], "全栈草稿", false, bundle);
+  let broken = false;
+  const requests = [];
+  await context.route("**/backend?**", async route => {
+    const url = new URL(route.request().url()), pub = url.pathname === "/api/apps/" + id + "/backend";
+    assert.equal(route.request().method(), "POST");
+    assert.equal(url.pathname, pub ? "/api/apps/" + id + "/backend" : "/api/projects/" + id + "/backend");
+    assert.equal(url.searchParams.get("thread"), pub ? null : id);
+    const version = url.searchParams.get("version"), call = route.request().postDataJSON();
+    requests.push({pub,version,call});
+    assert.match(call.requestId, /^[a-f0-9-]{36}$/);
+    let status = 200;
+    if (call.path === "/api/health") status = 404;
+    if (call.path === "/api/notes" && broken) status = 503;
+    if (call.path === "/api/created") status = 201;
+    if (call.path === "/api/empty") status = 204;
+    if (call.path === "/api/slow") await new Promise(resolve=>setTimeout(resolve,80));
+    return route.fulfill({json:{status,body:{tag:(pub ? "公开 " : "草稿 ") + version,echo:call.body,path:call.path}}});
+  });
+  const page = await context.newPage();
+  await page.goto(url(id));
+  await page.getByText("Node.js 后端 · 访客共享业务数据",{exact:true}).waitFor();
+  const iframe = page.locator('iframe[title="网页运行预览"]'), inside = page.frameLocator('iframe[title="网页运行预览"]');
+  await inside.getByText("草稿 " + active,{exact:true}).waitFor();
+  assert.equal((await iframe.getAttribute("sandbox")).includes("allow-same-origin"),false);
+  const probe = await inside.getByRole("heading").evaluate(async () => {
+    const call = async (url,init) => { const r=await fetch(url,init); return [r.status,await r.json()]; };
+    const a = call("/api/slow"), b=call("/api/created",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:"一次写入"})});
+    const [slow,created] = await Promise.all([a,b]);
+    const empty=await fetch("/api/empty");
+    const wrong=await fetch("/api/../other"), method=await fetch("/api/notes",{method:"TRACE"});
+    const oversized=await fetch("/api/notes",{method:"POST",body:"大".repeat(24000)}).then(()=>false,()=>true);
+    let cookiesBlocked=false; try { void document.cookie; } catch { cookiesBlocked=true; }
+    return {origin:window.origin, slow, created, empty:[empty.status,await empty.text()], wrong:wrong.status, method:method.status,oversized,cookiesBlocked};
+  });
+  assert.equal(probe.origin,"null"); assert.equal(probe.slow[1].path,"/api/slow");
+  assert.equal(probe.created[0],201); assert.deepEqual(probe.created[1].echo,{text:"一次写入"});
+  assert.deepEqual(probe.empty,[204,""]); assert.equal(probe.wrong,400); assert.equal(probe.method,400);
+  assert.equal(probe.oversized,true); assert.equal(probe.cookiesBlocked,true);
+  assert.ok(requests.every(item=>!item.pub && item.version===active && item.call.method!=="TRACE" && item.call.path!=="/api/../other"));
+  broken=true; await publish(page); await page.getByText(/试跑未通过/).waitFor();
+  assert.equal(online.get(id),prior); assert.ok(requests.every(item=>!item.pub));
+  broken=false; await publish(page); await published(page); assert.equal(online.get(id),active);
+  const site=await context.newPage(), publicResponse=await site.goto(base+"/p/"+id);
+  const wrapper=await publicResponse.text();
+  assert.ok(!wrapper.includes("only-in-server") && !wrapper.includes("dataAccess") && !wrapper.includes("server.mjs"));
+  await site.frameLocator("iframe").getByText("公开 "+active,{exact:true}).waitFor();
+  assert.ok(requests.some(item=>item.pub && item.version===active));
+  assert.ok(requests.every(item=>item.call.path!=="/api/health"),"the page already warmed the backend on load");
+  const onClick=structuredClone(bundle); onClick.files["index.html"]="<h1>只在点击后读取</h1>";
+  const noStartup=draft(thread,onClick.files["index.html"],"没有启动请求",false,onClick);
+  await page.reload(); await panel(page,"发布").click(); await button(page,"只试跑").click();
+  await page.getByText("试跑完成，页面和草稿后端都已响应。").waitFor();
+  assert.deepEqual(requests.filter(item=>item.version===noStartup).map(item=>item.call.path),["/api/health"]);
+  assert.equal(online.get(id),active);
+  assert.equal(new Set(requests.map(item=>item.call.requestId)).size,requests.length);
+});
+
+test("multi-file edits, conflict comparison, rollback and reimport preserve selected backend sources", async t => {
+  const {context,projects,threads,versions,lists,draft,calls} = await setup(t);
+  const id = projects[0].id, thread = threads.get(id), source = bundledWeb(), html = source.files["index.html"];
+  const initial = draft(thread,html,"完整项目",false,source);
+  await context.route("**/backend?**",route=>route.fulfill({json:{status:200,body:{tag:"当前草稿"}}}));
+  const page = await context.newPage(); await page.goto(url(id)); await panel(page,"源码").click();
+  const files = page.getByLabel("源码文件"), edit = page.getByLabel("文件源码");
+  await files.selectOption("lib/tag.mjs"); await edit.fill("export const tag='编辑后的模块';");
+  await files.selectOption("server.mjs"); await edit.fill(source.files["server.mjs"]+"\n// 编辑后的入口");
+  await page.reload(); await panel(page,"源码").click(); await files.selectOption("server.mjs");
+  assert.match(await edit.inputValue(),/编辑后的入口/);
+  const competing=structuredClone(source); competing.files["lib/tag.mjs"]="export const tag='另一份修改';";
+  draft(thread,html,"另一个标签页的修改",false,competing);
+  await button(page,"保存新版本").click(); const review=page.getByRole("region",{name:"版本对比"});
+  await review.getByText("比较源码文件").click(); await review.getByLabel("源码文件").selectOption("lib/tag.mjs");
+  assert.match(await review.locator("pre").textContent(),/编辑后的模块/);
+  await button(review,"预览当前对话版本").click();
+  assert.match(await review.locator("pre").textContent(),/另一份修改/);
+  await button(review,"应用为新版本").click(); await page.getByText("源码已保存为新版本。").waitFor();
+  const saved = versions.get(thread.headVersionId).bundle;
+  assert.equal(saved.files["index.html"],html); assert.match(saved.files["server.mjs"],/编辑后的入口/);
+  assert.match(saved.files["lib/tag.mjs"],/编辑后的模块/);
+  assert.ok(lists.get(id).some(v=>versions.get(v).detached && versions.get(v).bundle.files["server.mjs"]===saved.files["server.mjs"]));
+  await panel(page,"版本历史").click(); const row=page.locator(".ws-version").filter({hasText:"完整项目"});
+  const download=page.waitForEvent("download"); await button(row,"下载此版源码").click();
+  const zip=unzipSync(await readFile(await (await download).path()));
+  for(const [name,content] of Object.entries(source.files)) assert.equal(strFromU8(zip["app/"+name]),content);
+  await button(row,"恢复").click(); await page.getByText(/已恢复为新版本/).waitFor();
+  assert.deepEqual(versions.get(thread.headVersionId).bundle,versions.get(initial).bundle);
+
+  const archive=Buffer.from(createSourceArchive(html,source));
+  let imported;
+  await context.route("**/api/projects/import",route=>{ imported=route.request().postDataJSON(); return route.fulfill({json:{id}}); });
+  await context.route("**/api/import/github",route=>route.fulfill({body:archive,contentType:"application/zip"}));
+  for(const origin of ["file","git"]) {
+    await page.goto(base+"/workspace"); await button(page,"从源码创建").click();
+    const dialog=page.getByRole("dialog");
+    if (origin==="file") await dialog.locator("input[type=file]").setInputFiles({name:"作品.zip",mimeType:"application/zip",buffer:archive});
+    else { await button(dialog,"Git 仓库").click(); await dialog.locator("input[type=url]").fill("https://github.com/example/notes"); }
+    await button(dialog,"开始").click(); await page.waitForURL(url(id));
+    assert.deepEqual(imported.bundle,source); assert.equal(imported.html,html);
+    assert.equal(imported.title,"团队笔记"); imported=undefined;
+  }
+  assert.ok(calls.some(call=>call.post?.action==="save" && call.post.bundle.files["server.mjs"]===saved.files["server.mjs"]));
 });
