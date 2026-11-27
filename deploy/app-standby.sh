@@ -35,9 +35,10 @@ else
   docker run -d --name "$name" --restart unless-stopped --init --network host --read-only --user 1000:1000     --cap-drop ALL --security-opt no-new-privileges --pids-limit 65 --memory 195m --memory-swap 195m --cpus .65     --log-opt max-size=3m --log-opt max-file=2 --tmpfs /tmp:rw,nosuid,nodev,size=16m     --tmpfs /app/.next/cache:rw,nosuid,nodev,size=12m,uid=1000,gid=1000     --env-file "$env_file" -v "$base/app-runtime/socket:/run/lc-app:ro" -e LC_APP_EXECUTOR_SOCKET=/run/lc-app/executor.sock     -e HOSTNAME=127.0.0.1 -e PORT=18757 -e LC_SITE_ORIGIN=https://lengchuang.papaclaoud.top "$image" >/dev/null
 fi
 for _ in {1..25}; do
-  if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18757/lc-app-frame-v1.js >/dev/null; then break; fi
+  if curl --noproxy '*' -fs --max-time 2 http://127.0.0.1:18757/lc-app-frame-v1.js >/dev/null; then break; fi
   sleep 1
 done
+curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:18757/lc-app-frame-v1.js >/dev/null
 # Exercise the publication lock with its actual least-privilege account and roll it back.
 docker exec -i "$name" node --input-type=module - <<'JS'
 import mysql from "mysql2/promise";

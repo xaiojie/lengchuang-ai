@@ -10,3 +10,9 @@
 3. 在仓库执行 `PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs`。它创建两名测试用户和八项任务，在模型请求等待期间重启测试主站。随后检查账号权限、双方草稿、固定公开地址、数据保留和源码 ZIP，并离线打开导出的 HTML。最后它重启一个正在生成的测试工作容器，核对另一名用户的任务继续完成以及两边的实际用量。
    需要验收服务回滚时，先准备好名为 `lc-multiuser-stage-fallback`、可写入同一测试库的上一版容器，并在命令前设置 `LC_STAGE_ROLLBACK_PROBE=1`。脚本会切换到上一版，读取原对话，保存两份有冲突的修改，再返回候选版验证草稿、公开页和便签。整机测试会重启服务，应在普通浏览器回归结束后单独执行。
 4. 完成后运行测试栈目录里的 `stop-broker.sh` 释放测试运行名额和挂载，再关闭测试主站及其转发。服务端保留测试数据与镜像以便复验。
+
+## 全栈作品
+
+把 `provider.mjs` 和 `fullstack-fixture.mjs` 放在同一个测试挂载目录，设置 `NODE_OPTIONS=--import=/fixture/provider.mjs`。测试主站使用独立的 MySQL 库，启用完整的迁移，并通过只读挂载访问私有执行器的 socket。模拟供应商在工作对话中分别下发网页、清单、后端入口和本地模块，第二轮只改一个后端模块。正式主站不加载这里的供应商。
+
+`PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs` 只接受私有的 18754 入口。从两个测试账号生成 Node.js 与 Python 留言簿，检查对方项目不可读，在真实预览写入并点击发布，从两个新的浏览器上下文写入和读取共享数据，再改后端、同址重发、回滚并核对源码 ZIP。独立运行下载包的测试是 `node --test tests/browser/full-stack-download.mjs`，平台事务、越权、默认访客数据范围和重复提交在独立 MySQL 测试库通过 `npm test` 验证。
