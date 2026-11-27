@@ -10,6 +10,7 @@ services:
     environment:
       HOSTNAME: 127.0.0.1
       PORT: "18753"
+      LC_REQUIRE_JOB_INFERENCE: "1"
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=48m,mode=1777
@@ -30,18 +31,25 @@ services:
     restart: unless-stopped
     network_mode: host
     env_file: /srv/lengchuang-ai/config/runner.env
+    environment:
+      LC_RUNTIME_MODE: isolated
+      LC_UNIT_CHANNELS: /run/lc-channels
+      LC_BROKER_STATE: /var/lib/lc-broker
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=64m,mode=1777
     volumes:
       - type: bind
-        source: /srv/lengchuang-ai/harness-data
-        target: /Users/jay/Library/Application Support/棱创AI
+        source: /run/lengchuang-units
+        target: /run/lc-channels
+      - type: bind
+        source: /srv/lengchuang-ai/broker-state
+        target: /var/lib/lc-broker
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    pids_limit: 180
-    mem_limit: 1200m
-    memswap_limit: 1200m
-    cpus: 2
+    pids_limit: 60
+    mem_limit: 192m
+    memswap_limit: 192m
+    cpus: 0.75
     logging:
       options: { max-size: 8m, max-file: "3" }

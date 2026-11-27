@@ -11,15 +11,25 @@ npm run build
 deploy/release.sh web 20261127-02
 ```
 
-更新生成服务时单独发布。候选镜像会在独立的临时目录、无外网连接的 Linux 容器中实际启动一个官方 Harness 项目，验证预览和项目数据库。等正在生成的项目处理完这一轮再切换镜像。
+更新生成服务时单独发布。脚本在独立目录启动测试管理服务、两个官方 Harness 和回环模拟模型，验证并发、目录和推理隔离、系统资源上限、按消息取消、主站会话授权、空闲回收与重启恢复。首次从旧共享进程迁移时，选择已提交任务处理完毕的时间切换。
 
 ```sh
 deploy/release.sh runner 20261127-02
 ```
 
-仅准备镜像时，在发布命令前设置 `LC_BUILD_ONLY=1`。之后在服务器执行 `bash /srv/lengchuang-ai/deploy/activate.sh web <已有标签>` 切换。
+仅准备镜像与验收时，在发布命令前设置 `LC_BUILD_ONLY=1`。候选部署文件保存在对应标签目录。切换时在服务器执行 `bash /srv/lengchuang-ai/releases/<标签>/deploy/activate.sh <web或runner> <标签>`。
 
-服务器记录最近通过检查的两个镜像标签。需要恢复时，在服务器执行 `bash /srv/lengchuang-ai/deploy/activate.sh web <已有标签>`。生成服务用同样的方式指定 `runner`。运行数据独立保存在 `/srv/lengchuang-ai/harness-data` 和 MySQL 中。
+`config/releases.env` 记录已通过回环健康检查的主站和生成服务标签。需要恢复时，可用同样方式激活已有标签。生成服务要求镜像带有 `io.lengchuang.isolation=unix-v1`。主站数据、工作磁盘与镜像版本分别保存。
+
+### 首次启用多对话时的发布与回滚
+
+1. 在私有测试库验证迁移，使用模拟供应商运行两个账号的八任务验收。生产构建使用 `LC_BUILD_ONLY=1`，对应标签下的主站镜像包含完整的 MySQL 迁移脚本。
+2. 执行 `public-window.sh prepare 20261127-03`，在回环 18756 端口启动旧版公开页服务。其数据库账号仅可读取公开指针和版本，服务会逐一比对已发布网页。用 `check-legacy-drain.sh` 检查旧队列和真正运行的 Harness 轮次。将候选的 `routes-public-window.conf` 安装到服务器部署目录后，执行 `public-window.sh enter` 暂停工作台写入，复查当前任务已收尾。现有作品由只读服务持续提供。
+3. 运行仓库中的 `scripts/verify-server-backup.sh`。它在服务器私有目录备份数据库、连接配置、工作文件和已有的独立工作盘，实际恢复到独立位置并校验。新版本的工作盘应先释放挂载。使用候选镜像的 `scripts/verify-migration-state.mjs` 在迁移前记录原始字段摘要，再运行 `scripts/migrate-mysql.mjs`，最后传入先前的摘要文件逐表比对。各命令使用生产主站的数据库连接。
+4. 从候选目录的 `activate.sh` 依次切换生成服务和主站。验证迁移重复运行、旧项目和现有作品链接，创建 `/srv/lengchuang-ai/config/threads-live` 标记，再执行 `public-window.sh leave` 开放工作台。已启用的站点可切回经过测试、同样支持多对话的主站镜像。
+5. 如需退回旧版公开页服务，执行 `public-window.sh enter`。工作台在这个窗口内显示维护提示，已发布的作品沿用原网址。恢复编辑时启用兼容多对话的镜像并执行 `public-window.sh leave`。旧共享生成器的数据目录用于历史恢复。
+
+主站的 `LC_QUEUE_SLOTS` 控制总名额，`LC_QUEUE_USER_SLOTS` 控制每个账号的名额。两个变量默认均为 2。排队候选优先考虑占用较少、等待较久的账号。单个账号也可同时运行不同项目或不同对话。`LC_QUEUE_SINCE` 使用首次迁移的既有分界，供后台轮询和旧任务归档共用。运维日志中的项目、对话和任务 ID 可将排队时间、生成耗时与用量记录关联起来。
 
 ## 服务器初次配置
 
@@ -32,11 +42,29 @@ deploy/release.sh runner 20261127-02
 | 主站的 `DATABASE_URL`、`DSH_PROJECT_SECRET` | 连接平台数据库，以及继续读取旧账户已加密的模型密钥 |
 | 主站的 `DSH_LOCAL_BROKER=http://127.0.0.1:18664`、`DSH_MODEL_GATEWAY=1` | 经项目级凭据调用生成服务 |
 | 主站的 `TRUSTED_CLIENT_IP_HEADER=X-Real-IP` | 使用本域名 Nginx 覆盖写入的访客地址控制登录频率 |
+| 主站的 `LC_REQUIRE_JOB_INFERENCE=1` | 生成请求必须关联本对话中已经领取的任务。生产 compose 固定开启 |
 | 主站的 `LC_QUEUE_SINCE` | 首次迁移的任务分界时间。更新应用时保留其原值 |
 | 两个服务的 `LC_SITE_ORIGIN=https://lengchuang.papaclaoud.top` | 识别公网请求来源和 HTTPS 会话 |
 | 生成服务的 `DSH_PROJECT_SECRET`、`LC_PLATFORM_ORIGIN=http://127.0.0.1:18753` | 为项目请求签名，通过主站模型网关调用供应商 |
 | 生成服务的 `LC_EDITOR_PREFIXED=1`、`LC_EDITOR_SECURE=1`、`LC_MAX_INSTANCES=2` | 启用带项目前缀的 HTTPS 编辑器，同时最多运行两个项目 |
 
-四个旧项目保存在 `/srv/lengchuang-ai/harness-data/projects`。容器以 UID 1000 读取此目录，`LC_LOCAL_DATA` 与挂载点都设为 `/Users/jay/Library/Application Support/棱创AI`，以匹配旧会话记录的绝对工作区路径。用户在个人中心保存自己的供应商密钥。当前线上共享密钥为空。
+## 对话运行单元
+
+主站和控制服务持有平台签名密钥。控制服务以 UID 1000 连接宿主的专用管理 socket，仅挂载通道目录和取消记录。宿主管理器由 `lengchuang-units.service` 运行，通过 UUID 管理当前部署自己的容器。工作容器拿到该对话的派生令牌，进程以 UID 1000、只读根文件系统、零 capabilities、no-new-privileges 运行。网络命名空间仅有回环。专属 Unix socket 只转发本对话的供应商推理路径。
+
+| 资源 | 默认上限与行为 |
+| --- | --- |
+| 同时工作容器 | 2 个。两个繁忙时，新投递返回 HTTP 429 |
+| CPU、内存、PID | 每个容器 1 CPU、512 MiB 内存、80 个进程或线程，内存加交换总量同为 512 MiB |
+| 持久存储 | 每个 runtime 一个固定 128 MiB 的 ext4 文件系统，工作副本、Harness 状态和 HOME 共用此配额。新建工作盘时保留宿主至少 2 GiB 可用空间 |
+| 临时存储 | `/tmp` 最多 32 MiB，共享内存 8 MiB，容器日志最多 2 个 1 MiB 文件 |
+| 时间 | 单轮执行 10 分钟，容器最长寿命 30 分钟。关闭编辑器后，空闲 10 分钟回收容器和挂载。队列满时可提前回收空闲单元 |
+| 编辑器 | 每次请求调用 `/api/runtime-access/<runtimeUUID>`，每 15 秒复查 WebSocket。原生界面可查看本对话的记录和文件 |
+
+`config/units.json` 保存宿主管理服务的限额。生产工作盘保存在 `/srv/lengchuang-ai/unit-store/disks`。第一次打开旧项目的默认对话时，在独立工作盘内复制 `harness-data/projects/<项目UUID>` 的 workspace、state 和 user。旧目录保留，容器内使用原绝对路径 `/Users/jay/Library/Application Support/棱创AI/projects/<UUID>`。切换后产生的文件位于工作盘。备份需要包含工作盘、`broker-state` 和主站数据库，正在挂载的工作盘应在空闲后备份或使用一致的存储快照。
+
+服务启动时收养同部署、同隔离协议且仍在有效期内的运行单元，清理已退出或超过寿命的容器及未使用挂载。执行中的工作意外退出后，可以按消息 ID 查询官方会话已保存的结果。每轮完成时保留当时的 HTML 快照。若生成的 index.html 超过 512 KiB，回执记录为失败并说明限制，源文件留在工作盘。
+
+单元停止时，宿主管理器将内核内存峰值、CPU 累计用时、PID 高水位（内核支持时）、采样观察到的 CPU 和 PID 峰值、停止原因、OOM 状态和磁盘占用写入 `unit-store/usage.jsonl`。记录仅含经过哈希的 runtime 标识，单个文件 2 MiB，最多保留 3 个归档。内核计数器在异常退出后已消失时，记录使用最近一次观测，可用字段随内核版本变化。
 
 首次启用域名时，证书就绪后会先显示维护状态。验证两个后端和历史发布页后，在服务器执行 `bash /srv/lengchuang-ai/deploy/activate.sh publish` 接通公网流量。

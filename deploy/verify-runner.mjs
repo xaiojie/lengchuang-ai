@@ -1,56 +1,29 @@
-// Run inside the candidate image with --network none, a noexec /tmp and an empty temporary data mount.
+// Executed inside a fixture worker, with only synthetic peer identity and a test port.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { access, mkdir } from "node:fs/promises";
-import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
-
-const id = randomUUID();
-const secret = randomBytes(32).toString("hex");
-const data = "/fixture";
-await mkdir(data + "/projects/" + id + "/state", { recursive: true });
-const broker = spawn(process.execPath, ["/opt/lingchuang/local-broker.mjs"], {
-  stdio: ["ignore", "ignore", "inherit"],
-  env: {
-    ...process.env,
-    LC_LOCAL_DATA: data,
-    DSH_PROJECT_SECRET: secret,
-    LC_PLATFORM_ORIGIN: "http://127.0.0.1:18753",
-    LC_EDITOR_PREFIXED: "1",
-    LC_EDITOR_SECURE: "1",
-    LC_MAX_INSTANCES: "2",
-    LC_SITE_ORIGIN: "https://fixture.invalid",
-    LC_BROKER_PORT: "18664",
-  },
-});
-const done = once(broker, "exit");
-const base = "http://127.0.0.1:18664";
-try {
-  let listening = false;
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (broker.exitCode !== null) throw Error("The candidate broker exited during startup.");
-    try { listening = (await fetch(base + "/")).status === 404; } catch {}
-    if (listening) break;
-    await delay(100);
-  }
-  assert(listening, "The candidate broker did not listen on loopback.");
-  const token = createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex");
-  const startedAt = performance.now();
-  const preview = await fetch(base + "/__lingchuang/preview", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify({ projectId: id }),
-    signal: AbortSignal.timeout(110_000),
-  });
-  assert.equal(preview.status, 200, "The official Harness failed to start a project.");
-  assert.deepEqual(await preview.json(), { html: null });
-  // The project plugin creates this database only after the official runtime has actually loaded it.
-  await access(data + "/projects/" + id + "/state/lingchuang.sqlite");
-  console.log("Official Harness project preview verified on isolated Linux loopback in", Math.round(performance.now() - startedAt), "ms.");
-} finally {
-  broker.kill("SIGTERM");
-  const timer = setTimeout(() => broker.kill("SIGKILL"), 5000).unref();
-  await done;
-  clearTimeout(timer);
+import { spawnSync } from "node:child_process";
+import { access, readFile, rm, statfs } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
+import { dirname, join } from "node:path";
+const [sibling,fixturePort]=process.argv.slice(2);
+const root=process.env.LC_WORKSPACE;
+assert.equal(process.getuid(),1000);
+for(const key of ["DSH_PROJECT_SECRET","DATABASE_URL","OPENAI_API_KEY","DEEPSEEK_API_KEY"]) assert.equal(process.env[key],undefined);
+assert.deepEqual(Object.keys(networkInterfaces()),["lo"]);
+assert.equal(root,"/Users/jay/Library/Application Support/棱创AI/projects/"+process.env.LC_PROJECT_ID+"/workspace");
+for(const path of [join(dirname(dirname(root)),sibling),"/var/run/docker.sock","/channels/manager.sock","/srv/lengchuang-ai/config/web.env"]) {
+  await assert.rejects(access(path));
 }
+await assert.rejects(fetch("http://127.0.0.1:"+fixturePort,{signal:AbortSignal.timeout(500)}));
+const peer=await fetch("http://127.0.0.1:3081/api/inference/"+sibling+"/v1/messages",{method:"POST",body:"{}"});
+assert.equal(peer.status,404);
+const files=await statfs(root);
+assert(files.blocks*files.bsize <= 64*1048576);
+const temp=join(root,".quota-check");
+try {
+  const check=spawnSync("fallocate",["-l","65M",temp],{encoding:"utf8"});
+  assert.equal(check.status,1);
+  assert.match(check.stderr,/No space left/);
+} finally {await rm(temp,{force:true});}
+const status=await readFile("/proc/self/status","utf8");
+assert.match(status,/^CapEff:\s+0+$/m);
+console.log("Verified UID 1000, zero effective capabilities, loopback only, isolated directories and gateway, and the enforced filesystem quota.");

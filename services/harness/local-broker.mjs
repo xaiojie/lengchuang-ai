@@ -1,4 +1,7 @@
-// Local equivalent of the per-project HTTPS routing used by the hosted service.
+// Shared control protocol for isolated Linux units and the developer-only local subprocess backend.
+import { DatabaseSync } from "node:sqlite";
+import { managedOnlyAction } from "./access.mjs";
+import { isolatedUnits, unitPost } from "./isolated-units.mjs";
 import { spawn } from "node:child_process";
 import { proxyEditor, proxyEditorUpgrade } from "./editor-proxy.mjs";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -11,15 +14,27 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
 const settingsDir = process.env.LC_LOCAL_DATA;
-if (!settingsDir || !isAbsolute(settingsDir)) throw Error("请配置服务器上生成器的持久化目录 LC_LOCAL_DATA。");
+const isolated = process.env.LC_RUNTIME_MODE === "isolated";
+if (process.env.NODE_ENV === "production" && !isolated) throw Error("Production requires isolated runtime units");
+if (!isolated && (!settingsDir || !isAbsolute(settingsDir))) throw Error("请配置生成器的持久化目录 LC_LOCAL_DATA。");
 const secret = process.env.DSH_PROJECT_SECRET;
 const host = "127.0.0.1";
 const port = Number(process.env.LC_BROKER_PORT || 18664);
 if (!secret || secret.length < 32) throw Error("请先配置项目服务凭据。");
+const tokenFor = id => createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex");
+const units = isolated && isolatedUnits(process.env.LC_UNIT_CHANNELS, process.env.LC_PLATFORM_ORIGIN, tokenFor);
+const brokerState = process.env.LC_BROKER_STATE || settingsDir;
+if (!isAbsolute(brokerState || "")) throw Error("An absolute private broker state path is required");
+await mkdir(brokerState, { recursive: true, mode: 0o700 });
+const ledger = new DatabaseSync(join(brokerState,"cancellations.sqlite"));
+ledger.exec("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS cancellations (runtime TEXT, message TEXT, result TEXT, PRIMARY KEY(runtime,message))");
+const cancellation = (id, messageId) => ledger.prepare("SELECT result FROM cancellations WHERE runtime=? AND message=?").get(id,messageId);
+const rememberCancel = (id, messageId, result) => ledger.prepare("UPDATE cancellations SET result=? WHERE runtime=? AND message=?").run(JSON.stringify(result),id,messageId);
 const instances = new Map();
 const locks = new Map();
 const script = fileURLToPath(new URL("./start.mjs", import.meta.url));
-const idleTime = 10 * 60_000;
+const idleTime = Number(process.env.LC_IDLE_SECONDS || 600) * 1000;
+if (!Number.isSafeInteger(idleTime) || idleTime < 1000) throw Error("Invalid idle timeout");
 const maxInstances = Number(process.env.LC_MAX_INSTANCES || 4);
 if (!Number.isInteger(maxInstances) || maxInstances < 1) throw Error("LC_MAX_INSTANCES must be positive");
 const starting = new Set();
@@ -46,12 +61,34 @@ async function projectInstance(id, token) {
       if (instances.size + starting.size < maxInstances) break;
     }
   }
-  if (instances.size + starting.size >= maxInstances) throw Error("Generation capacity is in use");
+  if (instances.size + starting.size >= maxInstances) throw Object.assign(Error("Generation capacity is in use"), { code: "capacity" });
   starting.add(id);
-  try { return await bootProject(id, token); }
+  try {
+    const entry = units ? await bootUnit(id, token) : await bootProject(id, token);
+    instances.set(id, entry);
+    return entry;
+  }
   finally { starting.delete(id); }
 }
 
+const post = (entry, action, data, timeout) => unitPost(entry, "/__lingchuang/" + action, data, timeout);
+async function healthy(entry, id) {
+  try {
+    const result = await post(entry, "preview", { projectId: id }, 1200);
+    return result.ok;
+  } catch { return false; }
+}
+async function bootUnit(id, token) {
+  await units.manager("start", id, token);
+  const entry = await units.attach(id);
+  const deadline = Date.now() + 85_000;
+  while (Date.now() < deadline) {
+    if (await healthy(entry, id)) return entry;
+    await delay(200);
+  }
+  await units.stop(id,"startup_timeout");
+  throw Error("runtime startup timed out");
+}
 async function bootProject(id, token) {
   const projectDir = join(settingsDir, "projects", id);
   const home = join(projectDir, "user");
@@ -87,28 +124,25 @@ async function bootProject(id, token) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) throw Error("runtime exited");
-    try {
-      const res = await fetch(origin + "/__lingchuang/preview", {
-        method: "POST",
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId: id }),
-        signal: AbortSignal.timeout(1000),
-      });
-      await res.arrayBuffer();
-      if (res.ok) {
-        instances.set(id, instance);
-        return instance;
-      }
-    } catch {}
+    if (await healthy(instance, id)) return instance;
     await delay(170);
   }
   child.kill("SIGTERM");
   throw Error("runtime timed out");
 }
 
+const editorId = req => /^\/runtime\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:[/?]|$)/.exec(req.url || "")?.[1];
 async function serve(req, res) {
-  if (req.url?.startsWith("/runtime/")) return proxyEditor(req, res, instances);
-  const match = /^\/__lingchuang\/(managed-handoff|managed-launch|preview|progress)$/.exec(req.url || "");
+  if (req.url?.startsWith("/runtime/")) {
+    if (units && !await units.authorize(req,editorId(req))) return res.writeHead(403,{"Cache-Control":"no-store"}).end();
+    const rpc = /^\/runtime\/[^/]+\/api\/([^?]*)/.exec(req.url)?.[1];
+    if (units && req.method === "POST" && managedOnlyAction(rpc)) {
+      return res.writeHead(403, { "Content-Type":"application/json","Cache-Control":"no-store" })
+        .end(JSON.stringify({status:"forbidden",message:"请在棱创 AI 工作台发送需求、选择模型或取消任务。"}));
+    }
+    return proxyEditor(req, res, instances);
+  }
+  const match = /^\/__lingchuang\/(managed-handoff|managed-launch|preview|progress|receipt|cancel)$/.exec(req.url || "");
   if (req.method !== "POST" || req.headers.host !== host + ":" + port || !match)
     return res.writeHead(404).end();
   let length = 0;
@@ -127,23 +161,31 @@ async function serve(req, res) {
   if (!data || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.projectId))
     return res.writeHead(400).end();
   const id = data.projectId;
-  const token = createHmac("sha256", secret)
-    .update("lingchuang-harness:" + id)
-    .digest("hex");
+  const token = tokenFor(id);
   const auth = Buffer.from(req.headers.authorization || "");
   const expected = Buffer.from("Bearer " + token);
   if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return res.writeHead(401).end();
-  const action = match[1];
-  if (
-    action !== "managed-handoff" &&
-    !instances.has(id) &&
-    !locks.has(id) &&
-    !(await stat(join(settingsDir, "projects", id, "state")).catch(() => null))
-  ) {
-    res
-      .writeHead(200, { "Content-Type": "application/json" })
-      .end(JSON.stringify(action === "preview" ? { html: null } : { state: "idle" }));
-    return;
+  const action = match[1], messageId = data.messageId;
+  const reply = (status, value) => res.writeHead(status, { "Content-Type": "application/json","Cache-Control":"no-store" }).end(JSON.stringify(value));
+  const messageScoped = ["cancel","receipt","managed-handoff"].includes(action) || (action === "progress" && messageId !== undefined);
+  if (messageScoped && (typeof messageId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(messageId))) return reply(400,{error:"invalid_message"});
+  // Persist before any boot/transport await. A late handoff cannot pass a cancellation, even across broker restarts.
+  if (action === "cancel") ledger.prepare("INSERT OR IGNORE INTO cancellations(runtime,message) VALUES(?,?)").run(id,messageId);
+  const stopped = messageScoped && cancellation(id,messageId);
+  if (stopped) {
+    if (action === "managed-handoff") return reply(409, { status:"message_cancelled" });
+    if (stopped.result) return reply(200,JSON.parse(stopped.result));
+  }
+  if (action !== "managed-handoff" && !instances.has(id) && !locks.has(id)) {
+    const exists = units ? (await units.manager("exists", id)).exists : Boolean(await stat(join(settingsDir, "projects", id, "state")).catch(() => null));
+    if (!exists) {
+      if (stopped) {
+        const result = { accepted:false,state:"cancelled",text:"本轮生成已取消。",html:null };
+        rememberCancel(id,messageId,result);
+        return reply(200,result);
+      }
+      return reply(200,action === "receipt" ? { accepted:false,state:"missing" } : action === "preview" ? { html:null } : { state:"idle" });
+    }
   }
   const prior = locks.get(id) || Promise.resolve();
   const loading = prior.catch(() => {}).then(() => projectInstance(id, token));
@@ -156,12 +198,21 @@ async function serve(req, res) {
   }
   instance.inFlight++;
   try {
-    const response = await fetch(instance.origin + req.url, {
-      method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
+    if (action === "managed-handoff" && cancellation(id,messageId)) return reply(409,{ status:"message_cancelled" });
+    // Apply a previously recorded stop before servicing another control after an interrupted request.
+    const pending = ledger.prepare("SELECT message FROM cancellations WHERE runtime=? AND result IS NULL").all(id);
+    for (const { message } of pending) {
+      const result = await post(instance, "cancel", { projectId:id, messageId:message });
+      if (!result.ok) throw Error("cancel pending");
+      rememberCancel(id,message,await result.json());
+    }
+    if (stopped) return reply(200,JSON.parse(cancellation(id,messageId).result));
+    const response = await post(instance, action, data, 90_000);
     res.writeHead(response.status, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       .end(Buffer.from(await response.arrayBuffer()));
+  } catch (error) {
+    if (units) await syncUnits().catch(() => {});
+    throw error;
   } finally {
     instance.inFlight--;
     instance.touched = Date.now();
@@ -169,35 +220,72 @@ async function serve(req, res) {
 }
 const server = createServer(
   (req, res) =>
-    void serve(req, res).catch(() => {
+    void serve(req, res).catch(error => {
+      if (!res.headersSent && error.code === "capacity") return res.writeHead(429,{ "Content-Type":"application/json", "Cache-Control":"no-store" }).end(JSON.stringify({error:"capacity"}));
       if (!res.headersSent) res.writeHead(503);
       res.end();
     }),
 );
-server.on("upgrade", (req,socket,head) => proxyEditorUpgrade(req,socket,head,instances));
+const recheck = Number(process.env.LC_AUTH_RECHECK_SECONDS || 15) * 1000;
+if (!Number.isSafeInteger(recheck) || recheck < 1000 || recheck > 60000) throw Error("Invalid editor authorization interval");
+server.on("upgrade", async (req,socket,head) => {
+  socket.on("error", () => socket.destroy());
+  if (units) {
+    const id = editorId(req);
+    if (!await units.authorize(req,id) || socket.destroyed) return socket.destroy();
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try { if (!await units.authorize(req,id)) socket.destroy(); }
+      finally { checking=false; }
+    },recheck).unref();
+    socket.once("close",() => clearInterval(timer));
+  }
+  proxyEditorUpgrade(req,socket,head,instances);
+});
+// Same-release workers outlive this broker. Reconnect only to units belonging to this deployment.
+async function syncUnits() {
+  const ids = new Set((await units.manager("list")).ids);
+  for (const [id, entry] of instances) if (!ids.has(id) && !entry.stopping && !starting.has(id)) {
+    instances.delete(id); units.detach(id);
+  }
+  return ids;
+}
+if (units) {
+  for (const id of await syncUnits()) instances.set(id, await units.attach(id));
+}
 server.listen(port, host);
 await once(server, "listening");
 console.log("项目生成服务已就绪");
 async function releaseIdle(id, entry, reclaim = false) {
   const lastUse = entry.touched;
   if (entry.stopping || entry.inFlight || locks.has(id) || (!reclaim && Date.now() - lastUse <= idleTime)) return;
-  const response = await fetch(entry.origin + "/__lingchuang/progress", {
-    method: "POST", headers: { Authorization: "Bearer " + entry.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ projectId: id }), signal: AbortSignal.timeout(3000),
-  });
+  const response = await post(entry,"progress",{ projectId:id },3000);
   if (!response.ok || (await response.json()).state !== "idle") return;
   if (instances.get(id) !== entry || entry.touched !== lastUse || entry.inFlight || locks.has(id)) return;
-  entry.stopping = once(entry.child, "exit");
-  entry.child.kill("SIGTERM");
-  await entry.stopping;
+  if (units) {
+    entry.stopping = units.stop(id);
+  } else {
+    entry.stopping = once(entry.child, "exit");
+    entry.child.kill("SIGTERM");
+  }
+  try {
+    await entry.stopping;
+    if (instances.get(id) === entry) instances.delete(id);
+  } finally { delete entry.stopping; }
 }
-const cleanup = setInterval(() => {
+const cleanup = setInterval(async () => {
+  if (units) await syncUnits().catch(() => {});
   for (const [id, entry] of instances) void releaseIdle(id, entry).catch(() => {});
-}, 60_000).unref();
+}, Math.min(30_000,idleTime)).unref();
 for (const event of ["SIGINT", "SIGTERM"])
   process.once(event, () => {
     clearInterval(cleanup);
     server.close();
-    for (const entry of instances.values()) entry.child.kill("SIGTERM");
+    for (const [id,entry] of instances) {
+      if (units) units.detach(id);
+      else entry.child.kill("SIGTERM");
+    }
     process.exit(0);
   });

@@ -216,7 +216,7 @@ async function checkWorkerReclaim() {
     ws = new WebSocket(`ws://127.0.0.1:${brokerPort}/runtime/${firstId}/api/remote.mux`, { headers: { Cookie: cookie, Origin: publicOrigin } });
     await once(ws, "open");
     assert.equal((await (await call(firstId, "progress")).json()).state, "running");
-    assert.equal((await call(nextId, "managed-handoff", nextTurn.handoff)).status, 503, "live editor was evicted");
+    assert.equal((await call(nextId, "managed-handoff", nextTurn.handoff)).status, 429, "live editor was evicted");
     const disconnected = once(ws, "close");
     ws.close();
     await disconnected;

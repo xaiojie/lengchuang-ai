@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
-import { open, writeFile, rename, rm } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { writeFile, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { accessPolicy, browserRoute, guardTool } from "./access.mjs";
+import { accessPolicy, browserRoute, guardTool, managedEditor } from "./access.mjs";
 import catalog from "./models.json" with { type: "json" };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -65,6 +65,9 @@ export class ProjectInbox {
       this.db.close();
       throw Error("Harness data volume belongs to another project");
     }
+    this.db.exec("CREATE TABLE IF NOT EXISTS conclusions (id TEXT PRIMARY KEY, state TEXT NOT NULL, text TEXT NOT NULL, html TEXT)");
+    this.turnLimit = Number(process.env.LC_TURN_SECONDS || 600) * 1000;
+    if (!Number.isSafeInteger(this.turnLimit) || this.turnLimit < 1000 || this.turnLimit > 3600000) throw Error("Invalid execution deadline");
     const columns = this.db.prepare("PRAGMA table_info(handoffs)").all().map(row => row.name);
     if (!columns.includes("provider")) this.db.exec("ALTER TABLE handoffs ADD COLUMN provider TEXT");
     if (!columns.includes("model")) this.db.exec("ALTER TABLE handoffs ADD COLUMN model TEXT");
@@ -84,6 +87,8 @@ export class ProjectInbox {
         for (const message of event.data.inserted) admitted.add(message.source?.rpcId);
       }
     }
+    const confirm = this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?");
+    for (const row of receipts) if (!row.accepted && (started.has(row.id) || admitted.has(row.id))) confirm.run(row.id);
     // Cold query/restore already supplies the SDK's interrupted turn/end for a
     // started turn. Only an admission without a first user/message needs repair.
     const abandoned = new Set(receipts.filter(row => !started.has(row.id) && (row.accepted || admitted.has(row.id))).map(row => row.id));
@@ -101,6 +106,80 @@ export class ProjectInbox {
       for (const id of abandoned) mark.run(id);
     });
   }
+  conclusion(id) {
+    return this.db.prepare("SELECT state,text,html FROM conclusions WHERE id=?").get(id);
+  }
+  record(id, state, text, html = null) {
+    this.db.prepare("INSERT OR IGNORE INTO conclusions(id,state,text,html) VALUES(?,?,?,?)").run(id,state,text,html);
+  }
+  observe(session, event) {
+    if (session.id !== this.sessionId) return;
+    if (event.type === "turn/start") {
+      clearTimeout(this.deadline);
+      this.current = { turn: event.data.turn, id: null, text: "" };
+      const turn = this.current;
+      this.deadline = setTimeout(() => {
+        if (this.current !== turn) return;
+        if (turn.id) this.record(turn.id, "failed", "本轮生成达到执行时间上限，已停止。");
+        this.ctx.agents.get(this.sessionId)?.cancel({ kind: "user" }, { keepInbox: true });
+      }, this.turnLimit).unref();
+    }
+    if (!this.current) return;
+    if (event.type === "user/message" && !this.current.id) {
+      const id = event.data.source?.rpcId;
+      if (uuid.test(id || "") && this.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) this.current.id = id;
+    }
+    if (event.type === "assistant/message") {
+      const text = event.data.message.content.filter(block => block.type === "text").at(-1)?.text;
+      if (text) this.current.text = text.slice(0,16000);
+    }
+    if (event.type === "turn/end" && event.data.turn === this.current.turn) {
+      clearTimeout(this.deadline);
+      const { id, text } = this.current;
+      this.current = null;
+      if (id) {
+        const outcome = event.data.reason.kind === "completed"
+          ? completionResult(this.config.workspace,text)
+          : { state:"failed", text:"这一轮生成未完成，请检查模型额度或稍后重试。", html:null };
+        this.record(id, outcome.state, outcome.text, outcome.html);
+      }
+    }
+  }
+  claim(agent, message, turn) {
+    if (agent.id !== this.sessionId || !this.current || this.current.turn !== turn || this.current.id) return;
+    const id = message.source?.rpcId;
+    if (!uuid.test(id || "") || !this.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) return;
+    this.current.id = id;
+    // The SDK removes a claim from the inbox before it logs user/message or opens the model connection.
+    if (this.conclusion(id)?.state === "cancelled") agent.cancel({ kind: "user" }, { keepInbox: true });
+  }
+  async receipt(id) {
+    if (!uuid.test(id || "")) reject(400, "invalid_message");
+    const accepted = Boolean(this.db.prepare("SELECT accepted FROM handoffs WHERE id=?").get(id)?.accepted);
+    const conclusion = this.conclusion(id);
+    if (conclusion) return { accepted, ...conclusion };
+    return accepted ? { accepted, ...await progress(this.ctx, this, id) } : { accepted, state: "missing" };
+  }
+  cancel(id) {
+    if (!uuid.test(id || "")) reject(400, "invalid_message");
+    const op = this.tail.then(async () => {
+      const result = await this.receipt(id);
+      if (["ready","failed","cancelled"].includes(result.state)) return result;
+      // A durable tombstone also wins a race with a delayed first delivery.
+      this.record(id, "cancelled", "本轮生成已取消。");
+      const agent = this.ctx.agents.get(this.sessionId);
+      if (agent) {
+        for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+          if (message.source?.rpcId === id) agent.inbox.remove(message.id);
+        }
+        if (this.current?.id === id) agent.cancel({ kind: "user" }, { keepInbox: true });
+        if (!(await this.ctx.sessions.flush(agent.session))) throw Error("Cancellation was not flushed");
+      }
+      return this.receipt(id);
+    });
+    this.tail = op.catch(() => {});
+    return op;
+  }
   accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
   enqueue(messageId, prompt, base, provider, model) {
     if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
@@ -115,6 +194,7 @@ export class ProjectInbox {
     return op;
   }
   async deliver(messageId, prompt, base, provider, model) {
+    if (this.conclusion(messageId)?.state === "cancelled") reject(409, "message_cancelled");
     const hash = digest(prompt);
     const previous = this.db.prepare("SELECT hash, accepted, provider, model FROM handoffs WHERE id=?").get(messageId);
     // Pre-catalog volumes admitted only the built-in DeepSeek default.
@@ -187,10 +267,12 @@ export class ProjectInbox {
     this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?").run(messageId);
     return receipt;
   }
-  async close() { await this.tail; this.db.close(); }
+  async close() { clearTimeout(this.deadline); await this.tail; this.db.close(); }
 }
 
 async function progress(ctx, inbox, messageId) {
+  const conclusion = inbox.conclusion(messageId);
+  if (conclusion) return { ...conclusion };
   if (inbox.db.prepare("SELECT interrupted FROM handoffs WHERE id=?").get(messageId)?.interrupted)
     return { state: "failed", text: "生成服务在执行这条需求前重启，本轮已停止。请重新发送需求。", html: null };
   if (!inbox.accepted()) return {state:"pending"};
@@ -203,30 +285,40 @@ async function progress(ctx, inbox, messageId) {
   const messages = remaining.slice(0,end).filter(event => event.type === "assistant/message").map(event => event.data.message);
   const text = messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "";
   const failed = remaining[end].data.reason.kind !== "completed";
-  return {state:failed ? "failed" : "ready", text:failed ? "这一轮生成未完成，请检查模型额度或稍后重试。" : text,
-    html:failed ? null : await previewHtml(inbox.config.workspace)};
+  if (failed) return {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
+  if (remaining.slice(end+1).some(event => event.type === "turn/start")) return {state:"ready",text,html:null};
+  return completionResult(inbox.config.workspace,text);
 }
 
-export async function previewHtml(root) {
+function completionResult(root,text) {
+  const snapshot = readPreview(root);
+  if (snapshot.tooLarge) return {state:"failed",text:"本轮生成的 index.html 超过 512 KiB 预览上限。源文件已保留，请在下一轮缩小页面后重试。",html:null};
+  return {state:"ready",text,html:snapshot.html};
+}
+
+export function previewHtml(root) { return readPreview(root).html; }
+
+function readPreview(root) {
   const limit = 512 * 1024;
   let file;
   try {
-    file = await open(join(root, "index.html"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) return null;
+    file = openSync(join(root, "index.html"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) return {html:null};
+    if (stat.size > limit) return {html:null,tooLarge:true};
     const buffer = Buffer.alloc(limit + 1);
     let size = 0;
     while (size <= limit) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+      const bytesRead = readSync(file, buffer, size, buffer.length - size, size);
       if (!bytesRead) break;
       size += bytesRead;
     }
-    if (size > limit) return null;
-    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size));
+    if (size > limit) return {html:null,tooLarge:true};
+    return {html:new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size))};
   } catch (error) {
-    if (["ENOENT", "ELOOP", "EISDIR", "ERR_ENCODING_INVALID_ENCODED_DATA"].includes(error.code)) return null;
+    if (["ENOENT", "ELOOP", "EISDIR", "ERR_ENCODING_INVALID_ENCODED_DATA"].includes(error.code)) return {html:null};
     throw error;
-  } finally { await file?.close(); }
+  } finally { if (file !== undefined) closeSync(file); }
 }
 
 // Browsers omit the fragment from all HTTP requests. Navigate from a small public
@@ -256,6 +348,8 @@ export async function apply(ctx) {
   inbox.workspace = (await ctx.workspaceRegistry.resolveByPath(config.workspace)) ??
     (await ctx.workspaceRegistry.create(config.workspace, "棱创网站"));
   await inbox.reconcileColdInbox();
+  ctx.on("session/event", (session, event) => inbox.observe(session, event));
+  ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => inbox.claim(agent, message, turn));
   if (process.env.LC_PLATFORM_ORIGIN) {
     // The first claimed project prompt owns its tool calls and retries. Prompts
     // submitted directly in the native editor do not belong to a platform job.
@@ -267,14 +361,19 @@ export async function apply(ctx) {
       const id = message.source?.rpcId;
       if (source === "native" && uuid.test(id || "") && inbox.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) source = id;
     });
+    function turnForRequest() {
+      if (managedEditor() && (!uuid.test(source) || inbox.current?.id !== source))
+        throw Error("请在棱创 AI 工作台发送需求和选择模型。");
+      return source;
+    }
     ctx.on("llm-pi-ai/request-headers", (request, _headers, next) => {
       const headers = next();
-      if (request.sessionId === inbox.sessionId) headers.set("x-lingchuang-turn", source);
+      if (request.sessionId === inbox.sessionId) headers.set("x-lingchuang-turn", turnForRequest());
       return headers;
     });
     ctx.inject(["deepseekLlmApiExtensions"], child => {
       child.deepseekLlmApiExtensions.register("lingchuang_turn", {
-        prepare: request => request.sessionId === inbox.sessionId ? { value: source } : undefined,
+        prepare: request => request.sessionId === inbox.sessionId ? { value: turnForRequest() } : undefined,
       });
     });
   }
@@ -340,7 +439,7 @@ export async function apply(ctx) {
     await next();
   }, { prepend: true });
 
-  for (const action of ["handoff", "managed-handoff", "preview", "progress", "launch", "managed-launch", "redeem"]) {
+  for (const action of ["handoff", "managed-handoff", "preview", "progress", "receipt", "cancel", "launch", "managed-launch", "redeem"]) {
     ctx.effect(() => ctx.webServer.register({ kind: "exact", path: prefix + action, auth: "anonymous",
       async handler(req, res) {
         try {
@@ -357,6 +456,11 @@ export async function apply(ctx) {
             const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model);
             return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
           }
+          if (action === "receipt") {
+            await inbox.tail;
+            return json(res, 200, await inbox.receipt(input.messageId));
+          }
+          if (action === "cancel") return json(res, 200, await inbox.cancel(input.messageId));
           if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
           if (action === "progress") {
             if (!input.messageId) {

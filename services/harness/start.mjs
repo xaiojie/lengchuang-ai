@@ -47,7 +47,7 @@ if (process.env.LC_PLATFORM_ORIGIN) {
   modelEnv.DEEPSEEK_API_KEY = modelEnv.LC_INFERENCE_TOKEN;
 }
 writeFileSync(patch, JSON.stringify(projectProfile(plugin, gateway)), { mode: 0o600 });
-const child = spawn(process.execPath, [
+export const child = spawn(process.execPath, [
   dsh, "--profile", "web", "--patch", patch, "--no-open",
   "--host", bindHost, "--port", process.env.LC_PORT || "3080",
   "--public-url", config.origin.origin + config.editorPath, "--trusted-host", config.origin.host,

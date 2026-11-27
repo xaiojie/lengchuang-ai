@@ -111,3 +111,52 @@ test("both project volumes must start empty or already belong to the same projec
   claimVolume(data, id);
   assert.throws(() => claimVolume(data, randomUUID()), /own existing volume/);
 });
+
+test("cancel before delivery is durable, and the SDK cannot claim the same ID later", async t => {
+  const data=await directory(t), projectId=randomUUID(), id=randomUUID();
+  const ctx={agents:{get:()=>undefined}};
+  const inbox=new ProjectInbox(ctx,{data,projectId});
+  assert.deepEqual(await inbox.receipt(id),{accepted:false,state:"missing"});
+  assert.equal((await inbox.cancel(id)).state,"cancelled");
+  await inbox.close();
+  const recovered=new ProjectInbox(ctx,{data,projectId});
+  t.after(()=>recovered.close());
+  await assert.rejects(recovered.enqueue(id,"late delivery"),{status:409});
+  assert.equal((await recovered.receipt(id)).accepted,false);
+});
+
+test("bounded immutable completion is readable after reopening even if the workspace later changes", async t => {
+  const data=await directory(t),workspace=await directory(t),projectId=randomUUID();
+  const inbox=new ProjectInbox({},{data,workspace,projectId});
+  const session={id:inbox.sessionId};
+  async function complete(source, html, turn) {
+    inbox.db.prepare("INSERT INTO handoffs(id,hash,accepted) VALUES(?,?,1)").run(source,"hash");
+    await writeFile(join(workspace,"index.html"),html);
+    inbox.observe(session,{type:"turn/start",data:{turn}});
+    inbox.observe(session,{type:"user/message",data:{source:{rpcId:source}}});
+    inbox.observe(session,{type:"assistant/message",data:{message:{content:[{type:"text",text:"saved"}]}}});
+    inbox.observe(session,{type:"turn/end",data:{turn,reason:{kind:"completed"}}});
+  }
+  const first=randomUUID(),large=randomUUID();
+  await complete(first,"<h1>one</h1>",1);
+  await complete(large,"x".repeat(512*1024+1),2);
+  await inbox.close();
+  const restored=new ProjectInbox({},{data,workspace,projectId}); t.after(()=>restored.close());
+  assert.deepEqual(await restored.receipt(first),{accepted:true,state:"ready",text:"saved",html:"<h1>one</h1>"});
+  const oversized=await restored.receipt(large);
+  assert.equal(oversized.accepted,true);
+  assert.equal(oversized.state,"failed");
+  assert.match(oversized.text,/512 KiB/);
+  assert.equal(oversized.html,null);
+});
+
+test("managed native viewers can subscribe and read files while all generation mutations belong to the platform", t => {
+  const previous=process.env.LC_EDITOR_READONLY;
+  t.after(()=>{if(previous===undefined) delete process.env.LC_EDITOR_READONLY; else process.env.LC_EDITOR_READONLY=previous;});
+  process.env.LC_EDITOR_READONLY="1";
+  const actions=accessPolicy("r","/workspace","s",()=>"w").bindings({projectId:"r"}).flatMap(record=>record.role.actions);
+  for(const action of ["session/prompt","session/cancel","session/selectModel"]) {
+    assert(!actions.includes(action)); assert.equal(browserRoute("POST","/api/"+action),false);
+  }
+  assert(actions.includes("session/control") && actions.includes("workspaceFiles/read"));
+});

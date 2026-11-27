@@ -11,5 +11,6 @@ RUN node -e 'const fs=require("node:fs");for (const file of ["package.json","pac
 
 FROM dependencies AS runtime
 COPY app/ ./
+LABEL io.lengchuang.threads="mysql-v1"
 USER node
 CMD ["node", "server.js"]

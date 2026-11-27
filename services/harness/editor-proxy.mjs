@@ -14,7 +14,7 @@ function editorTarget(req, instances, upgrade) {
   if (!entry || entry.stopping) return;
   const origin = req.headers.origin;
   const localOrigin = typeof origin === "string" && /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(origin);
-  const validOrigin = origin === process.env.LC_SITE_ORIGIN || localOrigin;
+  const validOrigin = origin === process.env.LC_SITE_ORIGIN || (process.env.LC_RUNTIME_MODE !== "isolated" && localOrigin);
   if ((origin && !validOrigin) || ((upgrade || req.method === "POST") && !origin)) return;
   const headers = {};
   for (const key of ["accept","accept-encoding","content-type","content-length","if-none-match","if-modified-since"]) {
@@ -30,7 +30,7 @@ function editorTarget(req, instances, upgrade) {
       if (req.headers[key]) headers[key] = req.headers[key];
   }
   entry.touched = Date.now();
-  return { origin: entry.origin, path: pathname + search, headers };
+  return { origin: entry.origin, socketPath: entry.socketPath, path: pathname + search, headers };
 }
 
 export function proxyEditor(req, res, instances) {
@@ -39,7 +39,7 @@ export function proxyEditor(req, res, instances) {
     return res.writeHead(308,{Location: "/runtime/" + bare[1] + "/" + (bare[2] || ""), "Cache-Control":"no-store"}).end();
   const target = editorTarget(req, instances, false);
   if (!target) return res.writeHead(404,{"Cache-Control":"no-store"}).end();
-  const next = request(target.origin, { method: req.method, path: target.path, headers: target.headers }, upstream => {
+  const next = request(target.origin, { socketPath: target.socketPath, method: req.method, path: target.path, headers: target.headers }, upstream => {
     const headers = { ...upstream.headers };
     delete headers.connection;
     delete headers["transfer-encoding"];
@@ -55,7 +55,7 @@ export function proxyEditor(req, res, instances) {
 export function proxyEditorUpgrade(req, socket, head, instances) {
   const target = editorTarget(req, instances, true);
   if (!target) return socket.destroy();
-  const next = request(target.origin, { path: target.path, headers: target.headers });
+  const next = request(target.origin, { socketPath: target.socketPath, path: target.path, headers: target.headers });
   socket.on("error", () => next.destroy());
   next.on("error", () => socket.destroy());
   next.on("response", response => { response.resume(); socket.destroy(); });

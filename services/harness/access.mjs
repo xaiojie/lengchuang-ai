@@ -1,6 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+export const managedEditor = () => process.env.NODE_ENV === "production" || process.env.LC_EDITOR_READONLY === "1";
+export const managedOnlyAction = action => ["session/prompt","session/cancel","session/selectModel"].includes(action);
 const globalActions = [
   "commands/list", "llm/listProviders", "session/canOpenWorkspacePath", "session/control",
   "session/list", "session/modelCatalog", "workspace/follow",
@@ -89,7 +91,8 @@ export function accessPolicy(projectId, root, sessionId, workspace) {
   return {
     bindings(principal) {
       if (principal.projectId !== projectId) return [];
-      const grants = [binding("global", globalActions), binding("session", sessionActions, sessionId),
+      const grantedActions = managedEditor() ? sessionActions.filter(action => !managedOnlyAction(action)) : sessionActions;
+      const grants = [binding("global", globalActions), binding("session", grantedActions, sessionId),
         binding("session", fileActions, sessionId, (request) => allowFile(root, request))];
       const current = workspace();
       if (current) grants.push(binding("workspace", ["workspace/follow"], current));
@@ -99,7 +102,7 @@ export function accessPolicy(projectId, root, sessionId, workspace) {
 }
 
 export function browserRoute(method, path) {
-  if (method === "POST") return path.startsWith("/api/") && httpActions.has(path.slice(5));
+  if (method === "POST") return path.startsWith("/api/") && httpActions.has(path.slice(5)) && !(managedEditor() && managedOnlyAction(path.slice(5)));
   if (method !== "GET" && method !== "HEAD") return false;
   return path === "/" || path === "/index.html" || path === "/plugins" || path.startsWith("/plugins/")
     || path.startsWith("/assets/") || path === "/manifest.webmanifest" || /^\/favicon(?:-dark)?\.(?:svg|ico)$/.test(path);
