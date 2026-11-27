@@ -12,6 +12,7 @@ import { createServer as portReservation } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { MAX_HANDOFF_BYTES } from "../../shared/web-bundle.mjs";
 
 const settingsDir = process.env.LC_LOCAL_DATA;
 const isolated = process.env.LC_RUNTIME_MODE === "isolated";
@@ -149,7 +150,7 @@ async function serve(req, res) {
   const chunks = [];
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 1100000) return res.writeHead(413).end();
+    if (length > MAX_HANDOFF_BYTES) return res.writeHead(413).end();
     chunks.push(chunk);
   }
   let data;

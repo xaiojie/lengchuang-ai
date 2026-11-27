@@ -1,10 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { writeFile, rename, rm } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { MAX_HANDOFF_BYTES, MAX_SOURCE_BYTES, normalizeBundle } from "../../shared/web-bundle.mjs";
 import { accessPolicy, browserRoute, guardTool, managedEditor } from "./access.mjs";
+import { completionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace } from "./source.mjs";
 import catalog from "./models.json" with { type: "json" };
+
+export { previewHtml };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const prefix = "/__lingchuang/";
@@ -37,18 +40,29 @@ function json(res, status, value, extra) {
 }
 async function body(req) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") reject(415, "invalid_type");
-  if (Number(req.headers["content-length"]) > 1100 * 1024) reject(413, "too_large");
+  if (Number(req.headers["content-length"]) > MAX_HANDOFF_BYTES) reject(413, "too_large");
   let bytes = 0;
   const chunks = [];
   for await (const chunk of req) {
     bytes += Buffer.byteLength(chunk);
-    if (bytes > 1100 * 1024) reject(413, "too_large");
+    if (bytes > MAX_HANDOFF_BYTES) reject(413, "too_large");
     chunks.push(chunk);
   }
   let value;
   try { value = JSON.parse(Buffer.concat(chunks).toString()); } catch { reject(400, "invalid_json"); }
   if (!value || typeof value !== "object" || Array.isArray(value)) reject(400, "invalid_json");
   return value;
+}
+
+function sourceBase(base) {
+  if (base == null) return base;
+  if (typeof base.id !== "string" || !uuid.test(base.id) || typeof base.html !== "string" ||
+      Buffer.byteLength(base.html) > MAX_SOURCE_BYTES) reject(400, "invalid_source");
+  if (base.bundle == null) return { id: base.id, html: base.html };
+  let bundle;
+  try { bundle = normalizeBundle(base.bundle); } catch { reject(400, "invalid_source"); }
+  if (bundle.files["index.html"] !== base.html) reject(400, "invalid_source");
+  return { id: base.id, html: base.html, bundle };
 }
 
 export class ProjectInbox {
@@ -65,13 +79,17 @@ export class ProjectInbox {
       this.db.close();
       throw Error("Harness data volume belongs to another project");
     }
-    this.db.exec("CREATE TABLE IF NOT EXISTS conclusions (id TEXT PRIMARY KEY, state TEXT NOT NULL, text TEXT NOT NULL, html TEXT)");
+    this.db.exec("CREATE TABLE IF NOT EXISTS conclusions (id TEXT PRIMARY KEY, state TEXT NOT NULL, text TEXT NOT NULL, html TEXT, bundle TEXT)");
+    if (!this.db.prepare("PRAGMA table_info(conclusions)").all().some(column => column.name === "bundle"))
+      this.db.exec("ALTER TABLE conclusions ADD COLUMN bundle TEXT");
     this.turnLimit = Number(process.env.LC_TURN_SECONDS || 600) * 1000;
     if (!Number.isSafeInteger(this.turnLimit) || this.turnLimit < 1000 || this.turnLimit > 3600000) throw Error("Invalid execution deadline");
     const columns = this.db.prepare("PRAGMA table_info(handoffs)").all().map(row => row.name);
     if (!columns.includes("provider")) this.db.exec("ALTER TABLE handoffs ADD COLUMN provider TEXT");
     if (!columns.includes("model")) this.db.exec("ALTER TABLE handoffs ADD COLUMN model TEXT");
     if (!columns.includes("interrupted")) this.db.exec("ALTER TABLE handoffs ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0");
+    if (!columns.includes("base_hash")) this.db.exec("ALTER TABLE handoffs ADD COLUMN base_hash TEXT");
+    if (config.workspace) recoverSourceWorkspace(config.workspace);
   }
   async reconcileColdInbox() {
     const receipts = this.db.prepare("SELECT id, accepted FROM handoffs WHERE interrupted=0").all();
@@ -89,6 +107,12 @@ export class ProjectInbox {
     }
     const confirm = this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?");
     for (const row of receipts) if (!row.accepted && (started.has(row.id) || admitted.has(row.id))) confirm.run(row.id);
+    // The SDK journal can reach disk just before a worker exits. Freeze the
+    // final completed turn before the next handoff can replace its files.
+    const lastTurn = events.slice(events.findLastIndex(event => event.type === "turn/start"));
+    const lastId = lastTurn.find(event => event.type === "user/message")?.data.source?.rpcId;
+    if (lastId && receipts.some(row => row.id === lastId) && lastTurn.some(event => event.type === "turn/end") && !this.conclusion(lastId))
+      await progress(this.ctx, this, lastId);
     // Cold query/restore already supplies the SDK's interrupted turn/end for a
     // started turn. Only an admission without a first user/message needs repair.
     const abandoned = new Set(receipts.filter(row => !started.has(row.id) && (row.accepted || admitted.has(row.id))).map(row => row.id));
@@ -107,10 +131,14 @@ export class ProjectInbox {
     });
   }
   conclusion(id) {
-    return this.db.prepare("SELECT state,text,html FROM conclusions WHERE id=?").get(id);
+    const row = this.db.prepare("SELECT state,text,html,bundle FROM conclusions WHERE id=?").get(id);
+    if (!row) return;
+    const { bundle, ...rest } = row;
+    return bundle ? { ...rest, bundle: JSON.parse(bundle) } : rest;
   }
-  record(id, state, text, html = null) {
-    this.db.prepare("INSERT OR IGNORE INTO conclusions(id,state,text,html) VALUES(?,?,?,?)").run(id,state,text,html);
+  record(id, state, text, html = null, bundle = null) {
+    this.db.prepare("INSERT OR IGNORE INTO conclusions(id,state,text,html,bundle) VALUES(?,?,?,?,?)")
+      .run(id, state, text, html, bundle ? JSON.stringify(bundle) : null);
   }
   observe(session, event) {
     if (session.id !== this.sessionId) return;
@@ -141,7 +169,7 @@ export class ProjectInbox {
         const outcome = event.data.reason.kind === "completed"
           ? completionResult(this.config.workspace,text)
           : { state:"failed", text:"这一轮生成未完成，请检查模型额度或稍后重试。", html:null };
-        this.record(id, outcome.state, outcome.text, outcome.html);
+        this.record(id, outcome.state, outcome.text, outcome.html, outcome.bundle);
       }
     }
   }
@@ -185,10 +213,9 @@ export class ProjectInbox {
     if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
     if ((provider !== undefined || model !== undefined) &&
         !catalog.some(group => group.provider === provider && group.models.some(entry => entry.id === model))) reject(400, "invalid_model");
-    if (base != null && (!uuid.test(base.id || "") || typeof base.html !== "string" ||
-        Buffer.byteLength(base.html) > 512 * 1024)) reject(400, "invalid_source");
+    const validatedBase = sourceBase(base);
     this.admissions++;
-    const op = this.tail.then(() => this.deliver(messageId, prompt, base, provider, model))
+    const op = this.tail.then(() => this.deliver(messageId, prompt, validatedBase, provider, model))
       .finally(() => { this.admissions--; });
     this.tail = op.catch(() => {});
     return op;
@@ -196,9 +223,10 @@ export class ProjectInbox {
   async deliver(messageId, prompt, base, provider, model) {
     if (this.conclusion(messageId)?.state === "cancelled") reject(409, "message_cancelled");
     const hash = digest(prompt);
-    const previous = this.db.prepare("SELECT hash, accepted, provider, model FROM handoffs WHERE id=?").get(messageId);
+    const baseHash = base === undefined ? "continue" : digest(JSON.stringify(base && [base.id, base.bundle ?? base.html]));
+    const previous = this.db.prepare("SELECT hash, accepted, provider, model, base_hash FROM handoffs WHERE id=?").get(messageId);
     // Pre-catalog volumes admitted only the built-in DeepSeek default.
-    if (previous && (previous.hash !== hash || (provider !== undefined &&
+    if (previous && (previous.hash !== hash || (previous.base_hash != null && previous.base_hash !== baseHash) || (provider !== undefined &&
         (provider !== (previous.provider ?? "deepseek") || model !== (previous.model ?? "deepseek-flash")))))
       reject(409, "message_conflict");
     const receipt = { status: "accepted", sessionId: this.sessionId };
@@ -239,22 +267,22 @@ export class ProjectInbox {
       const active = agent.model.current() || available.default;
       if (provider && (active.provider !== selection.provider || active.model !== selection.model))
         await controller.selectModel({ sessionId: this.sessionId, ...selection });
-      if (base) {
-        const temp = join(this.config.workspace, ".base-" + secret() + ".tmp");
-        try {
-          await writeFile(temp, base.html, { mode: 0o600, flag: "wx" });
-          await rename(temp, join(this.config.workspace, "index.html"));
-        } finally { await rm(temp, { force: true }); }
-      }
       const current = agent.model.current() || available.default;
       const chosen = current.provider === "deepseek-official" ? "deepseek" : current.provider;
-      this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash, provider, model) VALUES(?, ?, ?, ?)").run(messageId, hash, chosen, current.model);
+      this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash, provider, model, base_hash) VALUES(?, ?, ?, ?, ?)")
+        .run(messageId, hash, chosen, current.model, baseHash);
+      if (base !== undefined) {
+        const files = base === null ? {} : base.bundle?.files ?? { "index.html": base.html };
+        restoreSourceWorkspace(this.config.workspace, files);
+      } else {
+        recoverSourceWorkspace(this.config.workspace);
+      }
       const accepted = await controller.prompt({
         requestId: messageId, sessionId: this.sessionId, mode: "queue", content: [{ type: "text", text: prompt }],
       }, signal);
       if (!accepted.accepted || !(await this.ctx.sessions.flush(agent.session))) throw Error("Harness did not durably admit this message");
     };
-    if (provider || base) {
+    if (provider || base !== undefined) {
       // This official lock reserves a genuinely idle agent. Browser prompts that
       // arrive during the short mutation cannot start driving it until release.
       let admission;
@@ -283,42 +311,14 @@ async function progress(ctx, inbox, messageId) {
   const end = remaining.findIndex(event => event.type === "turn/end");
   if (end < 0) return {state:"running"};
   const messages = remaining.slice(0,end).filter(event => event.type === "assistant/message").map(event => event.data.message);
-  const text = messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "";
+  const text = (messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "").slice(0, 16000);
   const failed = remaining[end].data.reason.kind !== "completed";
-  if (failed) return {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
-  if (remaining.slice(end+1).some(event => event.type === "turn/start")) return {state:"ready",text,html:null};
-  return completionResult(inbox.config.workspace,text);
-}
-
-function completionResult(root,text) {
-  const snapshot = readPreview(root);
-  if (snapshot.tooLarge) return {state:"failed",text:"本轮生成的 index.html 超过 512 KiB 预览上限。源文件已保留，请在下一轮缩小页面后重试。",html:null};
-  return {state:"ready",text,html:snapshot.html};
-}
-
-export function previewHtml(root) { return readPreview(root).html; }
-
-function readPreview(root) {
-  const limit = 512 * 1024;
-  let file;
-  try {
-    file = openSync(join(root, "index.html"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1) return {html:null};
-    if (stat.size > limit) return {html:null,tooLarge:true};
-    const buffer = Buffer.alloc(limit + 1);
-    let size = 0;
-    while (size <= limit) {
-      const bytesRead = readSync(file, buffer, size, buffer.length - size, size);
-      if (!bytesRead) break;
-      size += bytesRead;
-    }
-    if (size > limit) return {html:null,tooLarge:true};
-    return {html:new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size))};
-  } catch (error) {
-    if (["ENOENT", "ELOOP", "EISDIR", "ERR_ENCODING_INVALID_ENCODED_DATA"].includes(error.code)) return {html:null};
-    throw error;
-  } finally { if (file !== undefined) closeSync(file); }
+  let outcome;
+  if (failed) outcome = {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
+  else if (remaining.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
+  else outcome = completionResult(inbox.config.workspace,text);
+  inbox.record(messageId, outcome.state, outcome.text, outcome.html, outcome.bundle);
+  return inbox.conclusion(messageId);
 }
 
 // Browsers omit the fragment from all HTTP requests. Navigate from a small public
@@ -336,7 +336,7 @@ const scriptHash = createHash("sha256").update(launchPage.split("<script>")[1].s
 
 export const name = "lingchuang-private-project";
 export const inject = ["webServer", "connection", "connection.authentication", "remoteAccess", "tools", "agents",
-  "sessionController", "sessionQuery", "sessions", "workspaceRegistry"];
+  "sessionController", "sessionQuery", "sessions", "workspaceRegistry", "workingDirectory"];
 
 export async function apply(ctx) {
   const config = configuration(process.env);
@@ -400,6 +400,13 @@ export async function apply(ctx) {
     await grant.peer.dispose();
   }
   ctx.effect(() => () => Promise.all([...editors.keys()].map(release)), "project editors");
+  // DSH resolves relative read/write/edit targets against its committed session
+  // cwd. Bind that resolver to the same real directory as the per-tool guard.
+  ctx.on("working-directory/access", ({ agent, path }, next) => {
+    const cwd = path ?? ctx.workingDirectory.get(agent.session);
+    if (agent.id !== inbox.sessionId || cwd !== config.workspace) throw Error("只能使用当前项目的工作目录。");
+    return next();
+  }, { prepend: true });
   ctx.tools.guard((exec) => guardTool(config.workspace, inbox.sessionId, exec));
   ctx.remoteAccess.registerPolicy("lingchuang-editor", accessPolicy(projectId, config.workspace, inbox.sessionId, () => inbox.workspace.id));
   ctx.connection.authentication.register({ authenticate: req => editorFor(req)?.peer });

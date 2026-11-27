@@ -4,6 +4,8 @@
 !start.mjs
 !profile.mjs
 !project.mjs
+!source.mjs
+!web-bundle.mjs
 !access.mjs
 !models.json
 !local-broker.mjs

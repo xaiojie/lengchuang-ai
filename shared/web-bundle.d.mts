@@ -1,0 +1,11 @@
+export const BUNDLE_FORMAT: "lengchuang.web.v1";
+export const MAX_SOURCE_BYTES: number;
+export const MAX_SOURCE_FILES: number;
+export const MAX_HANDOFF_BYTES: number;
+export type WebRuntime = "node" | "python";
+export type BundleDataAccess = "visitor" | "shared";
+export type WebBundle = { format: typeof BUNDLE_FORMAT; runtime: WebRuntime; files: Record<string, string> };
+export function validateSourcePath(path: string, directory?: boolean): void;
+export function readBundleManifest(source: string): { format: typeof BUNDLE_FORMAT; runtime: WebRuntime; dataAccess?: BundleDataAccess };
+export function normalizeBundle(value: unknown): WebBundle;
+export function bundleDataAccess(bundle: WebBundle): BundleDataAccess;

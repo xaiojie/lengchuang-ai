@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { BUNDLE_FORMAT, MAX_SOURCE_BYTES, bundleDataAccess, normalizeBundle } from "../../shared/web-bundle.mjs";
 import { accessPolicy, allowsPath, browserRoute, claimVolume, guardTool } from "./access.mjs";
 import { configuration, previewHtml, ProjectInbox } from "./project.mjs";
+import { completionResult, recoverSourceWorkspace, restoreSourceWorkspace } from "./source.mjs";
 
 async function directory(t) {
   const dir = await mkdtemp(join(tmpdir(), "lc-harness-unit-"));
@@ -159,4 +161,121 @@ test("managed native viewers can subscribe and read files while all generation m
     assert(!actions.includes(action)); assert.equal(browserRoute("POST","/api/"+action),false);
   }
   assert(actions.includes("session/control") && actions.includes("workspaceFiles/read"));
+});
+
+function sourceFixture(runtime = "node") {
+  const manifest = { format: BUNDLE_FORMAT, runtime };
+  const entry = runtime === "node" ? "server.mjs" : "server.py";
+  return { ...manifest, files: {
+    [entry]: runtime === "node" ? "export default async function handle(){return {status:200,body:null}}" :
+      "def handle(request, state):\n    return {'status':200,'body':None}\n",
+    "index.html": "<h1>源码版本</h1>",
+    "lengchuang.json": JSON.stringify(manifest),
+  } };
+}
+
+test("normalized source preserves exact text, portable paths, deterministic order and data scope", () => {
+  const node = sourceFixture();
+  node.files["lib/format.mjs"] = "\uFEFFexport const format = String;\r\n";
+  const accepted = normalizeBundle(node);
+  assert.deepEqual(Object.keys(accepted.files), Object.keys(node.files).sort());
+  assert.deepEqual(accepted.files, node.files);
+  assert.equal(bundleDataAccess(accepted), "visitor");
+  const py = sourceFixture("python");
+  py.files["helpers/__init__.py"] = "";
+  py.files["lengchuang.json"] = '\uFEFF{"format":"lengchuang.web.v1","runtime":"python","dataAccess":"shared"}';
+  assert.equal(bundleDataAccess(normalizeBundle(py)), "shared");
+  assert.throws(() => normalizeBundle({ ...node, runtime: "python" }));
+  for (const key of ["index.html", "lengchuang.json", "server.mjs"]) {
+    const files = { ...node.files };
+    delete files[key];
+    assert.throws(() => normalizeBundle({ ...node, files }));
+  }
+  for (const scope of ["", "public", null, {}]) {
+    const files = { ...node.files, "lengchuang.json": JSON.stringify({ format: BUNDLE_FORMAT, runtime: "node", dataAccess: scope }) };
+    assert.throws(() => normalizeBundle({ ...node, files }));
+  }
+});
+
+test("bundle validation rejects unsafe aliases, secret files, dependencies, binary data and oversized source", () => {
+  const node = sourceFixture();
+  for (const path of [
+    "", "a//x.py", "/index.html", "../x.py", "./x.py", "a\\b.js", "a:b.py", ".env", ".git/config",
+    "node_modules/x.js", "BUILD/x.py", "__pycache__/a.py", "private-key.json", "client_secret.json", "secret/data.json",
+    "example.tar.gz", "archive.zip", "name./x.py", "LPT1.py", "nul.json", "constructor/x.py",
+    "__proto__/a.py", "prototype.js", "foo/".repeat(8) + "x.py", "x".repeat(101) + ".py",
+  ]) {
+    assert.throws(() => normalizeBundle({ ...node, files: { ...node.files, [path]: "x" } }), path);
+  }
+  for (const extra of [
+    { "Lib/one.py": "x", "lib/two.py": "x" }, { "INDEX.HTML": "x" }, { "lib.py": "x", "lib.py/x.py": "x" },
+    { "x.txt": "x\u0000" }, { "x.txt": "\uD800" }, { "x.txt": 3 },
+  ]) assert.throws(() => normalizeBundle({ ...node, files: { ...node.files, ...extra } }));
+  assert.throws(() => normalizeBundle({ ...node, files: { ...node.files, ...Object.fromEntries(
+    Array.from({ length: 62 }, (_, i) => ["module" + i + ".py", ""])
+  ) } }), /64/);
+  const remaining = MAX_SOURCE_BYTES - Object.values(node.files).reduce((n, file) => n + Buffer.byteLength(file), 0);
+  const files = { ...node.files, "limit.txt": "1".repeat(remaining) };
+  assert.equal(normalizeBundle({ ...node, files }).files["limit.txt"].length, remaining);
+  assert.throws(() => normalizeBundle({ ...node, files: { ...files, "limit.txt": "字".repeat(Math.ceil(remaining / 3) + 1) } }), /512 KiB/);
+});
+
+test("full-stack capture contains ordinary visible source and fails closed on incomplete, linked or oversized projects", async t => {
+  const dir = await directory(t), workspace = join(dir, "workspace");
+  await mkdir(workspace);
+  claimVolume(workspace, randomUUID());
+  const node = normalizeBundle(sourceFixture());
+  restoreSourceWorkspace(workspace, node.files);
+  assert.deepEqual(completionResult(workspace, "saved"), { state: "ready", text: "saved", html: node.files["index.html"], bundle: node });
+  const outside = join(dir, "fixture.txt");
+  await writeFile(outside, "private fixture");
+  await symlink(outside, join(workspace, "linked.txt"));
+  const linked = completionResult(workspace, "done");
+  assert.equal(linked.state, "failed");
+  assert.equal(linked.html, null);
+  assert.equal(linked.bundle, undefined);
+  await rm(join(workspace, "linked.txt"));
+  await link(outside, join(workspace, "hardlink.txt"));
+  assert.equal(completionResult(workspace, "").state, "failed");
+  await rm(join(workspace, "hardlink.txt"));
+  await writeFile(join(workspace, "large.txt"), Buffer.alloc(MAX_SOURCE_BYTES, "1"));
+  assert.match(completionResult(workspace, "").text, /512 KiB/);
+  await rm(join(workspace, "large.txt"));
+  await writeFile(join(workspace, "bytes.py"), Buffer.from([0xff]));
+  assert.match(completionResult(workspace, "").text, /UTF-8/);
+  await rm(join(workspace, "bytes.py"));
+  await rm(join(workspace, "lengchuang.json"));
+  assert.equal(completionResult(workspace, "").state, "failed");
+  await restoreSourceWorkspace(workspace, { "index.html": "older" });
+  assert.deepEqual(completionResult(workspace, "static"), { state: "ready", text: "static", html: "older" });
+  assert.deepEqual((await readdir(workspace)).sort(), [".lingchuang-project", "index.html"]);
+  await restoreSourceWorkspace(workspace, {});
+  assert.deepEqual(await readdir(workspace), [".lingchuang-project"]);
+});
+
+test("source installation resumes after interruption in preparation, removal and installation", async t => {
+  for (const phase of ["unprepared", "prepared", "installing"]) {
+    const root = await directory(t);
+    const tx = join(root, ".lengchuang-restore");
+    await mkdir(join(tx, "next"), { recursive: true });
+    await mkdir(join(tx, "previous"));
+    await writeFile(join(root, ".lingchuang-project"), "fixture-owner");
+    await writeFile(join(tx, "next", "server.py"), "new server");
+    if (phase === "installing") {
+      await writeFile(join(root, "index.html"), "new index");
+    } else {
+      await writeFile(join(root, "stale.txt"), "old file");
+      await writeFile(join(tx, "next", "index.html"), "new index");
+    }
+    if (phase !== "unprepared") {
+      await writeFile(join(tx, "previous", "old.txt"), "old data");
+      await writeFile(join(tx, phase), "");
+    }
+    recoverSourceWorkspace(root);
+    recoverSourceWorkspace(root);
+    assert.deepEqual((await readdir(root)).sort(), phase === "unprepared" ?
+      [".lingchuang-project", "stale.txt"] : [".lingchuang-project", "index.html", "server.py"]);
+    if (phase !== "unprepared") assert.equal(await readFile(join(root, "index.html"), "utf8"), "new index");
+    assert.equal(await readFile(join(root, ".lingchuang-project"), "utf8"), "fixture-owner");
+  }
 });

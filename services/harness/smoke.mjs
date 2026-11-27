@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { BUNDLE_FORMAT, normalizeBundle } from "../../shared/web-bundle.mjs";
 import { proxyEditor, proxyEditorUpgrade } from "./editor-proxy.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "lingchuang-harness-test-"));
@@ -66,19 +67,24 @@ const model = createServer(async (req, res) => {
       assert.equal(contents.stream, true);
       assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
       if (!messages) assert.equal(contents.stream_options.include_usage, true);
+      const actions = turn.actions ?? [{ name: "write", input: { file_path: "index.html", content: turn.html } }];
+      const step = turn.calls.length;
       turn.calls.push(contents);
-      assert.ok(turn.calls.length <= 2, "unexpected additional upstream request");
-      if (turn.calls.length === 1 && turn.gate) await turn.gate.promise;
-      const block = turn.calls.length === 1
-        ? { type: "tool_use", id: "call_" + turn.provider, name: "write", input: { file_path: "index.html", content: turn.html } }
-        : { type: "text", text: "已完成本轮工具验证。" };
-      if (turn.calls.length === 2) {
+      assert.ok(step <= actions.length, "unexpected additional upstream request");
+      if (step === 0 && turn.gate) await turn.gate.promise;
+      if (step > 0) {
         const last = contents.messages.at(-1);
         assert.ok(messages ? last.content.some(item => item.type === "tool_result") : last.role === "tool",
-          "second upstream request must contain the actual Harness tool result");
+          "follow-up requests must contain the actual Harness tool result");
+        const expected = actions[step - 1].expected;
+        if (expected) assert.ok(JSON.stringify(last).includes(expected), "native read did not return the restored source");
         if (turn.provider === "moonshotai")
           assert.equal(contents.messages.findLast(item => item.role === "assistant").reasoning_content, "fixture-tool-selection");
       }
+      const action = actions[step];
+      const block = action
+        ? { type: "tool_use", id: "call_" + turn.provider + "_" + step, name: action.name, input: action.input }
+        : { type: "text", text: "已完成本轮工具验证。" };
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.end(messages ? messageFrames(block) : chatFrames(turn.model, block));
     } catch (error) {
@@ -121,7 +127,7 @@ async function waitFor(label, probe, timeout = 30000) {
   }
   throw Error(`Timed out: ${label}; ${last?.message ?? ""}\n${logs.slice(-1800)}`);
 }
-async function boot(withLocalKey, mounted = false) {
+async function boot(withLocalKey, mounted = false, readOnlyEditor = false) {
   logs = "";
   child = spawn(process.execPath, [fileURLToPath(new URL("./start.mjs", import.meta.url))], {
     env: {
@@ -134,6 +140,7 @@ async function boot(withLocalKey, mounted = false) {
       ...(withLocalKey === true && { DEEPSEEK_API_KEY: "lingchuang-local-test-only" }),
       ...(withLocalKey === "managed" && { LC_PLATFORM_ORIGIN: `http://127.0.0.1:${modelPort}` }),
       ...(mounted && { LC_EDITOR_PATH: `/runtime/${projectId}/` }),
+      ...(readOnlyEditor && { LC_EDITOR_READONLY: "1" }),
     },
     stdio: ["ignore", "pipe", "pipe"], detached: true,
   });
@@ -170,6 +177,113 @@ async function openEditor() {
   assert.equal((await redeem.json()).sessionId, sessionId);
   assert.equal((await api("redeem", { ticket }, "")).status, 401);
   return redeem.headers.get("set-cookie").split(";")[0];
+}
+
+async function checkFullStack() {
+  const directory = join(root, "workspace");
+  const write = (file_path, content) => ({ name: "write", input: { file_path, content } });
+  const read = (file_path, expected) => ({ name: "read", input: { file_path }, expected });
+  function example(runtime) {
+    const files = {
+      "index.html": "<!doctype html><h1>" + runtime + " 总数</h1><script>fetch('/api/total').then(r=>r.json()).then(v=>document.querySelector('h1').textContent=v.total)</script>",
+      "lengchuang.json": JSON.stringify({ format: BUNDLE_FORMAT, runtime, dataAccess: "shared" }),
+    };
+    if (runtime === "node") {
+      files["lib/total.mjs"] = "export const total = items => items.reduce((n, item) => n + item, 0);";
+      files["server.mjs"] = "import {total} from './lib/total.mjs';\nexport default async function handle(request, state) { return {status: 200, body: {total: total(state.items || [])}}; }";
+    } else {
+      files["total_helper.py"] = "def total(items):\n    return sum(items)\n";
+      files["server.py"] = "from total_helper import total\ndef handle(request, state):\n    return {'status': 200, 'body': {'total': total(state.get('items', []))}}\n";
+    }
+    return normalizeBundle({ format: BUNDLE_FORMAT, runtime, files });
+  }
+  async function run(base, actions, result, prompt) {
+    const messageId = randomUUID();
+    const handoff = { projectId, messageId, prompt, provider: "deepseek", model: "deepseek-flash", base };
+    scenario = { ...handoff, source: messageId, calls: [], actions };
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    const outcome = await waitFor(prompt, async () => {
+      const progress = await (await api("progress", { projectId, messageId })).json();
+      return ["ready", "failed"].includes(progress.state) && progress;
+    });
+    assert.equal(outcome.state, "ready", outcome.text);
+    assert.equal(outcome.html, result.html);
+    assert.deepEqual(outcome.bundle, result.bundle);
+    assert.equal(scenario.calls.length, actions.length + 1);
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    assert.equal(scenario.calls.length, actions.length + 1);
+    return messageId;
+  }
+  const node = example("node"), python = example("python");
+  const base = bundle => ({ id: randomUUID(), html: bundle.files["index.html"], bundle });
+  const nodeBase = base(node), pythonBase = base(python);
+  const nodeId = await run(null, Object.entries(node.files).map(entry => write(...entry)), nodeBase, "用 Node.js 生成服务端总数统计");
+  assert.equal(await readFile(join(directory, "lib/total.mjs"), "utf8"), node.files["lib/total.mjs"]);
+  // An older static version replaces the entire Node tree before Python generation.
+  const legacy = { id: randomUUID(), html: "<h1>static-base-label</h1>" };
+  const pythonId = await run(legacy, [read("index.html", "static-base-label"), ...Object.entries(python.files).map(entry => write(...entry))],
+    pythonBase, "从静态版本生成 Python 多文件应用");
+  await assert.rejects(readFile(join(directory, "server.mjs")), { code: "ENOENT" });
+  await assert.rejects(readFile(join(directory, "lib/total.mjs")), { code: "ENOENT" });
+  await stop();
+  await boot("managed");
+  for (const [messageId, snapshot] of [[nodeId, nodeBase], [pythonId, pythonBase]]) {
+    const saved = await (await api("receipt", { projectId, messageId })).json();
+    assert.equal(saved.accepted, true);
+    assert.deepEqual(saved.bundle, snapshot.bundle);
+    assert.equal(saved.html, snapshot.html);
+  }
+  const changedHtml = nodeBase.html.replace("总数", "累计");
+  const changed = normalizeBundle({ ...node, files: { ...node.files, "index.html": changedHtml } });
+  await run(nodeBase, [read("lib/total.mjs", "items.reduce"), read("server.mjs", "export default"), read("index.html", "总数"),
+    write("index.html", changedHtml)], base(changed), "从指定 Node 历史版本更新前端");
+  await assert.rejects(readFile(join(directory, "server.py")), { code: "ENOENT" });
+  await assert.rejects(readFile(join(directory, "total_helper.py")), { code: "ENOENT" });
+  const legacyId = await run(legacy, [read("index.html", "static-base-label")], legacy, "恢复旧版 HTML");
+  for (const path of ["lengchuang.json", "server.mjs", "lib/total.mjs"])
+    await assert.rejects(readFile(join(directory, path)), { code: "ENOENT" });
+  assert.equal((await api("managed-handoff", { projectId, messageId: legacyId, prompt: "恢复旧版 HTML",
+    provider: "deepseek", model: "deepseek-flash", base: nodeBase })).status, 409);
+  const mismatched = { ...nodeBase, html: legacy.html };
+  assert.equal((await api("managed-handoff", { projectId, messageId: randomUUID(), prompt: "不匹配的源码", base: mismatched })).status, 400);
+  assert.equal(await readFile(join(directory, "index.html"), "utf8"), legacy.html);
+  console.log("Real Harness tools created both backend projects, restored selected source across restart, edited a branch, and returned to the exact legacy HTML.");
+}
+
+async function checkProjectToolBoundary() {
+  const workspace = join(root, "workspace"), outside = join(root, "private-canaries");
+  await mkdir(outside);
+  const otherProject = join(outside, "host-example.txt");
+  const sessionState = join(root, "state", "private-example.txt");
+  const secrets = [randomBytes(20).toString("hex"), randomBytes(20).toString("hex")];
+  await writeFile(otherProject, secrets[0]);
+  await writeFile(sessionState, secrets[1]);
+  await symlink(outside, join(workspace, "linked-fixture"));
+  await link(otherProject, join(workspace, "linked-file.txt"));
+  const denied = "只能读写当前网站项目内的普通文件";
+  const read = file_path => ({ name: "read", input: { file_path }, expected: denied });
+  const messageId = randomUUID();
+  const actions = [
+    read(otherProject), read(sessionState), read("linked-fixture/host-example.txt"), read("linked-file.txt"),
+    { name: "write", input: { file_path: sessionState, content: "changed" }, expected: denied },
+    { name: "edit", input: { file_path: "linked-fixture/host-example.txt", old_string: "example", new_string: "changed" }, expected: denied },
+    { name: "write", input: { file_path: "project-check.txt", content: "project file" } },
+  ];
+  try {
+    const handoff = { projectId, messageId, prompt: "验证项目文件读写范围", provider: "deepseek", model: "deepseek-flash" };
+    scenario = { ...handoff, source: messageId, calls: [], actions };
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    await waitFor("managed project file guard", async () =>
+      (await (await api("receipt", { projectId, messageId })).json()).state === "ready");
+    assert.equal(scenario.calls.length, actions.length + 1);
+    const transcript = JSON.stringify(scenario.calls);
+    for (const secret of secrets) assert.ok(!transcript.includes(secret), "out-of-workspace fixture entered model context");
+    assert.deepEqual(await Promise.all([readFile(otherProject, "utf8"), readFile(sessionState, "utf8")]), secrets);
+    assert.equal(await readFile(join(workspace, "project-check.txt"), "utf8"), "project file");
+  } finally {
+    for (const path of ["linked-fixture", "linked-file.txt", "project-check.txt"]) await rm(join(workspace, path), { force: true });
+  }
+  console.log("Official managed file tools retained project writes and rejected external, state, symlink and hardlink canaries.");
 }
 async function checkWorkerReclaim() {
   const portReservation = createServer();
@@ -365,6 +479,10 @@ try {
       assert.equal(await readFile(join(root, "workspace", "index.html"), "utf8"), scenario.html);
     }
   }
+  await stop();
+  await boot("managed", false, true);
+  await checkProjectToolBoundary();
+  await checkFullStack();
   await stop();
   await boot("managed", true);
   const instances = new Map([[projectId, { origin }]]);
