@@ -17,6 +17,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
+import { modelGroups, type ModelSelection } from "@/lib/models";
+import { UsageRecords } from "./UsageRecords";
 import { previewDocument, readAppStorage } from "./preview";
 
 export type Tool = "preview" | "publish" | "code" | "activity" | "history" | "settings";
@@ -129,6 +131,8 @@ export function ProjectTools({
   size,
   setSize,
   onReturnChat,
+  model,
+  signedIn,
 }: {
   id: string;
   title: string;
@@ -144,6 +148,8 @@ export function ProjectTools({
   size: string;
   setSize: (v: string) => void;
   onReturnChat: () => void;
+  model: ModelSelection;
+  signedIn: boolean;
 }) {
   const [preview, setPreview] = useState<{ id: string; html: string } | null>(null),
     [editor, setEditor] = useState<{ base: string; text: string } | null>(null);
@@ -159,6 +165,8 @@ export function ProjectTools({
   const visible = preview?.html || (pending && live ? live : current);
   const code = editor?.text ?? current ?? "";
   const link = "/p/" + id;
+  const group = modelGroups.find(item => item.provider === model.provider);
+  const modelName = group?.models.find(item => item.id === model.model)?.name || model.model;
   async function action(fn: () => Promise<void>) {
     setBusy(true);
     setNotice("");
@@ -439,13 +447,14 @@ export function ProjectTools({
             <h2>运行状态</h2>
             <div className="ws-inset">
               <h3>{status}</h3>
-              <p>生成引擎 · DeepSeek Harness</p>
+              <p>每次发送需求时保存所选模型，实际调用结果见下方记录。</p>
               {harnessReady && (
                 <button className="ws-outlined" onClick={onHarness}>
                   打开原生会话 <ExternalLink size={14} />
                 </button>
               )}
             </div>
+            <UsageRecords key={id} projectId={id} signedIn={signedIn}/>
           </div>
         )}
         {tool === "settings" && (
@@ -455,7 +464,7 @@ export function ProjectTools({
             <h4>对话</h4>
             <div className="ws-inset">
               <h3>模型</h3>
-              <p>DeepSeek · 自动选择已配置的模型</p>
+              <p>{group?.name} · {modelName}</p><p>在对话输入框下方选择下一轮模型。已经发送的需求继续使用当时的选择。</p>
               <a className="ws-link" href="/workspace?view=profile#keys">
                 管理自己的 API Key <ExternalLink size={13} />
               </a>
@@ -475,7 +484,7 @@ export function ProjectTools({
         )}
       </div>
       <nav className="ws-rail" aria-label="项目面板">
-        {tools.map(([t, label, Icon]) => button(t, label, Icon))}
+        {tools.map(([t,label,Icon]) => button(t,label,Icon))}
       </nav>
     </section>
   );

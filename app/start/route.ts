@@ -8,7 +8,12 @@ export async function POST(request: Request) {
     // HTML form encoding uses CRLF even when the textarea value uses LF.
     const prompt = (form.get("prompt") || "").replace(/\r\n/g, "\n");
     try {
-      const result = await createProject(db, jsonRequest(request, {prompt, requestId: form.get("requestId") || crypto.randomUUID()}));
+      const choice = form.get("modelChoice");
+      const [provider, model] = choice ? choice.split(":") : [form.get("provider"), form.get("model")];
+      const result = await createProject(db, jsonRequest(request, {
+        prompt, requestId: form.get("requestId") || crypto.randomUUID(),
+        ...(provider || model ? { provider, model } : {}),
+      }));
       const data = await result.json() as {project: {id: string}};
       return afterForm("/workspace/" + encodeURIComponent(data.project.id), result);
     } catch (err) {

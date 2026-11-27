@@ -1,44 +1,44 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { after } from "node:test";
+import mysql from "mysql2/promise";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
 
-// Run with node --test tests/platform/api.test.mjs. Each D1 database is ephemeral.
+const testUrl = process.env.TEST_DATABASE_URL;
+if (!testUrl || !/^\/[A-Za-z0-9_]+_test$/.test(new URL(testUrl).pathname))
+  throw Error("请配置独立的 TEST_DATABASE_URL，数据库名须以 _test 结尾。");
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const built = await build({ absWorkingDir: root, entryPoints: ["tests/platform/api-worker.ts"], write: false,
+  platform: "node", target: "node24", format: "cjs", bundle: true, external: ["mysql2/promise"] });
+const bundle = { exports: {} };
+new Function("require","module","exports",built.outputFiles[0].text)(createRequire(import.meta.url),bundle,bundle.exports);
+const { PlatformDatabase, default: site } = bundle.exports;
+const pool = mysql.createPool({ uri: testUrl, flags:["-FOUND_ROWS"], decimalNumbers:true });
+const db = new PlatformDatabase(pool);
+globalThis.lengchuangPlatformDb = db;
+const [[connected]] = await pool.query("SELECT DATABASE() AS db");
+assert.equal(connected.db, new URL(testUrl).pathname.slice(1));
+const tables = ["model_usage","publications","versions","jobs","messages","projects","sessions","model_keys","owners","auth_limits","accounts"];
+const clear = () => db.batch(tables.map(table => db.prepare("DELETE FROM " + table)));
+after(async () => { try { await clear(); } finally { await pool.end(); } });
+
 async function fixture(t, options = {}) {
-  const root = new URL("../../", import.meta.url);
-  const built = await build({
-    absWorkingDir: fileURLToPath(root),
-    entryPoints: ["tests/platform/api-worker.ts"],
-    write: false,
-    format: "esm",
-    bundle: true,
-    external: ["cloudflare:workers"],
+  await clear();
+  for (const key of ["DSH_PROJECT_SECRET","DSH_LOCAL_BROKER","DSH_ORIGIN_TEMPLATE","DSH_MODEL_GATEWAY","LC_SITE_ORIGIN",
+      "DEEPSEEK_API_KEY","OPENAI_API_KEY","MOONSHOT_API_KEY","ZHIPU_API_KEY"]) delete process.env[key];
+  Object.assign(process.env,options.bindings);
+  t.mock.method(globalThis,"fetch",async (url,init) => {
+    if (!options.outboundService) throw Error("Unexpected external test request");
+    return options.outboundService(new Request(url,init));
   });
-  const site = new Miniflare({
-    modules: true,
-    script: built.outputFiles[0].text,
-    compatibilityDate: "2026-05-15",
-    d1Databases: ["DB"],
-    cf: false,
-    ...options,
-  });
-  t.after(() => site.dispose());
-  const db = await site.getD1Database("DB");
-  const migrations = (await readdir(new URL("drizzle/", root))).filter((name) => name.endsWith(".sql")).sort();
-  for (const name of migrations) {
-    const sql = await readFile(new URL(`drizzle/${name}`, root), "utf8");
-    const statements = sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean);
-    await db.batch(statements.map((statement) => db.prepare(statement)));
-  }
 
   const origin = "https://lingchuang.example";
   async function call(path, { cookie, body, headers = {}, status = 200 } = {}) {
     const post = body !== undefined;
-    const response = await site.dispatchFetch(origin + path, {
+    const response = await site.fetch(new Request(origin + path, {
       method: post ? "POST" : "GET",
       headers: {
         ...(post ? { Origin: origin, "Content-Type": "application/json" } : {}),
@@ -46,7 +46,7 @@ async function fixture(t, options = {}) {
         ...headers,
       },
       ...(post ? { body: JSON.stringify(body) } : {}),
-    });
+    }));
     const data = await response.json();
     assert.equal(response.status, status, `${path}: ${JSON.stringify(data)}`);
     assert.match(response.headers.get("Cache-Control"), /no-store/);
@@ -57,7 +57,7 @@ async function fixture(t, options = {}) {
   return { call, db };
 }
 
-test("private projects, session transitions and concurrent retries on D1", async (t) => {
+test("private projects, session transitions and concurrent retries on MySQL", async (t) => {
   const { call, db } = await fixture(t);
   const turn = { prompt: "  做一个中文网站\n保留换行和空格。 ", requestId: "first-turn" };
   const first = await call("/api/projects", { body: turn, status: 201 });
@@ -67,7 +67,7 @@ test("private projects, session transitions and concurrent retries on D1", async
   assert.match(first.setCookie, /SameSite=Lax/);
   const id = first.data.project.id;
   const path = `/api/projects/${id}`;
-  assert.deepEqual(Object.keys(first.data.project).sort(), ["id", "title", "updatedAt"]);
+  assert.deepEqual(Object.keys(first.data.project).sort(), ["id", "model", "provider", "title", "updatedAt"]);
   assert.equal(new Date(first.data.project.updatedAt).toISOString(), first.data.project.updatedAt);
   assert.deepEqual((await call("/api/session", { cookie: guest })).data, { user: null });
   assert.equal((await call(path, { cookie: guest })).data.messages[0].content, turn.prompt);
@@ -262,7 +262,7 @@ test("each inference request uses the current owner's key, then returns to the p
   const inferenceToken = createHmac("sha256", token).update("lingchuang-inference/v1").digest("hex");
   const headers = { Authorization: "Bearer " + inferenceToken };
   const path = "/api/inference/" + id + "/v1/messages";
-  const body = { messages: [{ role: "user", content: "你好" }] };
+  const body = { model: "deepseek-flash", messages: [{ role: "user", content: "你好" }] };
   await call(path, { cookie: account, body, status: 403 });
   await call("/api/inference/" + crypto.randomUUID() + "/v1/messages", { headers, body, status: 403 });
   await call(path, { headers, body });
@@ -271,4 +271,55 @@ test("each inference request uses the current owner's key, then returns to the p
   await call("/api/account/model", { cookie: account, body: { remove: true } });
   await call(path, { headers, body });
   assert.deepEqual(seen, [platform, personal, platform].map(value => "Bearer " + value));
+});
+
+test("project model is selected on the first turn and each queued message retains its own selection", async t => {
+  const {call,db} = await fixture(t);
+  const key = crypto.randomUUID();
+  const first = {prompt:"写一条便签",requestId:key,provider:"openai",model:"gpt-4.1-mini"};
+  const original = await call("/api/projects",{body:first,status:201});
+  const cookie = original.cookie;
+  const id = original.data.project.id;
+  const path = "/api/projects/"+id;
+  assert.equal(original.data.project.model,first.model);
+  const follow = {prompt:"加入搜索",requestId:crypto.randomUUID(),provider:"moonshotai",model:"kimi-k2.5"};
+  await call(path+"/messages",{cookie,body:follow});
+  await call(path+"/messages",{cookie,body:{prompt:"换一种颜色",requestId:crypto.randomUUID()}});
+  const rows = (await db.prepare("SELECT provider,model FROM jobs WHERE project_id=? ORDER BY seq").bind(id).all()).results;
+  assert.deepEqual(rows.map(row=>[row.provider,row.model]),[
+    ["openai","gpt-4.1-mini"],["moonshotai","kimi-k2.5"],["moonshotai","kimi-k2.5"],
+  ]);
+  await call("/api/projects",{cookie,body:first,status:201});
+  await call("/api/projects",{cookie,body:{...first,provider:"zai",model:"glm-4.7"},status:409});
+  await call(path+"/messages",{cookie,body:{...follow,provider:"zai",model:"glm-4.7"},status:409});
+  await call(path+"/messages",{cookie,body:{...follow,model:"unlisted"},status:400});
+  assert.equal((await call(path,{cookie})).data.project.provider,"moonshotai");
+  const collision = crypto.randomUUID();
+  const imported = await call("/api/projects/import",{cookie,body:{requestId:collision,html:"<h1>导入</h1>",title:"导入"},status:201});
+  assert.ok(imported.data.id);
+  await call("/api/projects",{cookie,body:{...first,requestId:collision},status:409});
+});
+
+test("multiple provider keys are independent; usage and project filters are restricted to their account", async t => {
+  const visited=[];
+  const {call,db}=await fixture(t,{bindings:{DSH_PROJECT_SECRET:"fixture-secret-long-enough-for-multimodel-keys",OPENAI_API_KEY:"fixture-platform"},
+    outboundService:async request=>{visited.push(new URL(request.url).host);return Response.json({data:[]});}});
+  const secret="unit-multimodel-credential";
+  const account=(await call("/api/auth/register",{body:{email:"owner@example.test",password:"first-account-password"},status:201})).cookie;
+  for(const provider of ["openai","moonshotai","zai"]) await call("/api/account/model",{cookie:account,body:{provider,key:secret+provider}});
+  assert.deepEqual(visited,["api.openai.com","api.moonshot.cn","open.bigmodel.cn"]);
+  const groups=(await call("/api/models",{cookie:account})).data.groups;
+  assert.equal(groups.find(g=>g.provider==="zai").keySource,"personal");
+  await call("/api/account/model",{cookie:account,body:{remove:"openai"}});
+  assert.equal((await call("/api/models",{cookie:account})).data.groups.find(g=>g.provider==="openai").keySource,"platform");
+  assert.deepEqual(new Set((await call("/api/account/model",{cookie:account})).data.account.keyProviders),new Set(["moonshotai","zai"]));
+  const id=(await call("/api/projects",{cookie:account,body:{prompt:"用量验收",requestId:"usage-project"},status:201})).data.project.id;
+  await db.prepare("INSERT INTO model_usage(id,project_id,provider,model,key_source,status,input_tokens,output_tokens,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
+    .bind(crypto.randomUUID(),id,"zai","glm-4.7","personal","success",null,0,new Date().toISOString()).run();
+  const report=(await call("/api/account/usage?projectId="+id,{cookie:account})).data.usage;
+  assert.equal(report.length,1);assert.equal(report[0].outputTokens,0);assert.equal(report[0].inputTokens,null);
+  const outsider=(await call("/api/auth/register",{body:{email:"viewer@example.test",password:"another-password"},status:201})).cookie;
+  assert.equal((await call("/api/account/usage",{cookie:outsider})).data.usage.length,0);
+  await call("/api/account/usage?projectId="+id,{cookie:outsider,status:404});
+  await call("/api/account/usage",{status:401});
 });

@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+import { isDuplicateKey, type PlatformDatabase } from "@/db";
 import { ApiError, readObject, reply } from "./http";
 import { clearSessionCookie, digest, hex, makeSession, requestTokenHash } from "./sessions";
 
@@ -35,25 +37,32 @@ async function matchesPassword(password: string, stored: string): Promise<boolea
   return difference === 0;
 }
 
-async function limitAttempts(db: D1Database, request: Request, email: string): Promise<void> {
+async function limitAttempts(db: PlatformDatabase, request: Request, email: string): Promise<void> {
   const now = Date.now();
   const expires = now + 15 * 60 * 1_000;
-  const address = request.headers.get("CF-Connecting-IP") || "local";
-  const [ipKey, emailKey] = await Promise.all([digest(address), digest(email)]);
-  const take = (key: string, maximum: number) => db.prepare(`
-    INSERT INTO auth_limits (key, attempts, expires_at) VALUES (?, 1, ?)
-    ON CONFLICT(key) DO UPDATE SET attempts = attempts + 1
-       WHERE attempts < ? RETURNING attempts`).bind(key, expires, maximum);
-  const limited = () => new ApiError(429, "尝试次数过多，请在 15 分钟后再试。");
-  const [, network] = await db.batch([
-    db.prepare("DELETE FROM auth_limits WHERE expires_at <= ?").bind(now),
-    take(`ip:${ipKey}`, 60),
-  ]);
-  if (!network.results.length) throw limited();
-  if (!(await take(`email:${emailKey}`, 12).first())) throw limited();
+  // Deployments behind a trusted proxy can set this to the single IP header it overwrites.
+  const ipHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
+  const address = ipHeader ? request.headers.get(ipHeader)?.trim() : null;
+  const [ipKey, emailKey] = await Promise.all([digest(address && isIP(address) ? address : "local"), digest(email)]);
+  const allowed = await db.transaction(async (tx) => {
+    const take = async (key: string, maximum: number) => {
+      const result = await tx.prepare(`
+        INSERT INTO auth_limits (\`key\`, attempts, expires_at) VALUES (?, 1, ?)
+        ON DUPLICATE KEY UPDATE
+          attempts = CASE WHEN expires_at <= ? THEN 1 WHEN attempts < ? THEN attempts + 1 ELSE attempts END,
+          expires_at = CASE WHEN expires_at <= ? THEN ? ELSE expires_at END`)
+        .bind(key, expires, now, maximum, now, expires).run();
+      return result.meta.changes > 0;
+    };
+    // Keep charging network attempts when the per-email quota has been reached.
+    const accepted = await take(`ip:${ipKey}`, 60) && await take(`email:${emailKey}`, 12);
+    await tx.prepare("DELETE FROM auth_limits WHERE expires_at <= ? LIMIT 128").bind(now).run();
+    return accepted;
+  });
+  if (!allowed) throw new ApiError(429, "尝试次数过多，请在 15 分钟后再试。");
 }
 
-export async function authenticate(db: D1Database, request: Request, mode: "login" | "register") {
+export async function authenticate(db: PlatformDatabase, request: Request, mode: "login" | "register") {
   const body = await readObject(request, 4_096);
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = body.password;
@@ -64,17 +73,11 @@ export async function authenticate(db: D1Database, request: Request, mode: "logi
     throw new ApiError(400, "密码长度需为 8 到 128 个字符。");
   }
   await limitAttempts(db, request, email);
-  const statements: D1PreparedStatement[] = [];
   let accountId: string;
+  let passwordHash: string | undefined;
   if (mode === "register") {
     accountId = crypto.randomUUID();
-    statements.push(
-      db.prepare(`INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(email) DO NOTHING`)
-        .bind(accountId, email, await hashPassword(password), new Date().toISOString()),
-      db.prepare("INSERT INTO owners (id, account_id) SELECT id, id FROM accounts WHERE id = ?")
-        .bind(accountId),
-    );
+    passwordHash = await hashPassword(password);
   } else {
     const account = await db.prepare("SELECT id, password_hash AS passwordHash FROM accounts WHERE email = ?")
       .bind(email).first<{ id: string; passwordHash: string }>();
@@ -83,28 +86,37 @@ export async function authenticate(db: D1Database, request: Request, mode: "logi
     accountId = account.id;
   }
   const [oldToken, session] = await Promise.all([requestTokenHash(request), makeSession(request)]);
-  const now = Date.now();
-  // Only the holder of an active guest session can claim its projects. The
-  // account-existence guard also makes duplicate registrations leave it alone.
-  statements.push(
-    db.prepare(`UPDATE owners SET account_id = ?
-       WHERE account_id IS NULL
-         AND id = (SELECT owner_id FROM sessions WHERE token_hash = ? AND expires_at > ?)
-         AND EXISTS (SELECT 1 FROM accounts WHERE id = ?)`)
-      .bind(accountId, oldToken, now, accountId),
-    db.prepare(`DELETE FROM sessions WHERE (token_hash = ? OR expires_at <= ?)
-         AND EXISTS (SELECT 1 FROM accounts WHERE id = ?)`).bind(oldToken, now, accountId),
-    db.prepare(`INSERT INTO sessions (token_hash, owner_id, expires_at)
-       SELECT ?, id, ? FROM owners WHERE id = ?`).bind(session.tokenHash, session.expiresAt, accountId),
-  );
-  const results = await db.batch(statements);
-  if (mode === "register" && results[0].meta.changes === 0) {
-    throw new ApiError(409, "该邮箱已注册，请直接登录。");
-  }
+  await db.transaction(async (tx) => {
+    const now = Date.now();
+    if (passwordHash !== undefined) {
+      try {
+        await tx.prepare("INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
+          .bind(accountId, email, passwordHash, new Date(now).toISOString()).run();
+      } catch (error) {
+        if (isDuplicateKey(error) && await tx.prepare("SELECT id FROM accounts WHERE email = ?").bind(email).first()) {
+          throw new ApiError(409, "该邮箱已注册，请直接登录。");
+        }
+        throw error;
+      }
+      await tx.prepare("INSERT INTO owners (id, account_id) VALUES (?, ?)").bind(accountId, accountId).run();
+    }
+    if (oldToken) {
+      const previous = await tx.prepare("SELECT owner_id FROM sessions WHERE token_hash = ? AND expires_at > ? FOR UPDATE")
+        .bind(oldToken, now).first<string>("owner_id");
+      if (previous) {
+        await tx.prepare("UPDATE owners SET account_id = ? WHERE id = ? AND account_id IS NULL")
+          .bind(accountId, previous).run();
+      }
+      await tx.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(oldToken).run();
+    }
+    await tx.prepare("DELETE FROM sessions WHERE expires_at <= ? LIMIT 128").bind(now).run();
+    await tx.prepare("INSERT INTO sessions (token_hash, owner_id, expires_at) VALUES (?, ?, ?)")
+      .bind(session.tokenHash, accountId, session.expiresAt).run();
+  });
   return reply({ user: { email } }, mode === "register" ? 201 : 200, session.cookie);
 }
 
-export async function logout(db: D1Database, request: Request) {
+export async function logout(db: PlatformDatabase, request: Request) {
   const token = await requestTokenHash(request);
   if (token) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(token).run();
   return reply({ ok: true }, 200, clearSessionCookie(request));

@@ -1,13 +1,15 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { open, writeFile, rename } from "node:fs/promises";
+import { open, writeFile, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { accessPolicy, browserRoute, guardTool } from "./access.mjs";
+import catalog from "./models.json" with { type: "json" };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const prefix = "/__lingchuang/";
 const minute = 60_000;
+const editorConnectGrace = 8_000;
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
@@ -22,7 +24,10 @@ export function configuration(env) {
     throw Error("LC_PUBLIC_ORIGIN must be a dedicated HTTPS origin or a loopback test origin");
   }
   if (!isAbsolute(env.DSH_HOME || "") || !isAbsolute(env.LC_WORKSPACE || "")) throw Error("Absolute project directories are required");
-  return { projectId: env.LC_PROJECT_ID, token: env.LC_PROJECT_TOKEN, data: env.DSH_HOME, workspace: env.LC_WORKSPACE, origin };
+  if (env.LC_EDITOR_PATH && env.LC_EDITOR_PATH !== `/runtime/${env.LC_PROJECT_ID}/`) throw Error("Invalid project editor path");
+  const editorPath = env.LC_EDITOR_PATH || "/";
+  return { projectId: env.LC_PROJECT_ID, token: env.LC_PROJECT_TOKEN, data: env.DSH_HOME, workspace: env.LC_WORKSPACE,
+    editorPath, secure: origin.protocol === "https:" || env.LC_EDITOR_SECURE === "1", origin };
 }
 
 function reject(status, message) { throw Object.assign(new Error(message), { status }); }
@@ -52,54 +57,133 @@ export class ProjectInbox {
     this.config = config;
     this.sessionId = `session-${config.projectId}`;
     this.tail = Promise.resolve();
+    this.admissions = 0;
     this.db = new DatabaseSync(join(config.data, "lingchuang.sqlite"));
-    this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS instance (slot INTEGER PRIMARY KEY CHECK(slot=1), project TEXT NOT NULL); CREATE TABLE IF NOT EXISTS handoffs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0)");
+    this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS instance (slot INTEGER PRIMARY KEY CHECK(slot=1), project TEXT NOT NULL); CREATE TABLE IF NOT EXISTS handoffs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, provider TEXT, model TEXT)");
     this.db.prepare("INSERT OR IGNORE INTO instance VALUES(1, ?)").run(config.projectId);
     if (this.db.prepare("SELECT project FROM instance").get().project !== config.projectId) {
       this.db.close();
       throw Error("Harness data volume belongs to another project");
     }
+    const columns = this.db.prepare("PRAGMA table_info(handoffs)").all().map(row => row.name);
+    if (!columns.includes("provider")) this.db.exec("ALTER TABLE handoffs ADD COLUMN provider TEXT");
+    if (!columns.includes("model")) this.db.exec("ALTER TABLE handoffs ADD COLUMN model TEXT");
+    if (!columns.includes("interrupted")) this.db.exec("ALTER TABLE handoffs ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0");
+  }
+  async reconcileColdInbox() {
+    const receipts = this.db.prepare("SELECT id, accepted FROM handoffs WHERE interrupted=0").all();
+    if (!receipts.length) return;
+    const stored = (await this.ctx.sessionQuery.listSessions()).find(row => row.header.id === this.sessionId);
+    if (!stored) return;
+    if (stored.header.cwd !== this.config.workspace) throw Error("Unexpected Harness workspace");
+    const { events } = await this.ctx.sessionQuery.readSession(this.sessionId);
+    const admitted = new Set(), started = new Set();
+    for (const event of events) {
+      if (event.type === "user/message") started.add(event.data.source?.rpcId);
+      else if (event.type === "agent/inbox/spliced") {
+        for (const message of event.data.inserted) admitted.add(message.source?.rpcId);
+      }
+    }
+    // Cold query/restore already supplies the SDK's interrupted turn/end for a
+    // started turn. Only an admission without a first user/message needs repair.
+    const abandoned = new Set(receipts.filter(row => !started.has(row.id) && (row.accepted || admitted.has(row.id))).map(row => row.id));
+    if (!abandoned.size) return;
+    const { agent, error } = await this.ctx.sessionController.resolveAgent(this.sessionId);
+    if (error || !agent) throw Error("Harness cannot restore its admitted inbox");
+    await agent.runMaintenance(async () => {
+      // Remove only the previous process's admitted items. No followup, wake
+      // or inference occurs. The immutable splice log retains the admission.
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        if (abandoned.has(message.source?.rpcId)) agent.inbox.remove(message.id);
+      }
+      if (!(await this.ctx.sessions.flush(agent.session))) throw Error("Harness recovery is not durable");
+      const mark = this.db.prepare("UPDATE handoffs SET accepted=1, interrupted=1 WHERE id=?");
+      for (const id of abandoned) mark.run(id);
+    });
   }
   accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
-  enqueue(messageId, prompt, base) {
+  enqueue(messageId, prompt, base, provider, model) {
     if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
-    const op = this.tail.then(() => this.deliver(messageId, prompt, base));
+    if ((provider !== undefined || model !== undefined) &&
+        !catalog.some(group => group.provider === provider && group.models.some(entry => entry.id === model))) reject(400, "invalid_model");
+    if (base != null && (!uuid.test(base.id || "") || typeof base.html !== "string" ||
+        Buffer.byteLength(base.html) > 512 * 1024)) reject(400, "invalid_source");
+    this.admissions++;
+    const op = this.tail.then(() => this.deliver(messageId, prompt, base, provider, model))
+      .finally(() => { this.admissions--; });
     this.tail = op.catch(() => {});
     return op;
   }
-  async deliver(messageId, prompt, base) {
+  async deliver(messageId, prompt, base, provider, model) {
     const hash = digest(prompt);
-    const previous = this.db.prepare("SELECT hash, accepted FROM handoffs WHERE id=?").get(messageId);
-    if (previous && previous.hash !== hash) reject(409, "message_conflict");
+    const previous = this.db.prepare("SELECT hash, accepted, provider, model FROM handoffs WHERE id=?").get(messageId);
+    // Pre-catalog volumes admitted only the built-in DeepSeek default.
+    if (previous && (previous.hash !== hash || (provider !== undefined &&
+        (provider !== (previous.provider ?? "deepseek") || model !== (previous.model ?? "deepseek-flash")))))
+      reject(409, "message_conflict");
     const receipt = { status: "accepted", sessionId: this.sessionId };
     if (previous?.accepted) return receipt;
     const controller = this.ctx.sessionController;
-    const catalog = await controller.modelCatalog();
-    if (!catalog.groups.some((group) => group.id === catalog.default.provider &&
-      group.models.some((model) => model.id === catalog.default.model))) reject(503, "unavailable");
-    this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash) VALUES(?, ?)").run(messageId, hash);
-    if (base && !previous) {
-      if (!uuid.test(base.id || "") || typeof base.html!=="string" || Buffer.byteLength(base.html)>512*1024) reject(400,"invalid_source");
-      const temp=join(this.config.workspace,".base-"+secret()+".tmp");
-      await writeFile(temp,base.html,{mode:0o600,flag:"wx"});
-      await rename(temp,join(this.config.workspace,"index.html"));
-    }
     const records = await this.ctx.sessionQuery.listSessions();
-    const stored = records.find((record) => record.header.id === this.sessionId);
+    const stored = records.find(record => record.header.id === this.sessionId);
+    if (stored && stored.header.cwd !== this.config.workspace) throw Error("Unexpected Harness workspace");
+    if (previous && stored) {
+      // Recover a crash after Harness admitted the prompt but before our receipt
+      // was saved. The persisted request is authoritative even after key removal.
+      const { events } = await this.ctx.sessionQuery.readSession(this.sessionId);
+      const admitted = events.some(event => event.type === "user/message" ? event.data.source?.rpcId === messageId :
+        event.type === "agent/inbox/spliced" && event.data.inserted.some(message => message.source?.rpcId === messageId));
+      if (admitted) {
+        const live = this.ctx.sessions.get(this.sessionId);
+        if (live && !(await this.ctx.sessions.flush(live))) throw Error("Harness receipt is not durable");
+        this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?").run(messageId);
+        return receipt;
+      }
+    }
+    const available = await controller.modelCatalog();
+    const route = provider === "deepseek" ? "deepseek-official" : provider;
+    const selection = provider ? { provider: route, model } : available.default;
+    if (!available.groups.some(group => group.id === selection.provider &&
+      group.models.some(entry => entry.id === selection.model))) reject(503, "unavailable");
     if (!stored) {
       const created = await controller.create({
         sessionId: this.sessionId, workspaceId: this.workspace.id, agentPreset: "lingchuang-web",
       });
       if (created.sessionId !== this.sessionId) throw Error("Unexpected Harness session identity");
     } else {
-      if (stored.header.cwd !== this.config.workspace) throw Error("Unexpected Harness workspace");
       if (!this.workspace.sessionIds.includes(this.sessionId)) await this.workspace.attachSession(this.sessionId);
     }
-    const accepted = await controller.prompt({
-      requestId: messageId, sessionId: this.sessionId, mode: "queue", content: [{ type: "text", text: prompt }],
-    }, new AbortController().signal);
-    const live = this.ctx.sessions.get(this.sessionId);
-    if (!accepted.accepted || !live || !(await this.ctx.sessions.flush(live))) throw Error("Harness did not durably admit this message");
+    const { agent, error } = await controller.resolveAgent(this.sessionId);
+    if (error || !agent) throw Error("Harness project agent unavailable");
+    const admit = async (signal) => {
+      const active = agent.model.current() || available.default;
+      if (provider && (active.provider !== selection.provider || active.model !== selection.model))
+        await controller.selectModel({ sessionId: this.sessionId, ...selection });
+      if (base) {
+        const temp = join(this.config.workspace, ".base-" + secret() + ".tmp");
+        try {
+          await writeFile(temp, base.html, { mode: 0o600, flag: "wx" });
+          await rename(temp, join(this.config.workspace, "index.html"));
+        } finally { await rm(temp, { force: true }); }
+      }
+      const current = agent.model.current() || available.default;
+      const chosen = current.provider === "deepseek-official" ? "deepseek" : current.provider;
+      this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash, provider, model) VALUES(?, ?, ?, ?)").run(messageId, hash, chosen, current.model);
+      const accepted = await controller.prompt({
+        requestId: messageId, sessionId: this.sessionId, mode: "queue", content: [{ type: "text", text: prompt }],
+      }, signal);
+      if (!accepted.accepted || !(await this.ctx.sessions.flush(agent.session))) throw Error("Harness did not durably admit this message");
+    };
+    if (provider || base) {
+      // This official lock reserves a genuinely idle agent. Browser prompts that
+      // arrive during the short mutation cannot start driving it until release.
+      let admission;
+      try { admission = agent.runMaintenance(admit); }
+      catch { reject(409, "turn_busy"); }
+      await admission;
+    } else {
+      await admit(new AbortController().signal);
+    }
     this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?").run(messageId);
     return receipt;
   }
@@ -107,6 +191,8 @@ export class ProjectInbox {
 }
 
 async function progress(ctx, inbox, messageId) {
+  if (inbox.db.prepare("SELECT interrupted FROM handoffs WHERE id=?").get(messageId)?.interrupted)
+    return { state: "failed", text: "生成服务在执行这条需求前重启，本轮已停止。请重新发送需求。", html: null };
   if (!inbox.accepted()) return {state:"pending"};
   const {events} = await ctx.sessionQuery.readSession(inbox.sessionId);
   const start = events.findIndex(event => event.type === "user/message" && event.data.source?.rpcId === messageId);
@@ -151,7 +237,7 @@ history.replaceState(null, "", location.pathname);
 fetch("redeem", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ticket})})
   .then(async response => { if (!response.ok) throw Error(); const grant = await response.json();
     localStorage.setItem("dsh.sessions.current", JSON.stringify({sessionId:grant.sessionId}));
-    location.replace("/");
+    location.replace(new URL("../", location.href).href);
   }).catch(() => { document.getElementById("status").textContent="工作区链接已失效，请回到棱创AI项目页重新打开。"; });
 </script></html>`;
 const scriptHash = createHash("sha256").update(launchPage.split("<script>")[1].split("</script>")[0]).digest("base64");
@@ -163,34 +249,61 @@ export const inject = ["webServer", "connection", "connection.authentication", "
 export async function apply(ctx) {
   const config = configuration(process.env);
   config.workspace = realpathSync(config.workspace);
-  const { projectId, origin } = config;
-  const secure = origin.protocol === "https:";
-  const cookieName = secure ? "__Host-lc_editor" : `lc_editor_${projectId}`;
+  const { projectId, origin, editorPath, secure } = config;
+  const cookieName = secure && editorPath === "/" ? "__Host-lc_editor" : `lc_editor_${projectId}`;
   const inbox = new ProjectInbox(ctx, config);
   ctx.effect(() => () => inbox.close(), "project inbox");
   inbox.workspace = (await ctx.workspaceRegistry.resolveByPath(config.workspace)) ??
     (await ctx.workspaceRegistry.create(config.workspace, "棱创网站"));
+  await inbox.reconcileColdInbox();
+  if (process.env.LC_PLATFORM_ORIGIN) {
+    // The first claimed project prompt owns its tool calls and retries. Prompts
+    // submitted directly in the native editor do not belong to a platform job.
+    let activeTurn;
+    let source = "native";
+    ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
+      if (agent.id !== inbox.sessionId) return;
+      if (turn !== activeTurn) { activeTurn = turn; source = "native"; }
+      const id = message.source?.rpcId;
+      if (source === "native" && uuid.test(id || "") && inbox.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) source = id;
+    });
+    ctx.on("llm-pi-ai/request-headers", (request, _headers, next) => {
+      const headers = next();
+      if (request.sessionId === inbox.sessionId) headers.set("x-lingchuang-turn", source);
+      return headers;
+    });
+    ctx.inject(["deepseekLlmApiExtensions"], child => {
+      child.deepseekLlmApiExtensions.register("lingchuang_turn", {
+        prepare: request => request.sessionId === inbox.sessionId ? { value: source } : undefined,
+      });
+    });
+  }
   const tickets = new Map();
   const editors = new Map();
+  function editorFor(req) {
+    const raw = req.headers instanceof Headers ? req.headers.get("cookie") : req.headers.cookie;
+    const value = raw?.split(";").map(part => part.trim()).find(part => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
+    if (!value || value.length !== 43) return;
+    const grant = editors.get(digest(value));
+    return grant && grant.expires > Date.now() ? grant : undefined;
+  }
+  function editorActive() {
+    const now = Date.now();
+    return [...tickets.values()].some(ticket => ticket.connectUntil > now) ||
+      [...editors.values()].some(grant => grant.connectUntil > now || grant.requests > 0 || grant.sockets.size > 0);
+  }
   async function release(id) {
     const grant = editors.get(id);
     if (!grant) return;
     editors.delete(id);
     clearTimeout(grant.timer);
+    for (const socket of grant.sockets) socket.destroy();
     await grant.peer.dispose();
   }
   ctx.effect(() => () => Promise.all([...editors.keys()].map(release)), "project editors");
   ctx.tools.guard((exec) => guardTool(config.workspace, inbox.sessionId, exec));
   ctx.remoteAccess.registerPolicy("lingchuang-editor", accessPolicy(projectId, config.workspace, inbox.sessionId, () => inbox.workspace.id));
-  ctx.connection.authentication.register({
-    authenticate(req) {
-      const raw = req.headers instanceof Headers ? req.headers.get("cookie") : req.headers.cookie;
-      const value = raw?.split(";").map((part) => part.trim()).find((part) => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
-      if (!value || value.length !== 43) return;
-      const grant = editors.get(digest(value));
-      return grant && grant.expires > Date.now() ? grant.peer : undefined;
-    },
-  });
+  ctx.connection.authentication.register({ authenticate: req => editorFor(req)?.peer });
   ctx.on("webserver/request", async (req, res, next) => {
     const path = new URL(req.url ?? "/", "http://dsh.invalid").pathname;
     if (req.headers.host !== origin.host) return json(res, 403, { status: "forbidden" });
@@ -201,12 +314,29 @@ export async function apply(ctx) {
       res.end(launchPage);
       return;
     }
-    if (!path.startsWith(prefix) && !browserRoute(req.method, path)) return json(res, 403, { status: "forbidden" });
+    if (!path.startsWith(prefix)) {
+      if (!browserRoute(req.method, path)) return json(res, 403, { status: "forbidden" });
+      const grant = editorFor(req);
+      if (grant) {
+        grant.requests++;
+        const done = () => {
+          res.off("close", done); res.off("finish", done);
+          grant.requests--;
+        };
+        res.once("close", done);
+        res.once("finish", done);
+      }
+    }
     await next();
   }, { prepend: true });
   ctx.on("webserver/upgrade", async (req, socket, _head, peer, next) => {
     if (req.headers.host !== origin.host || peer?.principal.kind !== "lingchuang-editor" ||
       new URL(req.url ?? "/", "http://dsh.invalid").pathname !== "/api/remote.mux") return socket.destroy();
+    const grant = editorFor(req);
+    if (!grant || grant.peer !== peer) return socket.destroy();
+    grant.connectUntil = 0;
+    grant.sockets.add(socket);
+    socket.once("close", () => grant.sockets.delete(socket));
     await next();
   }, { prepend: true });
 
@@ -224,40 +354,42 @@ export async function apply(ctx) {
           if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
           if (action.startsWith("managed-") && !process.env.LC_PLATFORM_ORIGIN) reject(503, "unconfigured_gateway");
           if (action === "handoff" || action === "managed-handoff") {
-            const receipt = await inbox.enqueue(input.messageId,input.prompt,input.base);
+            const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model);
             return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
           }
           if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
           if (action === "progress") {
             if (!input.messageId) {
-              const active = ctx.agents.get(inbox.sessionId)?.status === "running" || editors.size > 0;
-              return json(res, 200, { state: active ? "running" : "idle" });
+              const turnActive = ctx.agents.get(inbox.sessionId)?.status === "running";
+              return json(res, 200, { state: turnActive || inbox.admissions > 0 || editorActive() ? "running" : "idle", turnActive });
             }
             return json(res, 200, await progress(ctx, inbox, input.messageId));
           }
           if (action === "launch" || action === "managed-launch") {
             if (!inbox.accepted()) reject(503, "unavailable");
             const now = Date.now();
-            for (const [key, until] of tickets) if (until <= now) tickets.delete(key);
+            for (const [key, grant] of tickets) if (grant.expires <= now) tickets.delete(key);
             if (tickets.size >= 64) tickets.delete(tickets.keys().next().value);
             const ticket = secret();
             const expires = now + minute;
-            tickets.set(digest(ticket), expires);
-            return json(res, 200, { url: `${origin.origin}${prefix}open#${ticket}`, expiresAt: new Date(expires).toISOString() });
+            tickets.set(digest(ticket), { expires, connectUntil: now + editorConnectGrace });
+            const launch = editorPath === "/" ? origin.origin + prefix : editorPath + "__lingchuang/";
+            return json(res, 200, { url: `${launch}open#${ticket}`, expiresAt: new Date(expires).toISOString() });
           }
           if (typeof input.ticket !== "string" || input.ticket.length !== 43) reject(401, "invalid_ticket");
           const key = digest(input.ticket);
-          const expires = tickets.get(key);
+          const ticket = tickets.get(key);
           tickets.delete(key);
-          if (!expires || expires <= Date.now()) reject(401, "invalid_ticket");
+          if (!ticket || ticket.expires <= Date.now()) reject(401, "invalid_ticket");
           if (editors.size >= 16) await release(editors.keys().next().value);
           const value = secret();
           const id = digest(value);
           const ttl = 30 * minute;
           const peer = ctx.connection.createPeer({ principal: { kind: "lingchuang-editor", projectId } });
-          editors.set(id, { peer, expires: Date.now() + ttl, timer: setTimeout(() => void release(id), ttl).unref() });
+          editors.set(id, { peer, expires: Date.now() + ttl, connectUntil: Date.now() + editorConnectGrace,
+            sockets: new Set(), requests: 0, timer: setTimeout(() => void release(id), ttl).unref() });
           json(res, 200, { sessionId: inbox.sessionId }, {
-            "Set-Cookie": `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${ttl / 1000}${secure ? "; Secure" : ""}`,
+            "Set-Cookie": `${cookieName}=${value}; Path=${editorPath}; HttpOnly; SameSite=Strict; Max-Age=${ttl / 1000}${secure ? "; Secure" : ""}`,
           });
         } catch (error) {
           const clientError = [400, 401, 405, 409, 413, 415, 503].includes(error.status);

@@ -1,5 +1,15 @@
+import catalog from "./models.json" with { type: "json" };
+
 /** A final profile overlay for the official `dsh --profile web` composition. */
-export function projectProfile(pluginUrl) {
+export function projectProfile(pluginUrl, gateway) {
+  const providers = gateway && Object.fromEntries(catalog.filter(({ provider }) => provider !== "deepseek")
+    .map(({ provider, name, models }) => [provider, {
+      displayName: name, models, api: "openai-completions",
+      baseURL: gateway + "/" + provider + "/v1", apiKeyEnv: "LC_INFERENCE_TOKEN",
+      // K2.5 is explicitly served in this deployment and is no longer listed
+      // in the pinned pi-ai Moonshot catalog. Its native context is 256 Ki tokens.
+      ...(provider === "moonshotai" && { defaultContextWindow: 262144 }),
+    }]));
   return [
     // Only the project-scoped provider may mint browser credentials.
     { id: "authentication-token", disabled: true },
@@ -9,6 +19,7 @@ export function projectProfile(pluginUrl) {
     { id: "terminal-controller", disabled: true },
     { id: "harness-dev-context", disabled: true },
     { id: "agent-preset-registry", config: { default: "lingchuang-web" } },
+    ...(providers ? [{ id: "llm-pi-ai", config: { providers } }] : []),
     { insert: [
       {
         id: "preset-lingchuang-web",

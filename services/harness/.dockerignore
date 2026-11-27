@@ -5,3 +5,6 @@
 !profile.mjs
 !project.mjs
 !access.mjs
+!models.json
+!local-broker.mjs
+!editor-proxy.mjs

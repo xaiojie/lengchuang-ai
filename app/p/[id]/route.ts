@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const html = await getDb()
-    .$client.prepare(
+    .prepare(
       "SELECT v.html FROM publications p JOIN versions v ON v.id=p.version_id AND v.project_id=p.project_id WHERE p.project_id=?",
     )
     .bind(id)

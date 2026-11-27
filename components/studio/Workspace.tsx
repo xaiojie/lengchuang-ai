@@ -17,6 +17,8 @@ import {
   Users,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
+import { ModelPicker, useModelCatalog } from "./ModelPicker";
+import { validSelection, type ModelSelection } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { Sidebar, type Appearance, type ProjectSummary } from "./Sidebar";
@@ -24,11 +26,12 @@ import { ProjectTools, emptyVersions, type Versions, type Tool } from "./Project
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import "./workspace.css";
+import "./workspace-models.css";
 
 type User = { email: string };
 type Message = { id: string; role: string; content: string; createdAt: string };
 type Detail = {
-  project: ProjectSummary;
+  project: ProjectSummary & Partial<ModelSelection>;
   messages: Message[];
   task: { status: "queued" | "running" | "ready" | "failed"; detail?: string } | null;
 };
@@ -93,6 +96,14 @@ export function Workspace({
   const [inputSize, setInputSize] = usePreference("lc-workspace-input", "标准");
   const [fold, setFold] = usePreference("lc-workspace-collapsed", "false");
   const collapsed = fold === "true";
+  const catalog = useModelCatalog();
+  const [chosen, setChosen] = useState<{project: string; selection: ModelSelection} | null>(null);
+  const scope = projectId || "new";
+  const saved = detail?.project;
+  const savedSelection = saved?.provider && saved.model && validSelection(saved.provider, saved.model)
+    ? {provider: saved.provider, model: saved.model} : null;
+  const model = (chosen?.project === scope ? chosen.selection : null) ?? savedSelection ?? catalog.default;
+  function selectModel(selection: ModelSelection) { setChosen({project: scope, selection}); }
   const appearance: Appearance = {
     theme,
     color: color === "blue" || color === "green" || color === "violet" ? color : "indigo",
@@ -232,9 +243,10 @@ export function Workspace({
     lock.current = true;
     setSending(true);
     setSendError("");
-    if (request.current?.prompt !== prompt) request.current = { prompt, id: crypto.randomUUID() };
+    const messageIdentity = JSON.stringify([prompt,model.provider,model.model]);
+    if (request.current?.prompt !== messageIdentity) request.current = { prompt:messageIdentity, id:crypto.randomUUID() };
     try {
-      const data = { prompt, requestId: request.current.id };
+      const data = { prompt, ...model, requestId: request.current.id };
       if (!projectId) {
         const result = await api<{ project: ProjectSummary }>("/api/projects", data);
         // A new project must load with the current session cookie, including in the built Vinext app.
@@ -272,6 +284,7 @@ export function Workspace({
         ref={field}
         aria-label={projectId ? "补充需求" : "描述新应用"}
         value={prompt}
+        readOnly={sending}
         onKeyDown={followKeys}
         onChange={(e) => {
           setPrompt(e.target.value);
@@ -301,15 +314,7 @@ export function Workspace({
             <FolderGit2 size={16} /> 源码
           </button>
         )}
-        {projectId ? (
-          <button type="button" className="ws-model" onClick={() => selectTool("settings")}>
-            Auto <ChevronDown size={13} />
-          </button>
-        ) : (
-          <span className="ws-model" title="DeepSeek 自动选择模型">
-            Auto
-          </span>
-        )}
+        <ModelPicker catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
         <button
           className="ws-submit"
           type="submit"
@@ -360,7 +365,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} />
+          <ProfilePage onName={setName} projects={projects} />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <h1>我的项目</h1>
@@ -461,6 +466,7 @@ export function Workspace({
                   <i />
                   {status}
                 </p>
+                {detail.task?.status === "failed" && detail.task.detail && <p className="ws-error">{detail.task.detail}</p>}
                 {(runner?.state === "unavailable" || runner?.state === "unconfigured") && (
                   <button className="ws-link" onClick={() => setRetry((v) => v + 1)}>
                     重新连接
@@ -491,6 +497,7 @@ export function Workspace({
               harnessReady={Boolean(runner?.canLaunch)}
               size={inputSize}
               setSize={setInputSize}
+              model={model} signedIn={Boolean(user)}
               onReturnChat={() => setMobilePanel(false)}
             />
           </div>

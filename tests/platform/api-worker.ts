@@ -1,3 +1,6 @@
+import * as catalog from "@/app/api/models/route";
+import * as usage from "@/app/api/account/usage/route";
+export { PlatformDatabase } from "@/db";
 import * as versions from "@/app/api/projects/[id]/versions/route";
 import * as sourceImport from "@/app/api/projects/import/route";
 import * as profile from "@/app/api/account/model/route";
@@ -12,6 +15,8 @@ import * as messages from "@/app/api/projects/[id]/messages/route";
 import * as dispatch from "@/app/api/runner/[id]/dispatch/route";
 
 const routes: Record<string, (request: Request) => Promise<Response>> = {
+  "GET /api/models": catalog.GET,
+  "GET /api/account/usage": usage.GET,
   "GET /api/session": session.GET,
   "POST /api/auth/login": login.POST,
   "POST /api/auth/register": register.POST,

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { accessPolicy, allowsPath, browserRoute, claimVolume, guardTool } from "./access.mjs";
 import { configuration, previewHtml, ProjectInbox } from "./project.mjs";
@@ -22,6 +23,10 @@ test("project scope is required and external origins use HTTPS", () => {
   }
   assert.throws(() => configuration({ ...base, LC_PROJECT_TOKEN: "" }));
   assert.throws(() => configuration({ ...base, LC_WORKSPACE: "" }));
+  const editorPath = `/runtime/${base.LC_PROJECT_ID}/`;
+  assert.equal(configuration({ ...base, LC_EDITOR_PATH: editorPath }).editorPath, editorPath);
+  for (const path of ["/", "/runtime/other/", editorPath + "../", "https://another.example/"])
+    assert.throws(() => configuration({ ...base, LC_EDITOR_PATH: path }));
 });
 
 test("project tools and preview reads stay inside ordinary project files", async (t) => {
@@ -78,6 +83,22 @@ test("one project volume cannot be rebound to another project", async (t) => {
   const inbox = new ProjectInbox({}, config);
   await inbox.close();
   assert.throws(() => new ProjectInbox({}, { ...config, projectId: randomUUID() }), /another project/);
+});
+
+test("a pre-catalog receipt accepts its original retry and rejects a different model", async (t) => {
+  const data = await directory(t);
+  const projectId = randomUUID(), id = randomUUID(), prompt = "旧项目已接收的需求";
+  const legacy = new DatabaseSync(join(data, "lingchuang.sqlite"));
+  legacy.exec("CREATE TABLE handoffs(id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0)");
+  legacy.prepare("INSERT INTO handoffs VALUES(?,?,1)").run(id, createHash("sha256").update(prompt).digest("hex"));
+  legacy.close();
+  const inbox = new ProjectInbox({}, { data, projectId });
+  t.after(() => inbox.close());
+  const receipt = { status: "accepted", sessionId: "session-" + projectId };
+  assert.deepEqual(await inbox.enqueue(id, prompt), receipt);
+  assert.deepEqual(await inbox.enqueue(id, prompt, undefined, "deepseek", "deepseek-flash"), receipt);
+  await assert.rejects(inbox.enqueue(id, prompt, undefined, "openai", "gpt-4.1-mini"), { status: 409 });
+  assert.throws(() => inbox.enqueue(id, prompt, undefined, "zai", "gpt-4.1-mini"), { status: 400 });
 });
 
 test("both project volumes must start empty or already belong to the same project", async (t) => {

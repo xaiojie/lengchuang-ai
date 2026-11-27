@@ -1,15 +1,17 @@
 // Exercise the published DSH server and Web API locally. Only the model response is scripted.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { proxyEditor, proxyEditorUpgrade } from "./editor-proxy.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "lingchuang-harness-test-"));
 const projectId = randomUUID();
@@ -20,25 +22,78 @@ const requests = [];
 const firstText = "请生成一个本地验收页面";
 const secondText = "请保留项目标题";
 const editorText = "请从工作区继续编辑本页";
-const model = createServer(async (req, res) => {
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  if (req.method !== "POST" || req.url !== "/v1/messages") { res.writeHead(404).end(); return; }
-  const contents = JSON.parse(Buffer.concat(chunks).toString());
-  requests.push(contents);
-  const write = requests.length === 1;
-  const block = write
-    ? { type: "tool_use", id: "call_project_write", name: "write", input: { file_path: "index.html", content: html } }
-    : { type: "text", text: "本地模型验收已完成。" };
+const derived = createHmac("sha256", token).update("lingchuang-inference/v1").digest("hex");
+let scenario;
+const mockErrors = [];
+function chatFrames(model, block) {
+  const common = { id: "chatcmpl-local", object: "chat.completion.chunk", model, created: 1 };
+  const part = (delta, finish_reason = null) => ({ ...common, choices: [{ index: 0, delta, finish_reason }] });
+  const events = [part({ role: "assistant" })];
+  if (block.type === "tool_use") {
+    if (model === "kimi-k2.5") events.push(part({ reasoning_content: "fixture-tool-selection" }));
+    const args = JSON.stringify(block.input);
+    events.push(part({ tool_calls: [{ index: 0, type: "function", id: block.id,
+      function: { name: block.name, arguments: args.slice(0, 13) } }] }));
+    events.push(part({ tool_calls: [{ index: 0, function: { arguments: args.slice(13) } }] }));
+    events.push(part({}, "tool_calls"));
+  } else events.push(part({ content: block.text }), part({}, "stop"));
+  events.push({ ...common, choices: [], usage: { prompt_tokens: 21, completion_tokens: 11 } });
+  return events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n";
+}
+function messageFrames(block) {
   const frames = [
     { type: "message_start", message: { role: "assistant", usage: { input_tokens: 10 } } },
     { type: "content_block_start", index: 0, content_block: block },
     { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: write ? "tool_use" : "end_turn" }, usage: { output_tokens: 10 } },
+    { type: "message_delta", delta: { stop_reason: block.type === "tool_use" ? "tool_use" : "end_turn" }, usage: { output_tokens: 10 } },
     { type: "message_stop" },
   ];
+  return frames.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+const model = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const contents = JSON.parse(Buffer.concat(chunks).toString());
+  if (scenario) {
+    const turn = scenario;
+    const messages = turn.provider === "deepseek";
+    const path = `/api/inference/${turn.projectId ?? projectId}` + (messages ? "/v1/messages" : `/${turn.provider}/v1/chat/completions`);
+    try {
+      assert.equal(req.url, path, "unexpected provider protocol or endpoint");
+      assert.ok((messages ? req.headers["x-api-key"] : req.headers.authorization?.slice(7)) === (turn.derived ?? derived), "missing project credential");
+      assert.equal(contents.model, turn.model);
+      assert.equal(messages ? contents.lingchuang_turn : req.headers["x-lingchuang-turn"], turn.source);
+      assert.equal(contents.stream, true);
+      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
+      if (!messages) assert.equal(contents.stream_options.include_usage, true);
+      turn.calls.push(contents);
+      assert.ok(turn.calls.length <= 2, "unexpected additional upstream request");
+      if (turn.calls.length === 1 && turn.gate) await turn.gate.promise;
+      const block = turn.calls.length === 1
+        ? { type: "tool_use", id: "call_" + turn.provider, name: "write", input: { file_path: "index.html", content: turn.html } }
+        : { type: "text", text: "已完成本轮工具验证。" };
+      if (turn.calls.length === 2) {
+        const last = contents.messages.at(-1);
+        assert.ok(messages ? last.content.some(item => item.type === "tool_result") : last.role === "tool",
+          "second upstream request must contain the actual Harness tool result");
+        if (turn.provider === "moonshotai")
+          assert.equal(contents.messages.findLast(item => item.role === "assistant").reasoning_content, "fixture-tool-selection");
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(messages ? messageFrames(block) : chatFrames(turn.model, block));
+    } catch (error) {
+      mockErrors.push(error.message);
+      res.writeHead(400).end();
+    }
+    return;
+  }
+  if (req.method !== "POST" || req.url !== "/v1/messages") { res.writeHead(404).end(); return; }
+  requests.push(contents);
+  const block = requests.length === 1
+    ? { type: "tool_use", id: "call_project_write", name: "write", input: { file_path: "index.html", content: html } }
+    : { type: "text", text: "本地模型验收已完成。" };
   res.writeHead(200, { "Content-Type": "text/event-stream" });
-  res.end(frames.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+  res.end(messageFrames(block));
 });
 const listen = async (server) => {
   server.listen(0, "127.0.0.1"); await once(server, "listening"); return server.address().port;
@@ -60,12 +115,13 @@ async function waitFor(label, probe, timeout = 30000) {
   const deadline = Date.now() + timeout;
   let last;
   while (Date.now() < deadline) {
+    if (mockErrors.length) throw Error(mockErrors.join("\n"));
     try { const ready = await probe(); if (ready) return ready; } catch (error) { last = error; }
     await delay(150);
   }
   throw Error(`Timed out: ${label}; ${last?.message ?? ""}\n${logs.slice(-1800)}`);
 }
-async function boot(withLocalKey) {
+async function boot(withLocalKey, mounted = false) {
   logs = "";
   child = spawn(process.execPath, [fileURLToPath(new URL("./start.mjs", import.meta.url))], {
     env: {
@@ -74,9 +130,11 @@ async function boot(withLocalKey) {
       DSH_TELEMETRY_MODE: "DISABLED", LC_WORKSPACE: join(root, "workspace"), LC_PROJECT_ID: projectId,
       LC_PROJECT_TOKEN: token, LC_PUBLIC_ORIGIN: origin, LC_PORT: String(port),
       DEEPSEEK_BASE_URL: `http://127.0.0.1:${modelPort}`,
-      ...(withLocalKey && { DEEPSEEK_API_KEY: "lingchuang-local-test-only" }),
+      ...(withLocalKey === true && { DEEPSEEK_API_KEY: "lingchuang-local-test-only" }),
+      ...(withLocalKey === "managed" && { LC_PLATFORM_ORIGIN: `http://127.0.0.1:${modelPort}` }),
+      ...(mounted && { LC_EDITOR_PATH: `/runtime/${projectId}/` }),
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"], detached: true,
   });
   for (const output of [child.stdout, child.stderr]) output.on("data", (chunk) => { logs = (logs + chunk).slice(-12000); });
   await waitFor("project routes", async () => (await (await api("preview", { projectId })).json()).html !== undefined);
@@ -85,6 +143,12 @@ async function stop() {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const stopped = once(child, "exit");
   child.kill("SIGTERM");
+  await stopped;
+}
+async function crash() {
+  // Each fixture owns its process group, including the launcher and its real DSH child.
+  const stopped = once(child, "exit");
+  process.kill(-child.pid, "SIGKILL");
   await stopped;
 }
 const first = { projectId, messageId: randomUUID(), prompt: firstText };
@@ -105,6 +169,73 @@ async function openEditor() {
   assert.equal((await redeem.json()).sessionId, sessionId);
   assert.equal((await api("redeem", { ticket }, "")).status, 401);
   return redeem.headers.get("set-cookie").split(";")[0];
+}
+async function checkWorkerReclaim() {
+  const portReservation = createServer();
+  const brokerPort = await listen(portReservation);
+  await new Promise(done => portReservation.close(done));
+  const publicOrigin = `http://127.0.0.1:${brokerPort}`;
+  const brokerSecret = randomBytes(32).toString("hex");
+  const broker = spawn(process.execPath, [fileURLToPath(new URL("./local-broker.mjs", import.meta.url))], {
+    detached: true, stdio: "ignore", env: {
+      PATH: process.env.PATH, HOME: safeHome, LANG: "en_US.UTF-8", DSH_PROJECT_SECRET: brokerSecret,
+      LC_BROKER_PORT: String(brokerPort), LC_LOCAL_DATA: join(root, "broker"), LC_MAX_INSTANCES: "1",
+      LC_EDITOR_PREFIXED: "1", LC_PLATFORM_ORIGIN: `http://127.0.0.1:${modelPort}`,
+    },
+  });
+  const credential = id => createHmac("sha256", brokerSecret).update("lingchuang-harness:" + id).digest("hex");
+  const call = (id, action, data = {}) => fetch(publicOrigin + "/__lingchuang/" + action, {
+    method: "POST", headers: { Authorization: "Bearer " + credential(id), "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId: id, ...data }),
+  });
+  function turn(id) {
+    const messageId = randomUUID();
+    const source = {
+      projectId: id, provider: "deepseek", model: "deepseek-flash", source: messageId, calls: [],
+      html: `<h1>${id}</h1>`, derived: createHmac("sha256", credential(id)).update("lingchuang-inference/v1").digest("hex"),
+    };
+    return { source, handoff: { provider: source.provider, model: source.model, messageId, prompt: "检验项目实例容量" } };
+  }
+  let ws;
+  try {
+    await waitFor("private one-slot broker listening", async () => (await fetch(publicOrigin)).status === 404);
+    const firstId = randomUUID(), nextId = randomUUID();
+    const firstTurn = turn(firstId), nextTurn = turn(nextId);
+    scenario = firstTurn.source;
+    assert.equal((await call(firstId, "managed-handoff", firstTurn.handoff)).status, 200);
+    await waitFor("first worker complete", async () => (await (await call(firstId, "progress", { messageId: firstTurn.handoff.messageId })).json()).state === "ready");
+    const grant = await (await call(firstId, "managed-launch")).json();
+    const url = new URL(grant.url, publicOrigin);
+    const redeem = await fetch(new URL("redeem", url), {
+      method: "POST", headers: { Origin: publicOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket: url.hash.slice(1) }),
+    });
+    const cookie = redeem.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(cookie && redeem.status === 200);
+    const WebSocket = createRequire(import.meta.url)("ws");
+    ws = new WebSocket(`ws://127.0.0.1:${brokerPort}/runtime/${firstId}/api/remote.mux`, { headers: { Cookie: cookie, Origin: publicOrigin } });
+    await once(ws, "open");
+    assert.equal((await (await call(firstId, "progress")).json()).state, "running");
+    assert.equal((await call(nextId, "managed-handoff", nextTurn.handoff)).status, 503, "live editor was evicted");
+    const disconnected = once(ws, "close");
+    ws.close();
+    await disconnected;
+    // The cookie still has its full lifetime. A closed socket is reclaimable
+    // immediately, before the redemption grace or idle timer could expire.
+    await waitFor("disconnected editor reported idle", async () => (await (await call(firstId, "progress")).json()).state === "idle", 2500);
+    scenario = nextTurn.source;
+    assert.equal((await call(nextId, "managed-handoff", nextTurn.handoff)).status, 200, "second project could not reclaim the idle worker");
+    await waitFor("second worker complete", async () => (await (await call(nextId, "progress", { messageId: nextTurn.handoff.messageId })).json()).state === "ready");
+    assert.equal(scenario.calls.length, 2);
+    console.log("A one-slot broker kept a connected editor alive, then immediately reclaimed its worker for another real project after socket close.");
+  } finally {
+    ws?.terminate();
+    if (broker.exitCode === null && broker.signalCode === null) {
+      const stopped = once(broker, "exit");
+      process.kill(-broker.pid, "SIGTERM");
+      await stopped;
+    }
+  }
 }
 try {
   await boot(false);
@@ -154,8 +285,15 @@ try {
     } finally { await browser.close(); }
   }
   await stop();
-  await boot(true);
+  // Simulate an interrupted receipt write in the private fixture, leaving the
+  // official session journal untouched. Delivery must recover without inference.
+  const inbox = new DatabaseSync(join(root, "state", "lingchuang.sqlite"));
+  inbox.prepare("UPDATE handoffs SET accepted=0 WHERE id=?").run(first.messageId);
+  inbox.close();
+  await boot(false);
+  const priorCalls = requests.length;
   assert.deepEqual(await (await api("handoff", first)).json(), receipt);
+  assert.equal(requests.length, priorCalls);
   cookie = await openEditor();
   const page = await rpc(cookie, "session/events", { request: { address: { kind: "session", sessionId }, maxMessages: 64 } });
   assert.ok(page.data.result.ok, JSON.stringify(page.data));
@@ -164,7 +302,123 @@ try {
   assert.equal(messageIds.filter((id) => id === first.messageId).length, 1);
   assert.equal(messageIds.filter((id) => id === second.messageId).length, 1);
   console.log("Official Harness created a project session, executed its write tool, returned the real preview, and retained each message once after restart.");
+  await stop();
+  await boot("managed");
+  const interrupted = { projectId, messageId: randomUUID(), prompt: "这轮会在等待模型时中断", provider: "deepseek", model: "deepseek-flash" };
+  const unclaimed = { projectId, messageId: randomUUID(), prompt: "这条已入队的需求应在重启后终止" };
+  scenario = { provider: "deepseek", model: "deepseek-flash", source: interrupted.messageId, calls: [], html: "<h1>interrupted</h1>", gate: Promise.withResolvers() };
+  assert.deepEqual(await (await api("managed-handoff", interrupted)).json(), receipt);
+  await waitFor("first paid request waiting in model", () => scenario.calls.length === 1);
+  // Legacy queue handoffs require no model mutation and can be admitted while
+  // another turn is busy. Its splice and our receipt are both durable.
+  assert.deepEqual(await (await api("managed-handoff", unclaimed)).json(), receipt);
+  assert.equal((await (await api("progress", { projectId, messageId: unclaimed.messageId })).json()).state, "pending");
+  await crash();
+  scenario.gate.resolve();
+  await boot("managed");
+  for (const turn of [interrupted, unclaimed]) {
+    const status = await (await api("progress", { projectId, messageId: turn.messageId })).json();
+    assert.equal(status.state, "failed");
+    assert.equal(status.html, null);
+    assert.deepEqual(await (await api("managed-handoff", turn)).json(), receipt);
+  }
+  assert.equal(scenario.calls.length, 1, "recovery reissued a provider request");
+  console.log("Hard restart closed the in-flight turn and its unclaimed queue item without retrying inference.");
+  cookie = await openEditor();
+  const routes = [
+    ["deepseek", "deepseek-v4-pro"], ["openai", "gpt-4.1-mini"],
+    ["moonshotai", "kimi-k2.5"], ["zai", "glm-4.7"], ["deepseek", "deepseek-flash"],
+  ];
+  for (const [provider, modelId] of routes) {
+    const messageId = randomUUID();
+    const handoff = { projectId, messageId, prompt: `在 ${modelId} 上更新首页。`, provider, model: modelId };
+    scenario = { provider, model: modelId, source: messageId, calls: [], html: `<!doctype html><h1>${modelId}</h1>` };
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    await waitFor(modelId + " completed its tool round", async () => {
+      const result = await (await api("progress", { projectId, messageId })).json();
+      return result.state === "ready" && result.html === scenario.html;
+    });
+    assert.equal(scenario.calls.length, 2);
+    assert.ok(!JSON.stringify(scenario.calls[0].messages).includes(unclaimed.prompt), "cold queue item entered a later paid turn");
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    assert.equal((await api("managed-handoff", { ...handoff, provider: "deepseek", model: modelId === "deepseek-flash" ? "deepseek-v4-pro" : "deepseek-flash" })).status, 409);
+    console.log("Verified official Harness tool call, streamed result and project credential for " + provider + "/" + modelId + " on a loopback test endpoint.");
+    if (provider === "openai") {
+      // Direct native input must retain this turn's selection even while the
+      // platform tries to deliver a follow-up using a different provider.
+      scenario = { provider, model: modelId, source: "native", calls: [], html: "<h1>native</h1>", gate: Promise.withResolvers() };
+      const result = await rpc(cookie, "session/prompt", { request: {
+        sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: editorText }],
+      } });
+      assert.ok(result.data.result.ok, "native editor prompt was not admitted");
+      try {
+        await waitFor("native upstream admission", () => scenario.calls.length === 1);
+        const busy = await api("managed-handoff", {
+          projectId, messageId: randomUUID(), prompt: "稍后切换模型", provider: "moonshotai", model: "kimi-k2.5",
+        });
+        assert.equal(busy.status, 409);
+        assert.deepEqual(await busy.json(), { status: "turn_busy" });
+      } finally { scenario.gate.resolve(); }
+      await waitFor("native tool turn complete", async () => scenario.calls.length === 2 &&
+        !(await (await api("progress", { projectId })).json()).turnActive);
+      assert.equal(await readFile(join(root, "workspace", "index.html"), "utf8"), scenario.html);
+    }
+  }
+  await stop();
+  await boot("managed", true);
+  const instances = new Map([[projectId, { origin }]]);
+  const proxy = createServer((req, res) => proxyEditor(req, res, instances));
+  proxy.on("upgrade", (req, socket, head) => proxyEditorUpgrade(req, socket, head, instances));
+  const publicOrigin = `http://127.0.0.1:${await listen(proxy)}`;
+  const mount = `/runtime/${projectId}/`;
+  const launch = async () => {
+    const { url } = await (await api("managed-launch", { projectId })).json();
+    assert.ok(url.startsWith(mount + "__lingchuang/open#"), "launch must stay under the project mount");
+    return new URL(url, publicOrigin);
+  };
+  try {
+    const bare = await fetch(publicOrigin + mount.slice(0, -1), { redirect: "manual" });
+    assert.ok([301, 302, 307, 308].includes(bare.status));
+    assert.equal(new URL(bare.headers.get("location"), publicOrigin).pathname, mount);
+    const url = await launch();
+    const redeem = await fetch(publicOrigin + mount + "__lingchuang/redeem", {
+      method: "POST", headers: { Origin: publicOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket: url.hash.slice(1) }),
+    });
+    assert.equal(redeem.status, 200);
+    const cookieHeader = redeem.headers.get("set-cookie");
+    assert.ok(cookieHeader.includes("; Path=" + mount + ";") && cookieHeader.includes("HttpOnly"));
+    const index = await fetch(publicOrigin + mount, { headers: { Cookie: cookieHeader.split(";")[0] } });
+    assert.equal(index.status, 200);
+    assert.match(await index.text(), /__DSH_BOOT__/);
+    assert.equal((await fetch(publicOrigin + mount + "__lingchuang/managed-handoff", { method: "POST", headers: { Origin: publicOrigin } })).status, 404);
+    if (process.env.LC_SMOKE_BROWSER) {
+      const { chromium } = createRequire(import.meta.url)(process.env.LC_SMOKE_BROWSER);
+      const browser = await chromium.launch({ headless: true, ...(process.env.LC_SMOKE_CHROME && { executablePath: process.env.LC_SMOKE_CHROME }) });
+      try {
+        const page = await browser.newPage();
+        const sockets = [];
+        page.on("websocket", socket => sockets.push(new URL(socket.url()).pathname));
+        await page.goto((await launch()).href);
+        await page.getByText(firstText, { exact: true }).first().waitFor({ timeout: 30000 });
+        assert.equal(new URL(page.url()).pathname, mount);
+        scenario = { provider: "deepseek", model: "deepseek-flash", source: "native", calls: [], html: "<h1>mounted editor</h1>" };
+        const composer = page.locator('textarea:visible, [contenteditable="true"]:visible').last();
+        await composer.fill("请在当前项目挂载路径继续修改页面");
+        await composer.press("Enter");
+        await waitFor("mounted native tool turn", async () => scenario.calls.length === 2 &&
+          !(await (await api("progress", { projectId })).json()).turnActive);
+        assert.ok(sockets.includes(mount + "api/remote.mux"));
+        assert.equal(await readFile(join(root, "workspace", "index.html"), "utf8"), scenario.html);
+        console.log("Browser redeemed the scoped cookie and completed a native tool turn through the mounted GUI and WebSocket.");
+      } finally { await browser.close(); }
+    }
+  } finally { await new Promise(done => proxy.close(done)); }
+  assert.ok(!logs.includes(token) && !logs.includes(derived), "project credentials appeared in process output");
+  await stop();
+  await checkWorkerReclaim();
 } finally {
+  scenario?.gate?.resolve();
   await stop();
   await new Promise((done) => model.close(done));
   await rm(root, { recursive: true, force: true });

@@ -14,10 +14,13 @@ import {
   clearSubmittedDraft,
   emptyDraft,
   readDraft,
+  readDraftModel,
   requestIdFor,
   saveDraft,
+  saveDraftModel,
   subscribeToDraft,
 } from "./draft";
+import { ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
 import { useBrandTheme } from "@/lib/local-preference";
 import { BrandMark } from "@/components/BrandMark";
 import { ShowcaseGallery } from "./gallery";
@@ -157,6 +160,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
   const [error, setError] = useState<{ message: string; invalid?: boolean } | null>(
     initialError ? { message: initialError } : null,
   );
+  const catalog = useModelCatalog();
+  const savedModel = useSyncExternalStore(subscribeToDraft, readDraftModel, emptyDraft);
+  const model = readModelChoice(savedModel) ?? catalog.default;
   const input = useRef<HTMLTextAreaElement>(null);
   const ime = useRef({ active: false, endedAt: Number.NEGATIVE_INFINITY });
   const touchInput = useRef(false);
@@ -256,7 +262,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, requestId: requestIdFor(prompt) }),
+        body: JSON.stringify({ prompt, ...model, requestId: requestIdFor(prompt, model) }),
       });
       const data = (await response.json().catch(() => null)) as {
         project?: { id?: string };
@@ -354,9 +360,8 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   onKeyDown={handleComposerKey}
                 />
                 <div className="lc-composer-tools">
-                  <span className="lc-cloud-note">
-                    {user ? "接着你的想法，开始一个新项目" : "无需登录，用自己的话说就行"}
-                  </span>
+                  <ModelPicker catalog={catalog} value={model}
+                    onChange={choice => saveDraftModel(choice.provider + ":" + choice.model)} native />
                   {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
                   <button type="submit" className="lc-start" disabled={creating}>
                     {creating ? "正在创建" : "开始创作"}
@@ -396,7 +401,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <HowItWorks />
         <ShowcaseGallery onChoose={(prompt) => chooseExample(prompt, true)} disabled={creating} />
         <WorkbenchTour />
-        <MarketingDetails onChoose={(prompt) => chooseExample(prompt, true)} />
+        <MarketingDetails catalog={catalog} onChoose={(prompt) => chooseExample(prompt, true)} />
       </main>
       <footer className="mk-footer">
         <div className="mk-container">

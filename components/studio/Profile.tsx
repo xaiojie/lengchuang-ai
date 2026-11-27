@@ -1,61 +1,57 @@
 "use client";
+
 import { Check, CircleUserRound, Database, KeyRound, Pencil, Wallet, X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { api, errorText } from "@/lib/browser-api";
-type Profile = {
-  account: {
-    id: string;
-    email: string;
-    createdAt: string;
-    displayName: string | null;
-    hasKey: boolean;
-  } | null;
-  counts?: { projects: number; published: number; bytes: number };
-};
-export function ProfilePage({ onName }: { onName: (name: string) => void }) {
-  const [info, setInfo] = useState<Profile | null>(null),
-    [edit, setEdit] = useState(false),
-    [name, setName] = useState(""),
-    [key, setKey] = useState(""),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [notice, setNotice] = useState("");
+import { defaultSelection, modelGroups, type Provider } from "@/lib/models";
+import { UsageRecords } from "./UsageRecords";
+
+type Profile = { account: { id: string; email: string; createdAt: string; displayName: string|null; keyProviders: Provider[] } | null;
+  counts?: { projects: number; published: number; bytes: number }; };
+
+export function ProfilePage({ onName, projects }: { onName: (name: string) => void; projects: {id:string;title:string}[] }) {
+  const [filter,setFilter] = useState("");
+  const [info, setInfo] = useState<Profile|null>(null);
+  const [edit, setEdit] = useState(false);
+  const [name, setName] = useState("");
+  const [key, setKey] = useState("");
+  const [provider, setProvider] = useState(defaultSelection.provider);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   useEffect(() => {
-    const c = new AbortController();
-    api<Profile>("/api/account/model", undefined, c.signal)
-      .then(setInfo)
-      .catch((ex) => {
-        if (!c.signal.aborted) setError(errorText(ex));
-      });
-    return () => c.abort();
+    const abort = new AbortController();
+    api<Profile>("/api/account/model", undefined, abort.signal).then(setInfo)
+      .catch(err => { if (!abort.signal.aborted) setError(errorText(err)); });
+    return () => abort.abort();
   }, []);
+  const loaded = Boolean(info);
+  useEffect(() => {
+    if (!loaded) return;
+    function anchor() {
+      const id = window.location.hash.slice(1);
+      if (id === "keys" || id === "usage") document.getElementById(id)?.scrollIntoView({ block:"start" });
+    }
+    const frame = requestAnimationFrame(anchor);
+    window.addEventListener("hashchange",anchor);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("hashchange",anchor); };
+  }, [loaded]);
   async function save(data: Record<string, unknown>, success: string) {
     if (busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+    setBusy(true); setError(""); setNotice("");
     try {
       await api("/api/account/model", data);
-      setInfo(await api<Profile>("/api/account/model"));
-      setNotice(success);
-      if (typeof data.displayName === "string") {
-        onName(data.displayName);
-        setEdit(false);
-      }
       setKey("");
-    } catch (ex) {
-      setError(errorText(ex));
-    } finally {
-      setBusy(false);
-    }
+      setInfo(await api<Profile>("/api/account/model"));
+      if (typeof data.displayName === "string") { onName(data.displayName); setEdit(false); }
+      setNotice(success);
+    } catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
   }
   const a = info?.account;
-  function saveKey(e: FormEvent) {
-    e.preventDefault();
-    void save({ key }, "密钥已验证，下次生成将使用你的 DeepSeek 账户。");
-  }
-  return (
-    <section className="ws-profile">
+  const group = modelGroups.find(item => item.provider === provider)!;
+  const hasKey = a?.keyProviders?.includes(provider) ?? false;
+  return (<section className="ws-profile">
       <h1>个人中心</h1>
       {error && (
         <p role="alert" className="ws-error">
@@ -71,7 +67,7 @@ export function ProfilePage({ onName }: { onName: (name: string) => void }) {
       {!info ? (
         <p>正在读取账户…</p>
       ) : !a ? (
-        <div className="ws-box">
+        <div className="ws-box" id="keys">
           <CircleUserRound size={32} />
           <h2>保存你的项目和模型设置</h2>
           <p>登录后可以管理自己的密钥，也能在另一台设备继续对话。</p>
@@ -122,7 +118,7 @@ export function ProfilePage({ onName }: { onName: (name: string) => void }) {
             <h2>
               <Wallet /> 我的余额
             </h2>
-            <p>本机测试期间，平台测试密钥用于体验。正式充值开放后，这里将显示余额和扣费记录。</p>
+            <p>在线充值尚未开放。使用个人密钥时，费用由对应供应商结算。每次调用的实际用量可在本页下方查看。</p>
             <a className="ws-link" href="/#pricing">
               查看价格与用量
             </a>
@@ -148,37 +144,23 @@ export function ProfilePage({ onName }: { onName: (name: string) => void }) {
             <h2>
               <KeyRound /> 模型密钥
             </h2>
-            <p>
-              {a.hasKey
-                ? "已配置个人 DeepSeek 密钥，后续生成使用你自己的额度。"
-                : "当前使用平台配置。你也可以接入自己的 DeepSeek 账户，按服务商实际用量计费。"}
-            </p>
-            <form className="ws-key-form" onSubmit={saveKey}>
-              <label>
-                DeepSeek API Key
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={key}
-                  placeholder={a.hasKey ? "输入新密钥以替换" : "输入自己的 API Key"}
-                  onChange={(e) => setKey(e.target.value)}
-                />
-              </label>
-              <button className="ws-primary" disabled={!key.trim() || busy}>
-                {busy ? "处理中…" : "验证并保存"}
-              </button>
-            </form>
-            {a.hasKey && (
-              <button
-                className="ws-link"
-                disabled={busy}
-                onClick={() => void save({ remove: true }, "已切换至平台配置。")}
-              >
-                <X size={13} />
-                移除个人密钥
-              </button>
-            )}
+            <p>每家供应商单独管理密钥，后续调用优先使用对应的个人密钥。</p>
+        <div className="provider-tabs" aria-label="密钥供应商">{modelGroups.map(item => <button key={item.provider} type="button" disabled={busy} aria-pressed={provider === item.provider}
+          onClick={() => { if (provider !== item.provider) {setProvider(item.provider); setKey(""); setError(""); setNotice("");} }}>
+          <b>{item.name}</b><small>{a.keyProviders?.includes(item.provider) ? "已配置" : "未设置"}</small></button>)}</div>
+        <form className="ws-key-form" onSubmit={e => { e.preventDefault(); void save({provider,key:key.trim()},group.name + " 个人密钥已保存。"); }}>
+          <label>{group.name} API Key<input required type="password" autoComplete="off" spellCheck={false} value={key} placeholder={hasKey ? "输入新的密钥以替换" : "输入此供应商的 API Key"} onChange={e => setKey(e.target.value)}/></label>
+          <button className="ws-primary" disabled={!key.trim() || busy}>{busy ? "处理中…" : "验证并保存"}</button>
+        </form>
+        {hasKey && <button className="ws-link" disabled={busy} onClick={() => void save({remove:provider},group.name + " 个人密钥已移除。")}><X size={13}/>移除个人密钥</button>}
           </div>
+          <div className="ws-usage-filter">
+            <label>按项目查看用量 <select value={filter} onChange={e => setFilter(e.target.value)}>
+              <option value="">全部项目</option>
+              {projects.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+            </select></label>
+          </div>
+          <UsageRecords key={filter} projectId={filter || undefined}/>
         </>
       )}
     </section>

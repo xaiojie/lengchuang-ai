@@ -1,3 +1,4 @@
+@import "../model-picker.css";
 .mk-landing {
   --m-paper: var(--brand-canvas);
   --m-card: var(--brand-surface);
@@ -887,4 +888,11 @@
   .mk-heading {
     font-size: 36px;
   }
+}
+
+.lc-composer-tools .model-picker { --picker-ink:var(--m-accent); --picker-muted:var(--m-muted); }
+.lc-composer-tools .model-control select { height:32px; }
+@media(max-width:420px) {
+  .lc-composer-tools .model-picker { gap:4px; }
+  .lc-composer-tools .model-control select { max-width:132px; font-size:11px; }
 }

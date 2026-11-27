@@ -1,0 +1,47 @@
+name: lengchuang-ai
+services:
+  web:
+    image: lengchuang-web:${LC_WEB_RELEASE:?set LC_WEB_RELEASE}
+    user: "1000:1000"
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    env_file: /srv/lengchuang-ai/config/web.env
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: "18753"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=48m,mode=1777
+      - /app/.next/cache:rw,nosuid,nodev,size=48m,uid=1000,gid=1000
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 100
+    mem_limit: 480m
+    memswap_limit: 480m
+    cpus: 1.5
+    logging:
+      options: { max-size: 8m, max-file: "3" }
+  runner:
+    image: lengchuang-runner:${LC_RUNNER_RELEASE:?set LC_RUNNER_RELEASE}
+    command: ["node", "/opt/lingchuang/local-broker.mjs"]
+    user: "1000:1000"
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    env_file: /srv/lengchuang-ai/config/runner.env
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    volumes:
+      - type: bind
+        source: /srv/lengchuang-ai/harness-data
+        target: /Users/jay/Library/Application Support/棱创AI
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 180
+    mem_limit: 1200m
+    memswap_limit: 1200m
+    cpus: 2
+    logging:
+      options: { max-size: 8m, max-file: "3" }

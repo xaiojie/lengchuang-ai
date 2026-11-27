@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { emptyUsage, measureJson, meteredStream } from "../../lib/platform/inference-meter.ts";
+
+const encode = value => new TextEncoder().encode(value);
+const frame = value => "data: " + JSON.stringify(value) + "\n\n";
+const json = (value, protocol) => measureJson(encode(JSON.stringify(value)).buffer, protocol);
+
+async function stream(text, protocol) {
+  const bytes = encode(text);
+  let offset = 0;
+  const source = new ReadableStream({
+    pull(controller) {
+      if (offset === bytes.length) controller.close();
+      else controller.enqueue(bytes.subarray(offset, ++offset));
+    },
+  });
+  const records = [];
+  const output = meteredStream(source, protocol, new AbortController().signal, async (success, usage) => {
+    records.push({ success, usage });
+  });
+  assert.equal(await new Response(output).text(), text);
+  assert.equal(records.length, 1);
+  return records[0];
+}
+
+test("Messages preserves tool payload bytes and observes cumulative counts across split UTF-8 and CRLF", async () => {
+  const events = [
+    { type: "message_start", message: { usage: { input_tokens: 17, output_tokens: 0, cache_read_input_tokens: 4 } } },
+    { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"title":"中文"}' } },
+    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { input_tokens: 17, output_tokens: 5, cache_creation_input_tokens: 0 } },
+    { type: "message_stop" },
+  ];
+  const raw = ": keepalive\r\n\r\n" + events.map(frame).join("").replaceAll("\n", "\r\n");
+  assert.deepEqual(await stream(raw, "messages"), {
+    success: true, usage: { inputTokens: 17, outputTokens: 5, cacheReadTokens: 4, cacheWriteTokens: 0 },
+  });
+});
+
+test("OpenAI, Kimi and GLM usage may arrive after the final choice or be absent", async () => {
+  const finished = frame({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+  const usage = 'data: {"choices":[],\rdata: "usage":{"prompt_tokens":55,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":12}}}\r\r';
+  assert.deepEqual(await stream(finished + usage + "data: [DONE]\n\n", "chat"), {
+    success: true, usage: { inputTokens: 55, outputTokens: 7, cacheReadTokens: 12, cacheWriteTokens: null },
+  });
+  assert.deepEqual(await stream(finished + "data: [DONE]\n\n", "chat"), { success: true, usage: emptyUsage() });
+  assert.equal(json({ choices: [{}], usage: { prompt_tokens: 0, cached_tokens: 3 } }, "chat").usage.cacheReadTokens, 3);
+});
+
+test("HTTP-200 provider errors, refusals and truncated streams keep only actual reported counts", async () => {
+  const usage = frame({ choices: [], usage: { completion_tokens: 2, prompt_tokens: -2, cached_tokens: "9" } });
+  for (const suffix of ["", "data: [DONE]", 'event: error\ndata: {"error":{"code":"failed"}}\n\ndata: [DONE]\n\n',
+    frame({ choices: [{ finish_reason: "network_error" }] }) + "data: [DONE]\n\n"]) {
+    assert.deepEqual(await stream(usage + suffix, "chat"), { success: false, usage: { ...emptyUsage(), outputTokens: 2 } });
+  }
+  const deepseek = frame({ type: "message_delta", delta: { stop_reason: "refusal" }, usage: { output_tokens: 9 } }) +
+    frame({ type: "message_stop" });
+  assert.deepEqual(await stream(deepseek, "messages"), { success: false, usage: { ...emptyUsage(), outputTokens: 9 } });
+});
+
+test("nonstream JSON records actual zero, cache and missing counters independently", () => {
+  assert.deepEqual(json({ type: "message", usage: { input_tokens: 0, cache_creation_input_tokens: 13 } }, "messages"),
+    { success: true, usage: { ...emptyUsage(), inputTokens: 0, cacheWriteTokens: 13 } });
+  assert.deepEqual(json({ error: { type: "api_error" }, usage: { prompt_tokens: 6 } }, "chat"),
+    { success: false, usage: { ...emptyUsage(), inputTokens: 6 } });
+  assert.deepEqual(measureJson(encode('{"usage":').buffer, "messages"), { success: false, usage: emptyUsage() });
+});
+
+test("early reader cancellation and request abortion cancel the upstream and record exactly once", async () => {
+  for (const operation of ["client", "request", "upstream"]) {
+    const signals = new AbortController();
+    const records = [];
+    let cancelled = false;
+    let input;
+    const source = new ReadableStream({
+      start(controller) {
+        input = controller;
+        controller.enqueue(encode(frame({ type: "message_start", message: { usage: { input_tokens: 8 } } })));
+      },
+      cancel() { cancelled = true; },
+    });
+    const output = meteredStream(source, "messages", signals.signal, async (success, usage) => records.push({ success, usage }));
+    const reader = output.getReader();
+    assert.ok((await reader.read()).value);
+    if (operation === "upstream") {
+      input.error(new Error("fixture disconnected"));
+      await assert.rejects(reader.read());
+    } else if (operation === "client") {
+      await reader.cancel();
+      signals.abort();
+    } else {
+      signals.abort();
+      await assert.rejects(reader.read());
+    }
+    assert.equal(cancelled, operation !== "upstream");
+    assert.deepEqual(records, [{ success: false, usage: { ...emptyUsage(), inputTokens: 8 } }]);
+  }
+});

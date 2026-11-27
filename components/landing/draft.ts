@@ -1,4 +1,7 @@
 const draftKey = "lc-home-draft";
+const modelKey = "lc-home-model";
+let memoryModel = "";
+let modelMemoryOnly = false;
 const requestKey = "lc-home-request";
 const listeners = new Set<() => void>();
 let memoryDraft = "";
@@ -39,7 +42,24 @@ export function saveDraft(value: string) {
   listeners.forEach((listener) => listener());
 }
 
-export function requestIdFor(prompt: string) {
+export function readDraftModel() {
+  if (modelMemoryOnly) return memoryModel;
+  try { return window.sessionStorage.getItem(modelKey) ?? ""; }
+  catch { return memoryModel; }
+}
+
+export function saveDraftModel(value: string) {
+  memoryModel = value;
+  try {
+    if (value) window.sessionStorage.setItem(modelKey, value);
+    else window.sessionStorage.removeItem(modelKey);
+    modelMemoryOnly = false;
+  } catch { modelMemoryOnly = true; }
+  listeners.forEach(listener => listener());
+}
+
+export function requestIdFor(text: string, selection: {provider: string; model: string}) {
+  const prompt = JSON.stringify([text, selection.provider, selection.model]);
   if (!pending) {
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(requestKey) ?? "null");
@@ -68,5 +88,6 @@ export function clearSubmittedDraft() {
   } catch {
     // The in-memory request has already been cleared.
   }
+  saveDraftModel("");
   saveDraft("");
 }

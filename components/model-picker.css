@@ -1,0 +1,9 @@
+.model-picker, .model-control { display: inline-flex; align-items: center; min-width: 0; }
+.model-picker { gap: 8px; font-size: 12px; }
+.model-control { gap: 5px; position: relative; color: var(--picker-ink, #5542a8); }
+.model-control select { font: inherit; font-weight: 650; color: inherit; background: transparent; border: 0; appearance: none; padding: 8px 16px 8px 0; max-width: 155px; text-overflow: ellipsis; cursor: pointer; }
+.model-control select option, .model-control select optgroup { color: CanvasText; background: Canvas; }
+.model-control > svg:last-child { position: absolute; right: 0; pointer-events: none; }
+.model-control > svg:first-child { flex-shrink: 0; }
+.model-readiness { font-size: 10px; color: var(--picker-muted,#625c70); white-space: nowrap; }
+.model-picker[data-key-source=missing] .model-readiness { text-decoration: underline; text-underline-offset: 3px; }

@@ -3,25 +3,27 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.9.0"
   },
   "scripts": {
     "install:ci": "node scripts/install-ci.mjs",
     "dev": "node scripts/run-framework.mjs dev",
     "setup:local": "node scripts/setup-local.mjs",
     "build": "node scripts/run-framework.mjs build",
-    "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
+    "start": "node scripts/run-framework.mjs start",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
-    "db:local": "node scripts/local-db.mjs",
     "check": "tsc --noEmit --incremental false",
-    "test": "node --test tests/platform/*.test.mjs",
-    "test:browser": "node --test tests/browser/account-navigation.mjs"
+    "test": "node --import ./scripts/runtime-env.mjs --test tests/platform/*.test.mjs",
+    "test:browser": "node --test tests/browser/*.mjs",
+    "db:migrate": "node --import ./scripts/runtime-env.mjs scripts/migrate-mysql.mjs",
+    "db:import-d1": "node --import ./scripts/runtime-env.mjs scripts/import-d1.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
     "fflate": "0.8.2",
     "lucide-react": "^1.31.0",
+    "mysql2": "3.24.6",
     "next": "16.3.4",
     "react": "19.2.6",
     "react-dom": "19.2.6"

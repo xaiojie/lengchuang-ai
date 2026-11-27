@@ -1,3 +1,6 @@
+import type { PlatformDatabase } from "@/db";
+import { browserOrigin } from "./http";
+
 const sessionLifetime = 30 * 24 * 60 * 60;
 const encoder = new TextEncoder();
 
@@ -11,12 +14,13 @@ export async function digest(value: string): Promise<string> {
 }
 
 function sessionCookieName(request: Request): string {
-  return new URL(request.url).protocol === "https:" ? "__Host-lengchuang" : "lengchuang";
+  return browserOrigin(request)?.startsWith("http://") ? "lengchuang" : "__Host-lengchuang";
 }
 
 function cookieFor(request: Request, token: string, maxAge: number): string {
-  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
-  return `${sessionCookieName(request)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+  const name = sessionCookieName(request);
+  const secure = name.startsWith("__Host-") ? "; Secure" : "";
+  return `${name}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
 export function clearSessionCookie(request: Request): string {
@@ -50,7 +54,7 @@ interface Visitor {
   cookie?: string;
 }
 
-export async function ensureVisitor(db: D1Database, request: Request): Promise<Visitor> {
+export async function ensureVisitor(db: PlatformDatabase, request: Request): Promise<Visitor> {
   const current = await requestTokenHash(request);
   const now = Date.now();
   if (current) {

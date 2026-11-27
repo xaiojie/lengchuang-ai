@@ -1,4 +1,4 @@
-import { getDb } from "@/db";
+import { getDb, type PlatformDatabase } from "@/db";
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -15,13 +15,40 @@ export function reply(data: unknown, status = 200, cookie?: string): Response {
   return Response.json(data, { status, headers });
 }
 
+function loopbackHost(host: string): boolean {
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/.test(host) && URL.canParse("http://" + host);
+}
+
+// Next.js can reconstruct request.url using the private listener address. Only a configured public
+// host or a validated loopback endpoint can change that origin through reverse-proxy headers.
+export function browserOrigin(request: Request): string | null {
+  const internal = new URL(request.url);
+  const host = (request.headers.get("Host") ?? internal.host).toLowerCase();
+  const forwarded = (request.headers.get("X-Forwarded-Host") ?? "").toLowerCase();
+  const localListener = loopbackHost(internal.host);
+  const site = process.env.LC_SITE_ORIGIN;
+  if (site) {
+    const url = URL.canParse(site) ? new URL(site) : null;
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        url.pathname !== "/" || url.search || url.hash) throw new Error("请正确配置 LC_SITE_ORIGIN。");
+    if (host === url.host || (localListener && loopbackHost(host) && forwarded === url.host)) return url.origin;
+  }
+  if (localListener && loopbackHost(host)) {
+    const external = loopbackHost(forwarded) ? forwarded : host;
+    const proxyProtocol = request.headers.get("X-Forwarded-Proto");
+    const protocol = proxyProtocol === "http" || proxyProtocol === "https" ? proxyProtocol + ":" : internal.protocol;
+    return new URL(protocol + "//" + external).origin;
+  }
+  return site ? null : internal.origin;
+}
+
 function verifyOrigin(request: Request): void {
-  const expected = new URL(request.url).origin;
+  const expected = browserOrigin(request);
   const origin = request.headers.get("Origin");
   const referer = request.headers.get("Referer");
   const site = request.headers.get("Sec-Fetch-Site");
   const refuse = () => new ApiError(403, "请从棱创 AI 的页面提交请求。");
-  if (site === "cross-site" || site === "same-site") throw refuse();
+  if (!expected || site === "cross-site" || site === "same-site") throw refuse();
   if (origin !== null) {
     if (origin !== expected) throw refuse();
     return;
@@ -80,14 +107,16 @@ export async function readObject(request: Request, maxBytes = 100_000): Promise<
 
 export async function withApi(
   request: Request,
-  handle: (db: D1Database) => Promise<Response>,
+  handle: (db: PlatformDatabase) => Promise<Response>,
 ): Promise<Response> {
   try {
     if (request.method !== "GET" && request.method !== "HEAD") verifyOrigin(request);
-    return await handle(getDb().$client);
+    return await handle(getDb());
   } catch (error) {
     if (error instanceof ApiError) return reply({ error: error.message }, error.status);
-    console.error("Platform API failed", request.method, new URL(request.url).pathname, error);
+    // Driver errors may carry SQL text and submitted values. Log only the failure class.
+    const code = error instanceof Error && "code" in error ? error.code : "UNEXPECTED";
+    console.error("Platform API failed", request.method, new URL(request.url).pathname, code);
     return reply({ error: "服务暂时无法处理请求，请稍后重试。" }, 500);
   }
 }

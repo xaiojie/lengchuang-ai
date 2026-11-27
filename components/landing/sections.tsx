@@ -1,3 +1,4 @@
+import type { useModelCatalog } from "@/components/studio/ModelPicker";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -150,7 +151,7 @@ const guides = [
     title: "怎样发布和更新同一个网址？",
     note: "发布网页",
     content:
-      "打开工作台右侧的「发布」，先试跑当前版本，确认后发布。复制作品链接即可打开成品。以后接着修改，再发布一次，链接会指向新版本。本机运行时，链接在本机访问。",
+      "打开工作台右侧的「发布」，先试跑当前版本，确认后发布。复制作品链接即可打开成品。以后接着修改，再发布一次，链接会指向新版本。可以把同一个作品链接分享给使用它的人。",
   },
   {
     title: "怎样带走自己做好的网页？",
@@ -159,7 +160,10 @@ const guides = [
       "在「源码」中查看当前网页，下载后解压，用浏览器打开 index.html。单文件网页里的样式和交互会随源码一起保存。",
   },
 ];
-export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
+export function MarketingDetails({ onChoose, catalog }: { onChoose: (prompt: string) => void; catalog: ReturnType<typeof useModelCatalog> }) {
+  const ready = catalog.groups.filter(group => group.keySource).map(group => group.name);
+  const availability = ready.length ? "当前可用 " + ready.join("、") :
+    catalog.groups.some(group => group.keySource === undefined) ? "正在确认可用模型" : "当前模型密钥待配置";
   return (
     <>
       <section className="mk-section mk-services" id="services">
@@ -258,7 +262,7 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
               <span>模型用法。</span>
             </h2>
             <p>
-              开发、预览和源码下载在本机体验版开放。
+              项目创建、预览、发布和源码下载均已开放。
               <br />
               生成网页时，费用取决于所用模型和对话长度。
             </p>
@@ -266,9 +270,9 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           <div className="mk-plans">
             <article>
               <Layers3 />
-              <h3>本机体验</h3>
+              <h3>工作台体验</h3>
               <strong>
-                ¥0<small> / 软件使用</small>
+                已开放<small> / 软件功能</small>
               </strong>
               <p>适合先做出第一个网页。</p>
               <ul>
@@ -278,7 +282,7 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
                 </li>
                 <li>
                   <Check />
-                  本机发布与源码下载
+                  作品链接与源码下载
                 </li>
               </ul>
               <a href="#create">
@@ -297,29 +301,29 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
                 </li>
                 <li>
                   <Check />
-                  当前可使用 DeepSeek
+                  可选 DeepSeek、GPT、Kimi、GLM
                 </li>
               </ul>
-              <a href="/workspace?view=profile">
+              <a href="/workspace?view=profile#keys">
                 管理模型密钥 <ArrowUpRight size={16} />
               </a>
             </article>
             <article>
               <Wallet />
-              <h3>平台余额</h3>
-              <strong>正式版开放</strong>
-              <p>计划用一份余额选择不同模型。</p>
+              <h3>调用记录</h3>
+              <strong>查看实际用量</strong>
+              <p>按项目核对输入与输出 token。</p>
               <ul>
                 <li>
                   <Check />
-                  计划支持 DeepSeek、GPT、Kimi、GLM
+                  {availability}
                 </li>
                 <li>
                   <Check />
-                  单价与充值规则将在开放时公布
+                  在线充值和套餐暂未开放
                 </li>
               </ul>
-              <span className="mk-plan-status">充值筹备中</span>
+              <a href="/workspace?view=profile#usage">查看我的用量 <ArrowUpRight size={16}/></a>
             </article>
           </div>
         </div>

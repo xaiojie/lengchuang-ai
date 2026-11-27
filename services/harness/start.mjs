@@ -25,7 +25,6 @@ if (nested(workspace, data) || nested(data, workspace) ||
 for (const directory of [workspace, data]) claimVolume(directory, config.projectId);
 const patch = join(data, "lingchuang-profile.patch.yml");
 const plugin = new URL("./project.mjs", import.meta.url).href;
-writeFileSync(patch, JSON.stringify(projectProfile(plugin)), { mode: 0o600 });
 
 const requestedHost = process.env.LC_BIND_HOST || "127.0.0.1";
 const bindHost = requestedHost === "container"
@@ -35,19 +34,23 @@ if (!bindHost) throw Error("No concrete container IPv4 address is available");
 const require = createRequire(import.meta.url);
 const dsh = resolve(dirname(require.resolve("@deepseek-ai/dsh/package.json")), "lib/bin.js");
 const modelEnv = {};
+let gateway;
 if (process.env.LC_PLATFORM_ORIGIN) {
   const platform = new URL(process.env.LC_PLATFORM_ORIGIN);
   if (platform.origin !== process.env.LC_PLATFORM_ORIGIN ||
       (platform.protocol !== "https:" && !(platform.protocol === "http:" && platform.hostname === "127.0.0.1"))) {
     throw Error("LC_PLATFORM_ORIGIN must be an HTTPS origin or a local loopback origin");
   }
-  modelEnv.DEEPSEEK_BASE_URL = platform.origin + "/api/inference/" + config.projectId;
-  modelEnv.DEEPSEEK_API_KEY = createHmac("sha256", config.token).update("lingchuang-inference/v1").digest("hex");
+  gateway = platform.origin + "/api/inference/" + config.projectId;
+  modelEnv.LC_INFERENCE_TOKEN = createHmac("sha256", config.token).update("lingchuang-inference/v1").digest("hex");
+  modelEnv.DEEPSEEK_BASE_URL = gateway;
+  modelEnv.DEEPSEEK_API_KEY = modelEnv.LC_INFERENCE_TOKEN;
 }
+writeFileSync(patch, JSON.stringify(projectProfile(plugin, gateway)), { mode: 0o600 });
 const child = spawn(process.execPath, [
   dsh, "--profile", "web", "--patch", patch, "--no-open",
   "--host", bindHost, "--port", process.env.LC_PORT || "3080",
-  "--public-url", config.origin.origin, "--trusted-host", config.origin.host,
+  "--public-url", config.origin.origin + config.editorPath, "--trusted-host", config.origin.host,
 ], {
   cwd: workspace, stdio: "inherit",
   env: { ...process.env, ...modelEnv, DSH_HOME: data, LC_WORKSPACE: workspace, DSH_PERMISSION_MODE: "workspace-write" },

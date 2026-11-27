@@ -1,43 +1,46 @@
 # 棱创AI
 
-用中文描述想做的网页，在工作台里和 AI 边看边改，满意后发布或下载源码。官网、账号和云端可运行的生成服务都以 Web 为入口。
+用中文描述一个想法，在工作台里预览生成的网页、继续修改、发布到固定网址，或下载源码。[官网](https://lengchuang.papaclaoud.top) · [工作台](https://lengchuang.papaclaoud.top/workspace)
 
-## 在 Mac 上运行
+## 运行架构
 
-完整体验需要 Node.js 24.9 或更高版本。主站使用 React、Vinext 和 Cloudflare D1 的本机数据库。每个活跃项目使用自己的官方 DeepSeek Harness Web 实例和持久化工作目录。
+- 主站使用 Next.js、React 和 TypeScript。MySQL 8.4 保存账号、消息、模型选择、调用用量、版本和发布记录。
+- 服务器上的生成服务为项目启动独立的官方 DeepSeek Harness 会话，持久化工作文件和完整会话历史。主站把每条消息发送时的模型选择交给对应会话。
+- Nginx 提供 HTTPS。主站、生成服务和 MySQL 监听内部地址。打开原生项目编辑器时，浏览器使用同一个站点下的项目专属路径。
+- 官网沿用居中创作框、轨道背景、十二个案例和咖啡菜单演示。案例可带入首屏继续创作。工作台保留原侧栏与左右分栏，左边补充需求，右边试用或发布网页。
+
+## 开发
+
+需要 Node.js 24.9 或以上。在这台 Mac 上，开发目录是 `/Volumes/OS/Work/个人开发/棱创AI`。业务数据库与生成文件都在远程服务器，开发机只需要源码、连接设置和可用的 SSH 转发。新环境的服务器安装与反向代理见[部署说明](deploy/README.md)。
 
 ```sh
 npm ci
 npm --prefix services/harness ci
-npm run setup:local
-npm run db:local
 npm run dev -- --hostname 127.0.0.1
 ```
 
-打开 [本机官网](http://127.0.0.1:5173/) 或 [Web 工作台](http://127.0.0.1:5173/workspace)。首页可直接提交第一条需求，工作台可补充需求、查看实际网页、编辑源码和恢复历史版本。以访客身份开始后，注册或登录可以把项目保存到账号。
+开发站默认监听 5173。`DATABASE_URL` 指向 MySQL 应用库，`TEST_DATABASE_URL` 指向独立测试库。部署环境从服务端注入配置。本机可以在忽略的 `.env.local` 中设置这些变量。此 Mac 也可读取原有 `.dev.vars` 配置链接及用户应用支持目录里的 `mysql-dev.env`。生成服务连到平台的模式与凭据见[生成服务说明](services/harness/README.md)。
 
-## 模型与账号
+新建 MySQL 库后运行 `npm run db:migrate`。如果从旧版迁移，可运行 `npm run db:import-d1 -- "/path/to/legacy.sqlite"`。导入器只读旧文件，在同一事务里核对已有记录、主键、关联、排序和密文，冲突时回滚。新安装直接使用 MySQL。保存在服务器迁移归档里的旧 D1 仅供恢复。
 
-- **使用自己的 DeepSeek 密钥**。登录后打开「个人中心 → 模型密钥」。验证通过后，服务端加密保存，每次模型请求读取当前选择。移除后下一次请求使用平台配置。
-- **设置本机平台测试密钥**。在 zsh 中执行以下命令，按提示输入密钥。已运行的开发服务需要重启以载入新的平台密钥。
+## 模型、密钥与用量
 
-```zsh
-read -rs 'DEEPSEEK_API_KEY?DeepSeek API Key > '
-export DEEPSEEK_API_KEY
-npm run setup:local
-unset DEEPSEEK_API_KEY
-```
+首页和工作台共用[模型清单](services/harness/models.json)。新项目默认使用 DeepSeek Flash。每条消息保存自己的供应商和模型，切换只影响之后发出的消息。旧 DeepSeek 项目和已加密的个人密钥能继续使用。
 
-本机服务配置保存在当前用户的 `~/Library/Application Support/棱创AI/test-model.env`，文件权限为 `0600`。仓库内的 `.dev.vars` 链接到它，Git 会忽略该链接。生成实例只得到本项目的内部调用凭据，平台主密钥和模型密钥由主站持有。使用 `LC_LOCAL_DATA` 可以指定其他本机数据目录。账号、项目和版本在仓库的 `.wrangler/state`，各项目的 Harness 历史和工作文件在本机数据目录的 `projects/`。
+| 供应商 | 当前选项 | 可选的平台环境变量 |
+| --- | --- | --- |
+| DeepSeek | DeepSeek V4.1 Flash、V4 Pro | `DEEPSEEK_API_KEY` |
+| OpenAI | GPT-4.1 mini | `OPENAI_API_KEY` |
+| Kimi | Kimi K2.5，中国区开放平台 | `MOONSHOT_API_KEY` |
+| 智谱 | GLM-4.7，国内开放平台 | `ZHIPU_API_KEY` |
 
-当前模型为 DeepSeek。正式版的 GPT、Kimi、GLM 和平台余额充值仍在规划中。
+用户可以在个人中心分别验证、保存或移除各供应商的密钥。服务端会使用项目所属账号的个人密钥，缺少时才使用同一家供应商已配置的平台密钥。生成实例只接收项目级凭据。个人中心按项目展示实际调用、密钥来源、成功或失败以及输入和输出 token。一次对话可能产生多次工具和模型往返。供应商未报告的数字显示为“未知”。支付和充值暂缓。
 
-## 预览、发布和源码
+## 成品的保存方式
 
-- 预览会运行实际的 HTML、CSS 和 JavaScript。「试跑并发布」在浏览器中检查页面内容和启动时的脚本错误，再把选定快照发布到固定地址 `/p/<项目ID>`。继续编辑会产生草稿，已发布的页面在下一次发布时更新。
-- 这一版支持自包含的静态单页，合并后的 HTML 上限为 512 KiB。可导入单个 HTML、静态 ZIP、tar.gz 或公开的 GitHub 仓库。导入器可内联本地脚本、样式和图片，压缩文件和解压内容各限 20 MiB。需要编译的项目请先导出为可独立运行的网页。
-- 「下载源码」会导出含 `index.html` 的 ZIP，可在本机解压并打开。预览、已发布作品和下载副本各自使用所在浏览器的存储。发布链接按项目保存浏览器数据，再次发布后，沿用相同存储键的网页能读取先前的数据。这里的便签、登记等内容按浏览器保存；跨设备共享业务数据需要后端。
-- 主站绑定回环地址时，作品链接在本机使用。云端运行需要主站、D1 数据库，以及能经 HTTPS 互相访问的独立项目实例。云端模型网关的设置见 [项目服务说明](services/harness/README.md)。
+当前成品为最多 512 KiB 的自包含 HTML，支持实际预览、源码编辑、历史恢复、ZIP 下载和静态项目导入。发布选定版本后，后续编辑先保留为草稿。再次发布会更新同一个 `/p/<项目ID>` 网址。
+
+平台项目保存在服务器。生成的便签等小应用如果使用浏览器存储，内容则保存在使用者自己的浏览器中。相同网址与相同存储键可以在改版后继续读到旧数据。账号间或跨设备共享成品中的业务数据还需要专门的业务后端。
 
 ## 验证
 
@@ -50,4 +53,4 @@ npm --prefix services/harness run test:upstream
 npm run build
 ```
 
-生产构建输出在 `dist`。运行 `npm start`，另开终端执行 `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`，可验证访客项目、登录注册和无 JavaScript 的表单提交。自定义测试地址使用 `APP_BASE_URL`。数据库结构改变后，以 `npm run db:generate` 生成新迁移。
+平台测试使用名字以 `_test` 结尾的独立 MySQL 库并清理其中的测试记录。浏览器账号流程也会创建测试数据，请在连接测试库的主站上运行 `APP_BASE_URL=http://127.0.0.1:5173 PLAYWRIGHT_CHANNEL=chrome npm run test:browser`。Harness 的协议测试使用模拟上游，无需付费密钥。

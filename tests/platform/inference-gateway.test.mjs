@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+// Load the real route, auth, project-key decryption and SQL. Only the connection
+// and provider network are replaced. No shared database or provider keys are used.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const built = await build({
+  absWorkingDir: root, entryPoints: ["lib/platform/inference.ts"], platform: "node", format: "esm",
+  bundle: true, write: false, plugins: [{
+    name: "test-connection", setup(builder) {
+      builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "db", namespace: "inference-test" }));
+      builder.onLoad({ filter: /.*/, namespace: "inference-test" }, () => ({
+        contents: 'export const getDb = () => globalThis[Symbol.for("inference-test-db")];',
+      }));
+    },
+  }],
+});
+const { inference } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
+
+test("gateway chooses the actual job or native model, fixes upstream addresses and records every forwarded call", async t => {
+  const db = new DatabaseSync(":memory:");
+  const fixture = Symbol.for("inference-test-db");
+  globalThis[fixture] = {
+    prepare: sql => ({ bind: (...params) => ({
+      first: async () => db.prepare(sql).get(...params) ?? null,
+      run: async () => db.prepare(sql).run(...params),
+    }) }),
+  };
+  t.after(() => { db.close(); delete globalThis[fixture]; });
+  db.exec(`
+    CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT, provider TEXT, model TEXT);
+    CREATE TABLE owners (id TEXT PRIMARY KEY, account_id TEXT);
+    CREATE TABLE model_keys (identity TEXT, provider TEXT, encrypted TEXT);
+    CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, message_id TEXT, provider TEXT, model TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
+    CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, role TEXT);
+    CREATE TABLE model_usage (id TEXT PRIMARY KEY, project_id TEXT, job_id TEXT, provider TEXT, model TEXT, key_source TEXT,
+      status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT);
+  `);
+  const id = randomUUID(), secret = randomBytes(32).toString("hex");
+  const token = createHmac("sha256", createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex"))
+    .update("lingchuang-inference/v1").digest("hex");
+  const routes = [
+    ["deepseek", "deepseek-flash", "DEEPSEEK_API_KEY", "https://api.deepseek.com/anthropic/v1/messages"],
+    ["openai", "gpt-4.1-mini", "OPENAI_API_KEY", "https://api.openai.com/v1/chat/completions"],
+    ["moonshotai", "kimi-k2.5", "MOONSHOT_API_KEY", "https://api.moonshot.cn/v1/chat/completions"],
+    ["zai", "glm-4.7", "ZHIPU_API_KEY", "https://open.bigmodel.cn/api/paas/v4/chat/completions"],
+  ];
+  const env = { DSH_PROJECT_SECRET: secret, LC_QUEUE_SINCE: "2026-11-01T00:00:00.000Z", ...Object.fromEntries(routes.map(([, , name]) => [name, randomUUID()])) };
+  const original = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(() => { for (const [k, v] of Object.entries(original)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  db.prepare("INSERT INTO owners VALUES ('owner','account')").run();
+  db.prepare("INSERT INTO projects VALUES (?,'owner','deepseek','deepseek-flash')").run(id);
+
+  const personalKey = randomUUID();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", createHash("sha256").update("lc/account-keys/v1/" + secret).digest(), iv);
+  cipher.setAAD(Buffer.from("account:openai"));
+  const encrypted = Buffer.concat([cipher.update(personalKey), cipher.final(), cipher.getAuthTag()]);
+  db.prepare("INSERT INTO model_keys VALUES ('account','openai',?)").run("v2." + iv.toString("base64") + "." + encrypted.toString("base64"));
+  const ask = (provider, body, marked, bearer = token) => inference(new Request("https://test.invalid/inference", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + bearer,
+      ...(marked && provider !== "deepseek" && { "x-lingchuang-turn": marked }) },
+    body: JSON.stringify({ ...body, ...(marked && provider === "deepseek" && { lingchuang_turn: marked }) }),
+  }), id, provider);
+  let expected, network = "ok";
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(url);
+    const body = JSON.parse(options.body);
+    assert.equal(url, expected.url);
+    assert.equal(options.redirect, "manual");
+    assert.ok(options.headers.get("authorization") === "Bearer " + expected.key, "gateway used an incorrect provider credential");
+    assert.ok(!options.headers.has("x-lingchuang-turn") && !Object.hasOwn(body, "lingchuang_turn"));
+    assert.equal(body.model, expected.model);
+    if (network === "error") throw Error("fixture transport failed");
+    if (network === "quota") return Response.json({ error: "fixture rejected", usage: { prompt_tokens: 3 } }, { status: 429 });
+    if (expected.provider === "deepseek") return Response.json({ type: "message", usage: { input_tokens: 15, output_tokens: 1 } });
+    assert.equal(body.stream_options.include_usage, true);
+    return new Response('data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
+      { headers: { "Content-Type": "text/event-stream" } });
+  });
+  assert.equal((await ask("deepseek", {}, null, "bad")).status, 403);
+  assert.equal((await ask("unexpected", {})).status, 404);
+  assert.equal((await ask("deepseek", { model: "deepseek-v4-pro" })).status, 409);
+  assert.equal(calls.length, 0);
+  for (const [provider, model, keyEnv, url] of routes) {
+    const jobId = randomUUID(), messageId = randomUUID();
+    db.prepare("INSERT INTO jobs(id,project_id,message_id,provider,model,status) VALUES(?,?,?,?,?,'running')")
+      .run(jobId, id, messageId, provider, model);
+    expected = { provider, model, url, key: provider === "openai" ? personalKey : env[keyEnv] };
+    const body = { stream: provider !== "deepseek", model, messages: [{ role: "user", content: "fixture" }] };
+    const before = calls.length;
+    assert.equal((await ask(provider, body, randomUUID())).status, 409);
+    assert.equal((await ask(provider, { ...body, model: "other" }, messageId)).status, 409);
+    assert.equal(calls.length, before);
+    const response = await ask(provider, body, messageId);
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+    const saved = db.prepare("SELECT * FROM model_usage WHERE job_id=?").get(jobId);
+    assert.equal(saved.key_source, provider === "openai" ? "personal" : "platform");
+    assert.deepEqual([saved.provider, saved.model, saved.input_tokens, saved.output_tokens, saved.status], [provider, model, 15, 1, "success"]);
+    db.prepare("UPDATE jobs SET status='ready' WHERE id=?").run(jobId);
+  }
+  // A queued preference and an unsent failure must not select the native editor's model.
+  db.prepare("UPDATE projects SET provider='openai',model='gpt-4.1-mini' WHERE id=?").run(id);
+  db.prepare("INSERT INTO jobs(id,project_id,provider,model,status) VALUES(?,?,'openai','gpt-4.1-mini','failed')").run(randomUUID(), id);
+  const native = () => ask("zai", { stream: true }, "native");
+  const legacyMessage = randomUUID();
+  db.prepare("INSERT INTO jobs(id,project_id,message_id,provider,model,status,created_at) VALUES(?,?,?,'openai','gpt-4.1-mini','running','2026-10-31T23:59:59.999Z')")
+    .run(randomUUID(), id, legacyMessage);
+  assert.equal((await ask("openai", { model: "gpt-4.1-mini" }, legacyMessage)).status, 409);
+  const intervening = randomUUID();
+  db.prepare("INSERT INTO jobs(id,project_id,provider,model,status) VALUES(?,?,'openai','gpt-4.1-mini','running')").run(intervening, id);
+  const attempted = native();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  db.prepare("UPDATE jobs SET status='queued' WHERE id=?").run(intervening);
+  const continued = await attempted;
+  assert.equal(continued.status, 200);
+  await continued.text();
+  network = "error";
+  assert.equal((await native()).status, 502);
+  network = "quota";
+  assert.equal((await native()).status, 429);
+  const nativeUsage = db.prepare("SELECT status, input_tokens FROM model_usage WHERE job_id IS NULL ORDER BY rowid").all();
+  assert.deepEqual(nativeUsage.map(row => [row.status, row.input_tokens]), [["success", 15], ["failure", null], ["failure", 3]]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM model_usage").get().n, calls.length);
+});
