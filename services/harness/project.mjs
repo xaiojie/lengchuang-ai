@@ -1,0 +1,238 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { constants, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { accessPolicy, browserRoute, guardTool } from "./access.mjs";
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const prefix = "/__lingchuang/";
+const minute = 60_000;
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const secret = () => randomBytes(32).toString("base64url");
+const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+
+export function configuration(env) {
+  if (!uuid.test(env.LC_PROJECT_ID || "") || !/^[a-f0-9]{64}$/.test(env.LC_PROJECT_TOKEN || "")) {
+    throw Error("A project UUID and its derived 64-character LC_PROJECT_TOKEN are required");
+  }
+  const origin = new URL(env.LC_PUBLIC_ORIGIN);
+  if (origin.pathname !== "/" || origin.search || origin.hash || origin.username || origin.password ||
+      (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)))) {
+    throw Error("LC_PUBLIC_ORIGIN must be a dedicated HTTPS origin or a loopback test origin");
+  }
+  if (!isAbsolute(env.DSH_HOME || "") || !isAbsolute(env.LC_WORKSPACE || "")) throw Error("Absolute project directories are required");
+  return { projectId: env.LC_PROJECT_ID, token: env.LC_PROJECT_TOKEN, data: env.DSH_HOME, workspace: env.LC_WORKSPACE, origin };
+}
+
+function reject(status, message) { throw Object.assign(new Error(message), { status }); }
+function json(res, status, value, extra) {
+  res.writeHead(status, { ...headers, "Content-Type": "application/json; charset=utf-8", ...extra });
+  res.end(JSON.stringify(value));
+}
+async function body(req) {
+  if (req.headers["content-type"]?.split(";")[0] !== "application/json") reject(415, "invalid_type");
+  if (Number(req.headers["content-length"]) > 128 * 1024) reject(413, "too_large");
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 128 * 1024) reject(413, "too_large");
+    chunks.push(chunk);
+  }
+  let value;
+  try { value = JSON.parse(Buffer.concat(chunks).toString()); } catch { reject(400, "invalid_json"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) reject(400, "invalid_json");
+  return value;
+}
+
+export class ProjectInbox {
+  constructor(ctx, config) {
+    this.ctx = ctx;
+    this.config = config;
+    this.sessionId = `session-${config.projectId}`;
+    this.tail = Promise.resolve();
+    this.db = new DatabaseSync(join(config.data, "lingchuang.sqlite"));
+    this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS instance (slot INTEGER PRIMARY KEY CHECK(slot=1), project TEXT NOT NULL); CREATE TABLE IF NOT EXISTS handoffs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0)");
+    this.db.prepare("INSERT OR IGNORE INTO instance VALUES(1, ?)").run(config.projectId);
+    if (this.db.prepare("SELECT project FROM instance").get().project !== config.projectId) {
+      this.db.close();
+      throw Error("Harness data volume belongs to another project");
+    }
+  }
+  accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
+  enqueue(messageId, prompt) {
+    if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
+    const op = this.tail.then(() => this.deliver(messageId, prompt));
+    this.tail = op.catch(() => {});
+    return op;
+  }
+  async deliver(messageId, prompt) {
+    const hash = digest(prompt);
+    const previous = this.db.prepare("SELECT hash, accepted FROM handoffs WHERE id=?").get(messageId);
+    if (previous && previous.hash !== hash) reject(409, "message_conflict");
+    const receipt = { status: "accepted", sessionId: this.sessionId };
+    if (previous?.accepted) return receipt;
+    const controller = this.ctx.sessionController;
+    const catalog = await controller.modelCatalog();
+    if (!catalog.groups.some((group) => group.id === catalog.default.provider &&
+      group.models.some((model) => model.id === catalog.default.model))) reject(503, "unavailable");
+    this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash) VALUES(?, ?)").run(messageId, hash);
+    const records = await this.ctx.sessionQuery.listSessions();
+    const stored = records.find((record) => record.header.id === this.sessionId);
+    if (!stored) {
+      const created = await controller.create({
+        sessionId: this.sessionId, workspaceId: this.workspace.id, agentPreset: "lingchuang-web",
+      });
+      if (created.sessionId !== this.sessionId) throw Error("Unexpected Harness session identity");
+    } else {
+      if (stored.header.cwd !== this.config.workspace) throw Error("Unexpected Harness workspace");
+      if (!this.workspace.sessionIds.includes(this.sessionId)) await this.workspace.attachSession(this.sessionId);
+    }
+    const accepted = await controller.prompt({
+      requestId: messageId, sessionId: this.sessionId, mode: "queue", content: [{ type: "text", text: prompt }],
+    }, new AbortController().signal);
+    const live = this.ctx.sessions.get(this.sessionId);
+    if (!accepted.accepted || !live || !(await this.ctx.sessions.flush(live))) throw Error("Harness did not durably admit this message");
+    this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?").run(messageId);
+    return receipt;
+  }
+  async close() { await this.tail; this.db.close(); }
+}
+
+export async function previewHtml(root) {
+  const limit = 512 * 1024;
+  let file;
+  try {
+    file = await open(join(root, "index.html"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) return null;
+    const buffer = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size <= limit) {
+      const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > limit) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size));
+  } catch (error) {
+    if (["ENOENT", "ELOOP", "EISDIR", "ERR_ENCODING_INVALID_ENCODED_DATA"].includes(error.code)) return null;
+    throw error;
+  } finally { await file?.close(); }
+}
+
+// Browsers omit the fragment from all HTTP requests. Navigate from a small public
+// page so the credential exchange is same-origin even when the main site is elsewhere.
+const launchPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>打开棱创AI工作区</title><p id="status">正在打开项目工作区…</p><script>
+const ticket = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+fetch("redeem", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ticket})})
+  .then(async response => { if (!response.ok) throw Error(); const grant = await response.json();
+    localStorage.setItem("dsh.sessions.current", JSON.stringify({sessionId:grant.sessionId}));
+    location.replace("/");
+  }).catch(() => { document.getElementById("status").textContent="工作区链接已失效，请回到棱创AI项目页重新打开。"; });
+</script></html>`;
+const scriptHash = createHash("sha256").update(launchPage.split("<script>")[1].split("</script>")[0]).digest("base64");
+
+export const name = "lingchuang-private-project";
+export const inject = ["webServer", "connection", "connection.authentication", "remoteAccess", "tools",
+  "sessionController", "sessionQuery", "sessions", "workspaceRegistry"];
+
+export async function apply(ctx) {
+  const config = configuration(process.env);
+  config.workspace = realpathSync(config.workspace);
+  const { projectId, origin } = config;
+  const secure = origin.protocol === "https:";
+  const cookieName = secure ? "__Host-lc_editor" : `lc_editor_${projectId}`;
+  const inbox = new ProjectInbox(ctx, config);
+  ctx.effect(() => () => inbox.close(), "project inbox");
+  inbox.workspace = (await ctx.workspaceRegistry.resolveByPath(config.workspace)) ??
+    (await ctx.workspaceRegistry.create(config.workspace, "棱创网站"));
+  const tickets = new Map();
+  const editors = new Map();
+  async function release(id) {
+    const grant = editors.get(id);
+    if (!grant) return;
+    editors.delete(id);
+    clearTimeout(grant.timer);
+    await grant.peer.dispose();
+  }
+  ctx.effect(() => () => Promise.all([...editors.keys()].map(release)), "project editors");
+  ctx.tools.guard((exec) => guardTool(config.workspace, inbox.sessionId, exec));
+  ctx.remoteAccess.registerPolicy("lingchuang-editor", accessPolicy(projectId, config.workspace, inbox.sessionId, () => inbox.workspace.id));
+  ctx.connection.authentication.register({
+    authenticate(req) {
+      const raw = req.headers instanceof Headers ? req.headers.get("cookie") : req.headers.cookie;
+      const value = raw?.split(";").map((part) => part.trim()).find((part) => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
+      if (!value || value.length !== 43) return;
+      const grant = editors.get(digest(value));
+      return grant && grant.expires > Date.now() ? grant.peer : undefined;
+    },
+  });
+  ctx.on("webserver/request", async (req, res, next) => {
+    const path = new URL(req.url ?? "/", "http://dsh.invalid").pathname;
+    if (req.headers.host !== origin.host) return json(res, 403, { status: "forbidden" });
+    if (req.method === "GET" && path === prefix + "open") {
+      res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": `default-src 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      });
+      res.end(launchPage);
+      return;
+    }
+    if (!path.startsWith(prefix) && !browserRoute(req.method, path)) return json(res, 403, { status: "forbidden" });
+    await next();
+  }, { prepend: true });
+  ctx.on("webserver/upgrade", async (req, socket, _head, peer, next) => {
+    if (req.headers.host !== origin.host || peer?.principal.kind !== "lingchuang-editor" ||
+      new URL(req.url ?? "/", "http://dsh.invalid").pathname !== "/api/remote.mux") return socket.destroy();
+    await next();
+  }, { prepend: true });
+
+  for (const action of ["handoff", "preview", "launch", "redeem"]) {
+    ctx.effect(() => ctx.webServer.register({ kind: "exact", path: prefix + action, auth: "anonymous",
+      async handler(req, res) {
+        try {
+          if (req.method !== "POST") reject(405, "method_not_allowed");
+          if (action !== "redeem") {
+            const auth = req.headers.authorization ?? "";
+            if (!/^Bearer [0-9a-f]{64}$/.test(auth) ||
+                !timingSafeEqual(Buffer.from(auth.slice(7)), Buffer.from(config.token))) reject(401, "unauthorized");
+          }
+          const input = await body(req);
+          if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
+          if (action === "handoff") return json(res, 200, await inbox.enqueue(input.messageId, input.prompt));
+          if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
+          if (action === "launch") {
+            if (!inbox.accepted()) reject(503, "unavailable");
+            const now = Date.now();
+            for (const [key, until] of tickets) if (until <= now) tickets.delete(key);
+            if (tickets.size >= 64) tickets.delete(tickets.keys().next().value);
+            const ticket = secret();
+            const expires = now + minute;
+            tickets.set(digest(ticket), expires);
+            return json(res, 200, { url: `${origin.origin}${prefix}open#${ticket}`, expiresAt: new Date(expires).toISOString() });
+          }
+          if (typeof input.ticket !== "string" || input.ticket.length !== 43) reject(401, "invalid_ticket");
+          const key = digest(input.ticket);
+          const expires = tickets.get(key);
+          tickets.delete(key);
+          if (!expires || expires <= Date.now()) reject(401, "invalid_ticket");
+          if (editors.size >= 16) await release(editors.keys().next().value);
+          const value = secret();
+          const id = digest(value);
+          const ttl = 30 * minute;
+          const peer = ctx.connection.createPeer({ principal: { kind: "lingchuang-editor", projectId } });
+          editors.set(id, { peer, expires: Date.now() + ttl, timer: setTimeout(() => void release(id), ttl).unref() });
+          json(res, 200, { sessionId: inbox.sessionId }, {
+            "Set-Cookie": `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${ttl / 1000}${secure ? "; Secure" : ""}`,
+          });
+        } catch (error) {
+          const clientError = [400, 401, 405, 409, 413, 415, 503].includes(error.status);
+          if (!clientError) console.error("Harness handoff failed", error.name, error.code ?? "");
+          json(res, clientError ? error.status : 503, { status: clientError ? error.message : "unavailable" });
+        }
+      },
+    }), `project ${action}`);
+  }
+}
