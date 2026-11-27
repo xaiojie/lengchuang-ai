@@ -17,6 +17,7 @@
 .usage-list li { padding:12px 0; border-top:1px solid var(--w-line); }
 .usage-item-head>span { color:var(--w-muted); font-size:12px; }
 .usage-list li>small,.usage-empty { color:var(--w-muted); }
+.usage-list li>small + small { display:block; margin-top:2px; }
 .usage-list li>a { color:var(--w-accent); font-size:12px; display:block; overflow-wrap:anywhere; }
 .usage-tokens { display:flex; gap:15px; font-size:12px; margin-top:5px; }
 .usage-tokens b { font-family:"IBM Plex Mono",ui-monospace,monospace; }

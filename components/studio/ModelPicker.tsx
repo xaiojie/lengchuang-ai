@@ -3,6 +3,7 @@
 import { ChevronDown, CircuitBoard } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/browser-api";
+import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, isProvider, modelGroups, validSelection, type ModelSelection, type Provider } from "@/lib/models";
 
 type CatalogGroup = {
@@ -19,12 +20,14 @@ export function useModelCatalog() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const abort = new AbortController();
-    api<Catalog>("/api/models", undefined, abort.signal).then(result => {
-      if (result.groups?.length && !abort.signal.aborted) setCatalog(result);
-    }).catch(() => {
-      if (!abort.signal.aborted) setFailed(true);
-    });
-    return () => abort.abort();
+    function refresh() {
+      api<Catalog>("/api/models", undefined, abort.signal).then(result => {
+        if (result.groups?.length && !abort.signal.aborted) { setCatalog(result); setFailed(false); }
+      }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { abort.abort(); window.removeEventListener("focus", refresh); };
   }, []);
   return { ...catalog, failed };
 }
@@ -44,12 +47,13 @@ function sourceLabel(source: CatalogGroup["keySource"]) {
   return "配置待查";
 }
 
-export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false }: {
+export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false, separateKeys = false }: {
   catalog: ReturnType<typeof useModelCatalog>;
   value: ModelSelection;
   onChange: (selection: ModelSelection) => void;
   label?: string;
   native?: boolean;
+  disabled?: boolean; separateKeys?: boolean;
 }) {
   const group = catalog.groups.find(item => item.provider === value.provider);
   const source = group?.keySource;
@@ -57,7 +61,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
   return <div className="model-picker" data-key-source={source === null ? "missing" : source ?? "unknown"}>
     <label className="model-control" title={label}>
       <CircuitBoard size={16} aria-hidden="true" />
-      <select aria-label={label} name={native ? "modelChoice" : undefined}
+      <select disabled={disabled} aria-label={label} name={native ? "modelChoice" : undefined}
         value={value.provider + ":" + value.model} onChange={event => {
           const chosen = readModelChoice(event.target.value);
           if (chosen) onChange(chosen);
@@ -68,7 +72,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
       </select>
       <ChevronDown size={13} aria-hidden="true" />
     </label>
-    {source === null ? <a href="/workspace?view=profile#keys" className="model-readiness">配置密钥</a>
+    {source === null ? <a href={keySettingsLink(value.provider)} className="model-readiness" target={separateKeys ? "_blank" : undefined} rel={separateKeys ? "noreferrer" : undefined}>配置密钥</a>
       : <span className="model-readiness">{status}</span>}
     {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} /></>}
   </div>;

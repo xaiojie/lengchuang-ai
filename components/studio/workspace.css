@@ -888,6 +888,27 @@
   background: #151d3b40;
   backdrop-filter: blur(5px);
 }
+/* Keep the running document mounted while preventing backdrop clicks from reaching its frame. */
+.ws-app:has(.ws-thread-dialog[open]) .ws-output iframe {
+  display: none;
+}
+@media (min-width: 661px) {
+  .ws-chat {
+    anchor-name: --ws-conversation;
+  }
+  .ws-thread-dialog {
+    position-anchor: --ws-conversation;
+    position-area: center;
+    max-width: min(450px, calc(anchor-size(width) - 24px));
+  }
+  @supports not (position-area: center) {
+    .ws-thread-dialog {
+      inset-inline: var(--w-side) auto;
+      margin-inline: 12px 0;
+      max-width: min(450px, calc((100vw - var(--w-side)) * 0.4 - 24px));
+    }
+  }
+}
 .ws-dialog > div {
   position: relative;
   padding: 19px;
@@ -1098,4 +1119,41 @@
   .ws-price-link {
     display: flex;
   }
+}
+
+.ws-thread-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 5px 13px; border-bottom: 1px solid var(--w-line); background: var(--w-card);
+}
+.ws-thread-choice {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  position: relative; color: var(--w-muted); flex: 1;
+}
+.ws-thread-choice select {
+  min-width: 0; width: 100%; appearance: none; background: transparent; border: 0;
+  padding: 6px 18px 6px 0; color: var(--w-ink); font-size: 13px; text-overflow: ellipsis; cursor: pointer;
+}
+.ws-thread-choice option { color: CanvasText; background: Canvas; }
+.ws-thread-choice > svg:first-child { flex: none; }
+.ws-thread-choice > svg:last-child { position: absolute; right: 3px; pointer-events: none; }
+.ws-thread-bar :is(button, a) { min-height: 32px; font-size: 12px; padding: 4px 6px; border-radius: 6px; }
+.ws-thread-bar :is(button, a):hover { color: var(--w-accent); background: var(--w-soft); }
+.ws-thread-bar > small { flex-basis: 100%; color: var(--w-muted); }
+.ws-thread-form label { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; }
+.ws-thread-form :is(input, select) { width: 100%; border: 1px solid var(--w-line); border-radius: 8px; padding: 8px; background: var(--w-bg); }
+.ws-tasks { display: grid; gap: 10px; }
+.ws-task { border-left: 2px solid var(--w-line); padding-left: 9px; }
+.ws-task-prompt { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ws-task-detail, .ws-task-prompt, .ws-task-actions small { color: var(--w-muted); font-size: 12px; overflow-wrap: anywhere; }
+.ws-task-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ws-task-actions .ws-link { font-size: 12px; min-height: 28px; }
+.ws-task[data-state="waiting_key"] .ws-status i, .ws-task[data-state="failed"] .ws-status i { background: light-dark(#a45b08,#ffb558); }
+.ws-review { display: flex; flex-direction: column; min-height: min-content; }
+.ws-review .ws-tabs { flex: none; }
+.ws-compare-frame { width: 100%; height: clamp(160px, 37dvh, 420px); border: 1px solid var(--w-line); border-radius: 9px; background: white; }
+.ws-version .ws-buttons { flex-wrap: wrap; }
+@media (max-width: 660px) {
+  .ws-thread-bar { padding: 4px 11px; }
+  .ws-thread-bar :is(button, a), .ws-thread-choice select { min-height: 37px; }
+  .ws-task-actions .ws-link { min-height: 36px; }
 }

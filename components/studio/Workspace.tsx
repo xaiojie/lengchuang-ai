@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -17,25 +17,21 @@ import {
   Users,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
-import { ModelPicker, useModelCatalog } from "./ModelPicker";
-import { validSelection, type ModelSelection } from "@/lib/models";
+import { ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
+import type { ModelSelection, Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { Sidebar, type Appearance, type ProjectSummary } from "./Sidebar";
-import { ProjectTools, emptyVersions, type Versions, type Tool } from "./ProjectTools";
+import { ProjectTools, type Tool } from "./ProjectTools";
+import { NewThread, TaskList, ThreadPicker } from "./ThreadControls";
+import { taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail } from "./thread-state";
+import { useThreadData } from "./useThreadData";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import "./workspace.css";
 import "./workspace-models.css";
 
 type User = { email: string };
-type Message = { id: string; role: string; content: string; createdAt: string };
-type Detail = {
-  project: ProjectSummary & Partial<ModelSelection>;
-  messages: Message[];
-  task: { status: "queued" | "running" | "ready" | "failed"; detail?: string } | null;
-};
-type Runner = { state: "active" | "idle" | "unconfigured" | "unavailable"; canLaunch?: boolean };
 const suggestions = [
   {
     title: "做一个公司官网",
@@ -68,24 +64,23 @@ function followKeys(e: KeyboardEvent<HTMLTextAreaElement>) {
 }
 export function Workspace({
   projectId,
+  threadId,
+  keyProvider,
   view = "new",
 }: {
   projectId?: string;
+  threadId?: string;
+  keyProvider?: Provider;
   view?: "new" | "projects" | "profile";
 }) {
   const [user, setUser] = useState<User | null>(null),
     [name, setName] = useState(""),
     [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [detail, setDetail] = useState<Detail | null>(null),
-    [runner, setRunner] = useState<Runner | null>(null),
-    [versions, setVersions] = useState<Versions>(emptyVersions),
-    [live, setLive] = useState<string | null>(null);
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [sendError, setSendError] = useState(""),
     [retry, setRetry] = useState(0);
-  const [prompt, setPrompt] = useState(""),
-    [sending, setSending] = useState(false),
+  const [sending, setSending] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
   const [tool, setTool] = useState<Tool>("preview"),
@@ -97,44 +92,27 @@ export function Workspace({
   const [fold, setFold] = usePreference("lc-workspace-collapsed", "false");
   const collapsed = fold === "true";
   const catalog = useModelCatalog();
-  const [chosen, setChosen] = useState<{project: string; selection: ModelSelection} | null>(null);
-  const scope = projectId || "new";
-  const saved = detail?.project;
-  const savedSelection = saved?.provider && saved.model && validSelection(saved.provider, saved.model)
-    ? {provider: saved.provider, model: saved.model} : null;
-  const model = (chosen?.project === scope ? chosen.selection : null) ?? savedSelection ?? catalog.default;
-  function selectModel(selection: ModelSelection) { setChosen({project: scope, selection}); }
+  const selected = threadId ?? projectId ?? "";
+  const scope = projectId ? `lc:workspace:${projectId}:${selected}:` : "lc:workspace:new:";
+  const [prompt, setPrompt] = useTabDraft(scope + "prompt");
+  const [choice, setChoice] = useTabDraft(scope + "model");
+  const [previousRequest, setPreviousRequest] = useTabDraft(scope + "send");
+  const [newThread, setNewThread] = useState<{base: string | null} | null>(null);
+  const [taskBusy, setTaskBusy] = useState<string[]>([]);
+  const [taskNotice, setTaskNotice] = useState("");
+  const {detail, versions, threads, runner, live, error: threadError, warning, root, runnerRoot, query, accept,
+    refreshDetail, loadVersions} = useThreadData(projectId, selected, retry);
+  const model = readModelChoice(choice) ?? detail?.thread ?? catalog.default;
+  function selectModel(selection: ModelSelection) { setChoice(selection.provider + ":" + selection.model); }
   const appearance: Appearance = {
     theme,
     color: color === "blue" || color === "green" || color === "violet" ? color : "indigo",
   };
   const field = useRef<HTMLTextAreaElement>(null),
     log = useRef<HTMLDivElement>(null),
-    lock = useRef(false),
-    request = useRef<{ prompt: string; id: string } | null>(null);
-  const endpoint = "/api/projects/" + encodeURIComponent(projectId || "");
-  const runnerPath = "/api/runner/" + encodeURIComponent(projectId || "");
-  const returnTo = projectId
-    ? "/workspace/" + projectId
-    : view === "new"
-      ? "/workspace"
-      : "/workspace?view=" + view;
+    lock = useRef(false), taskLocks = useRef(new Set<string>());
+  const returnTo = projectId ? workspaceLink(projectId, threadId) : view === "new" ? "/workspace" : "/workspace?view=" + view;
   const next = "?next=" + encodeURIComponent(returnTo);
-  const getVersions = useCallback(
-    async (signal?: AbortSignal) => {
-      const data = await api<Versions>(endpoint + "/versions", undefined, signal);
-      if (!signal?.aborted) setVersions(data);
-    },
-    [endpoint],
-  );
-  const run = useCallback(
-    async (signal?: AbortSignal) => {
-      const result = await api<Runner>(runnerPath + "/dispatch", {}, signal);
-      if (!signal?.aborted) setRunner(result);
-      return result;
-    },
-    [runnerPath],
-  );
   useEffect(() => {
     const c = new AbortController(),
       signal = c.signal;
@@ -157,16 +135,6 @@ export function Workspace({
             })
             .catch(() => {});
         }
-        if (projectId) {
-          const d = await api<Detail>(endpoint, undefined, signal);
-          setDetail(d);
-          await getVersions(signal);
-          if (d.task) {
-            void run(signal).catch(() => {
-              if (!signal.aborted) setRunner({ state: "unavailable" });
-            });
-          }
-        }
       } catch (ex) {
         if (!signal.aborted)
           setError(
@@ -180,55 +148,14 @@ export function Workspace({
     }
     void boot();
     return () => c.abort();
-  }, [projectId, endpoint, run, getVersions, retry]);
-
-  const pending = detail?.task?.status === "queued" || detail?.task?.status === "running";
-  useEffect(() => {
-    if (!projectId || !pending || runner?.state === "unconfigured") return;
-    const c = new AbortController();
-    let working = false;
-    async function poll() {
-      if (working || document.hidden) return;
-      working = true;
-      try {
-        const state = await run(c.signal);
-        const d = await api<Detail>(endpoint, undefined, c.signal);
-        if (c.signal.aborted) return;
-        setDetail(d);
-        if (!d.task || d.task.status === "ready" || d.task.status === "failed") {
-          await getVersions(c.signal);
-          setLive(null);
-        } else if (state.canLaunch) {
-          const result = await api<{ html: string | null }>(runnerPath + "/preview", undefined, c.signal);
-          if (!c.signal.aborted) setLive(result.html);
-        }
-      } catch {
-        /* A transient disconnect is retried while the page remains open. */
-      } finally {
-        working = false;
-      }
-    }
-    const timer = setInterval(poll, 2800);
-    return () => {
-      clearInterval(timer);
-      c.abort();
-    };
-  }, [projectId, pending, runner?.state, endpoint, getVersions, run, runnerPath]);
+  }, [retry]);
+  const tasks = detail ? visibleTasks(detail) : [];
+  const pending = tasks.some(working);
+  const status = tasks.length ? taskLabel(tasks.find(task => task.status === "running") ?? tasks[0])
+    : versions?.thread.headVersionId ? "当前草稿已就绪" : "等待项目需求";
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [detail?.messages.length]);
-  const status =
-    runner?.state === "unconfigured"
-      ? "需求已保存，等待配置生成服务"
-      : runner?.state === "unavailable"
-        ? "正在重新连接生成服务"
-        : detail?.task?.status === "failed"
-          ? "这一轮生成未完成"
-          : pending
-            ? "棱创AI 正在制作网页…"
-            : versions.versions.length
-              ? "当前版本已就绪"
-              : "等待项目需求";
   function manageAppearance(v: Appearance) {
     setTheme(v.theme);
     setColor(v.color);
@@ -243,22 +170,25 @@ export function Workspace({
     lock.current = true;
     setSending(true);
     setSendError("");
-    const messageIdentity = JSON.stringify([prompt,model.provider,model.model]);
-    if (request.current?.prompt !== messageIdentity) request.current = { prompt:messageIdentity, id:crypto.randomUUID() };
+    const identity = JSON.stringify([prompt, model.provider, model.model]);
+    const remembered = previousRequest.indexOf("\n");
+    const requestId = remembered > 0 && previousRequest.slice(remembered + 1) === identity
+      ? previousRequest.slice(0, remembered) : crypto.randomUUID();
+    setChoice(model.provider + ":" + model.model);
+    setPreviousRequest(requestId + "\n" + identity);
     try {
-      const data = { prompt, ...model, requestId: request.current.id };
+      const data = { prompt, provider: model.provider, model: model.model, requestId };
       if (!projectId) {
         const result = await api<{ project: ProjectSummary }>("/api/projects", data);
+        setPrompt(""); setChoice(""); setPreviousRequest("");
         // A new project must load with the current session cookie, including in the built Vinext app.
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination
         window.location.assign("/workspace/" + result.project.id);
         return;
       }
-      const d = await api<Detail>(endpoint + "/messages", data);
-      setDetail(d);
-      setPrompt("");
-      request.current = null;
-      void run().catch(() => setRunner({ state: "unavailable" }));
+      const d = await api<Detail>(root + "/messages" + query, data);
+      accept(d);
+      setPrompt(""); setChoice(""); setPreviousRequest("");
     } catch (ex) {
       setSendError(errorText(ex));
     } finally {
@@ -266,13 +196,19 @@ export function Workspace({
       setSending(false);
     }
   }
-  async function openHarness() {
+  async function taskAction(id: string, action: "cancel" | "resume") {
+    if (taskLocks.current.has(id)) return;
+    taskLocks.current.add(id); setTaskBusy(Array.from(taskLocks.current)); setSendError(""); setTaskNotice("");
     try {
-      const r = await api<{ url: string }>(runnerPath + "/launch", {});
-      window.location.assign(r.url);
-    } catch (ex) {
-      setSendError(errorText(ex));
-    }
+      await api(root + "/tasks" + query, {action, jobId: id});
+      await refreshDetail();
+      setTaskNotice(action === "resume" ? "已提交继续请求。" : "已提交取消请求。");
+    } catch (ex) { setSendError(errorText(ex)); }
+    finally { taskLocks.current.delete(id); setTaskBusy(Array.from(taskLocks.current)); }
+  }
+  async function openHarness() {
+    const r = await api<{ url: string }>(runnerRoot + "/launch" + query, {});
+    window.location.assign(r.url);
   }
   function selectTool(t: Tool) {
     setTool(t);
@@ -314,7 +250,7 @@ export function Workspace({
             <FolderGit2 size={16} /> 源码
           </button>
         )}
-        <ModelPicker catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
+        <ModelPicker disabled={sending} separateKeys={Boolean(projectId)} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
         <button
           className="ws-submit"
           type="submit"
@@ -351,10 +287,10 @@ export function Workspace({
         }
       />
       <div className="ws-main">
-        {error ? (
+        {error || threadError ? (
           <section className="ws-empty">
             <h1>打开工作台</h1>
-            <p role="alert">{error}</p>
+            <p role="alert">{error || threadError}</p>
             <div className="ws-buttons">
               <button className="ws-outlined" onClick={() => setRetry((v) => v + 1)}>
                 重新加载
@@ -365,7 +301,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={projects} />
+          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <h1>我的项目</h1>
@@ -418,7 +354,7 @@ export function Workspace({
               )}
             </div>
           </section>
-        ) : loading || !detail ? (
+        ) : loading || !detail || !versions ? (
           <div role="status" className="ws-empty">
             正在打开项目…
           </div>
@@ -435,6 +371,7 @@ export function Workspace({
                   <SlidersHorizontal size={17} />
                 </button>
               </div>
+              <ThreadPicker project={projectId} current={detail.thread} threads={threads} onCreate={() => setNewThread({base: null})}/>
               <div className="ws-mobile-tools">
                 <button onClick={() => selectTool("preview")}>
                   <Monitor size={14} />
@@ -459,18 +396,17 @@ export function Workspace({
                 {!detail.messages.length && (
                   <p className="ws-log-empty">
                     <MessageCircle size={19} />
-                    已有网页已导入，可以从这里继续对话。
+                    {versions.thread.headVersionId ? "从这个版本继续，告诉棱创AI你想改哪里。" : "写下第一条需求，开始这个对话。"}
                   </p>
                 )}
-                <p className="ws-status">
-                  <i />
-                  {status}
-                </p>
-                {detail.task?.status === "failed" && detail.task.detail && <p className="ws-error">{detail.task.detail}</p>}
-                {(runner?.state === "unavailable" || runner?.state === "unconfigured") && (
-                  <button className="ws-link" onClick={() => setRetry((v) => v + 1)}>
-                    重新连接
-                  </button>
+                {tasks.length ? <TaskList detail={detail} act={taskAction} busy={taskBusy}/> : <p className="ws-status"><i/>{status}</p>}
+                {taskNotice && <p role="status" className="ws-task-detail">{taskNotice}</p>}
+                {versions.versions.some(v => v.detached && v.id === detail.task?.id) &&
+                  <button className="ws-link" onClick={() => selectTool("history")}>查看冲突保留稿</button>}
+                {warning && <p role="status" className="ws-task-detail">{warning}</p>}
+                {pending && (runner?.state === "unavailable" || runner?.state === "unconfigured") && (
+                  <div className="ws-task-actions"><small>{runner.state === "unconfigured" ? "等待配置生成服务" : "暂时无法连接生成服务"}</small>
+                    <button className="ws-link" onClick={() => setRetry(v => v + 1)}>重新连接</button></div>
                 )}
               </div>
               <div className="ws-reply">
@@ -485,15 +421,17 @@ export function Workspace({
             </section>
             <ProjectTools
               id={projectId}
+              threadId={selected}
               title={detail.project.title}
+              onBranch={base => setNewThread({base})}
               tool={tool}
               setTool={setTool}
               data={versions}
-              load={getVersions}
+              load={loadVersions}
               live={live}
               status={status}
               pending={pending}
-              onHarness={() => void openHarness()}
+              onHarness={openHarness}
               harnessReady={Boolean(runner?.canLaunch)}
               size={inputSize}
               setSize={setInputSize}
@@ -503,6 +441,8 @@ export function Workspace({
           </div>
         )}
       </div>
+      {newThread && projectId && versions && <NewThread root={root} project={projectId} versions={versions} starting={newThread.base}
+        count={threads.length} close={() => setNewThread(null)}/>}
       {showImport && <ImportSource onClose={() => setShowImport(false)} />}
     </main>
   );

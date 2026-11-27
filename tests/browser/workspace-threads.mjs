@@ -1,0 +1,423 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+import { chromium } from "playwright-core";
+import { publishedDocument } from "../../components/studio/preview.ts";
+
+const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
+const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url)));
+const models = groups.map(g => ({provider:g.provider, model:g.models[0].id}));
+const encoded = m => m.provider + ":" + m.model;
+const date = "2026-11-26T10:00:00.000Z";
+const url = (project, thread) => base + "/workspace/" + project + (thread ? "?thread=" + thread : "");
+const html = title => `<!doctype html><title>${title}</title><h1>${title}</h1><label>笔记<input></label><script>const input=document.querySelector('input');input.value=localStorage.getItem('note')||'';input.oninput=()=>localStorage.setItem('note',input.value);</script>`;
+const heading = (page,name) => page.getByRole("heading",{name,exact:true});
+const button = (page,name) => page.getByRole("button",{name,exact:true});
+const panel = (page,name) => page.getByRole("navigation",{name:"项目面板"}).getByRole("button",{name,exact:true});
+
+// Two browser tabs share this fixture's account and durable project state. Every API operation
+// is intercepted, including model key validation, and unknown routes fail closed.
+async function setup(t, options={}) {
+  const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL || undefined});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:1366,height:860},...options});
+  context.setDefaultTimeout(12000);
+  // Full document loads include uncached assets over the private staging tunnel.
+  context.setDefaultNavigationTimeout(60000);
+  const versions=new Map(), threads=new Map(), published=new Map(), messages=new Map(), tasks=new Map(), lists=new Map();
+  const calls=[], errors=[], keys=new Set([models[0].provider]);
+  const dropped=new Set(), replays=new Map(), runtime=new Map();
+  let delayedCreate;
+  function holdCreateReply() {
+    const committed=Promise.withResolvers(), release=Promise.withResolvers();
+    delayedCreate={committed,release};
+    return {committed:committed.promise, disconnect:()=>release.resolve()};
+  }
+  function seedThread(projectId,id,title,head,selection) {
+    const thread={id,projectId,title,headVersionId:head,baseVersionId:head,publishedBaseVersionId:published.get(projectId) ?? null,...selection};
+    threads.set(id,thread); messages.set(id,[]); tasks.set(id,[]); lists.set(id,head ? [head] : []);
+    return thread;
+  }
+  const projects=Array.from({length:8},(_,i)=>{
+    const id=randomUUID(), initial=randomUUID();
+    const project={id,title:`项目 ${i+1}`,updatedAt:date};
+    versions.set(initial,{id:initial,source:html(`作品 ${i+1}`),label:"起始版本",createdAt:date});
+    published.set(id,initial);
+    seedThread(id,id,"默认对话",initial,models[i%models.length]);
+    messages.get(id).push({id:randomUUID(),role:"user",content:`项目 ${i+1} 的原始要求`,createdAt:date});
+    return project;
+  });
+  function draft(thread, source, label="手动编辑", detached=false) {
+    const id=randomUUID(); versions.set(id,{id,label,createdAt:date,source,threadId:thread.id,detached});
+    lists.get(thread.id).unshift(id);
+    if (!detached) thread.headVersionId=id;
+    return id;
+  }
+  context.on("page", p=>p.on("pageerror", e=>errors.push(e.message)));
+  t.after(()=>assert.deepEqual(errors,[]));
+  await context.route("**/runtime/fixture/*",route=>route.fulfill({contentType:"text/plain",body:"测试对话编辑器"}));
+  await context.route("**/p/*", route=>{
+    const id=new URL(route.request().url()).pathname.split("/").at(-1);
+    return route.fulfill({contentType:"text/html",body:publishedDocument(id,versions.get(published.get(id)).source)});
+  });
+  await context.route("**/api/**",async route=>{
+    const req=route.request(), u=new URL(req.url()), path=u.pathname, q=u.searchParams;
+    const post=req.method()==="POST" ? req.postDataJSON():null;
+    calls.push({path,thread:q.get("thread"),post});
+    const ok=json=>route.fulfill({json});
+    const fail=(status,error,code)=>route.fulfill({status,json:{error,code}});
+    if(path==="/api/models") return ok({default:models[0],groups:groups.map(g=>({...g,keySource:keys.has(g.provider)?"personal":null}))});
+    if(path==="/api/session") return ok({user:{email:"threads@example.invalid"}});
+    if(path==="/api/projects") return ok({projects});
+    if(path==="/api/account/model") {
+      if(post?.provider) keys.add(post.provider);
+      return ok({account:{id:"tester",email:"threads@example.invalid",displayName:"测试用户",createdAt:date,keyProviders:[...keys]},counts:{projects:8,published:8,bytes:30}});
+    }
+    if(path==="/api/account/usage") return ok({usage:[],nextCursor:null});
+    const [, ,family,id,action]=path.split("/");
+    const project=projects.find(x=>x.id===id);
+    if(!project) return fail(404,"没有找到这个项目。");
+    const thread=threads.get(q.get("thread") ?? id);
+    if(action==="threads" && !post) return ok({threads:[...threads.values()].filter(x=>x.projectId===id)});
+    if(action==="threads" && post) {
+      const current=Object.hasOwn(post,"baseVersionId")?post.baseVersionId:published.get(id);
+      const key=id+":create:"+post.requestId;
+      if (!replays.has(key)) replays.set(key,seedThread(id,randomUUID(),post.title,current,models[0]));
+      if (delayedCreate) {
+        const {committed,release}=delayedCreate; delayedCreate=undefined;
+        committed.resolve();
+        await release.promise;
+        return route.abort("connectionreset").catch(() => {});
+      }
+      if(dropped.delete("threads")) return fail(503,"未收到创建确认。");
+      return ok({thread:replays.get(key)});
+    }
+    if(thread?.projectId!==id) return fail(404,"没有找到这个对话。");
+    const jobs=tasks.get(thread.id);
+    const detail=()=>({project,thread,task:jobs.at(-1) ?? null,tasks:jobs.filter(t=>!["failed","cancelled","ready"].includes(t.status)),messages:messages.get(thread.id)});
+    if(!action && family==="projects") return ok(detail());
+    if(action==="dispatch") return ok({state:runtime.has(thread.id)?"active":"idle",canLaunch:runtime.has(thread.id)});
+    if(action==="preview") return ok({html:runtime.get(thread.id) ?? null});
+    if(action==="launch" && runtime.has(thread.id)) return ok({url:"/runtime/fixture/"+thread.id});
+    if(action==="versions" && !post) {
+      const selected=q.get("version") || thread.headVersionId;
+      return ok({thread,version:selected,source:versions.get(selected)?.source ?? null,versions:lists.get(thread.id).map(id=>{
+        const {label,createdAt,threadId,detached}=versions.get(id); return {id,label,createdAt,threadId,detached};
+      }),
+        publication: published.has(id)?{versionId:published.get(id),publishedAt:date}:null});
+    }
+    if(action==="versions" && post?.action==="publish") {
+      const current=published.get(id) ?? null;
+      if(post.version!==thread.headVersionId) return fail(409,"当前草稿已更改。");
+      if(post.basePublishedVersionId!==current || (!post.reapply && thread.publishedBaseVersionId!==current)) return fail(409,"其他对话已经发布。","publication_conflict");
+      published.set(id,post.version); thread.publishedBaseVersionId=post.version;
+      return ok({url:"/p/"+id});
+    }
+    if(action==="versions" && ["save","restore"].includes(post?.action)) {
+      if((post.base || null)!==thread.headVersionId) {
+        const source=post.action==="restore" ? versions.get(post.version).source : post.html;
+        const retainedVersionId=draft(thread,source,"冲突保留稿",true);
+        return route.fulfill({status:409,json:{code:"draft_conflict",error:"当前草稿已更改。",retainedVersionId}});
+      }
+      const version=draft(thread,post.action==="restore" ? versions.get(post.version).source:post.html,post.action==="restore" ? "恢复历史版本":"手动编辑");
+      return ok({version});
+    }
+    if(action==="messages" && post) {
+      const key=thread.id+":message:"+post.requestId;
+      if (replays.has(key)) {
+        assert.deepEqual(replays.get(key),post);
+        return ok(detail());
+      }
+      const message={id:randomUUID(),role:"user",content:post.prompt,createdAt:date};
+      messages.get(thread.id).push(message); Object.assign(thread,{provider:post.provider,model:post.model});
+      jobs.push({id:randomUUID(),messageId:message.id,prompt:post.prompt,status:keys.has(post.provider)?"queued":"waiting_key",queuePosition:3,...models.find(m=>m.provider===post.provider)});
+      replays.set(key,post);
+      if(dropped.delete("messages")) return fail(503,"未收到消息确认。");
+      return ok(detail());
+    }
+    if(action==="tasks" && post) {
+      const job=jobs.find(x=>x.id===post.jobId);
+      if(!job) return fail(404,"找不到任务");
+      if(post.action==="cancel") job.status=job.status==="running" ? "cancelling" : "cancelled";
+      if(post.action==="resume") {
+        if(!keys.has(job.provider)) return fail(409,"请先配置模型密钥。");
+        job.status="queued";
+      }
+      return ok({ok:true});
+    }
+    return fail(404,"未定义的测试请求 " + path);
+  });
+  return {context,projects,threads,versions,published,messages,tasks,lists,calls,draft,dropped,keys,runtime,holdCreateReply};
+}
+
+async function save(page, text) {
+  await panel(page,"源码").click();
+  await page.getByLabel("网页源码").fill(html(text));
+  await button(page,"保存新版本").click();
+  await page.getByText("源码已保存为新版本。").waitFor();
+}
+async function publish(page) {
+  await panel(page,"发布").click();
+  await page.getByRole("button",{name:/试跑并(重新)?发布/}).click();
+}
+async function published(page) { await page.getByText("已发布，可以打开或复制作品链接。").waitFor(); }
+
+test("eight project routes open concurrently and keep their selected model, preview, source and unsent input separate",async t=>{
+  const {context,projects,calls}=await setup(t);
+  const pages=await Promise.all(projects.map(async (p,i)=>{
+    const page=await context.newPage(); await page.goto(url(p.id));
+    await heading(page,p.title).waitFor();
+    assert.equal(await page.getByLabel("下一轮模型").inputValue(),encoded(models[i%models.length]));
+    await heading(page.frameLocator('iframe[title="网页运行预览"]'),`作品 ${i+1}`).waitFor();
+    await page.getByLabel("补充需求").fill(`未发出的想法 ${i+1}`);
+    await panel(page,"源码").click(); assert.ok((await page.getByLabel("网页源码").inputValue()).includes(`<h1>作品 ${i+1}</h1>`));
+    return page;
+  }));
+  const page=pages[0];
+  await page.getByRole("complementary",{name:"工作台导航"}).getByRole("link",{name:"项目 8",exact:true}).click();
+  await heading(page,"项目 8").waitFor();
+  assert.equal(await page.getByLabel("补充需求").inputValue(),"");
+  await page.goto(url(projects[0].id,projects[0].id));
+  assert.equal(await page.getByLabel("补充需求").inputValue(),"未发出的想法 1");
+  await page.goto(url(projects[0].id,projects[1].id));
+  await page.getByText("没有找到这个对话。").waitFor();
+  assert.equal(await page.getByLabel("网页源码").count(),0);
+  assert.ok(!calls.some(call=>call.path.endsWith("/messages")));
+});
+
+test("two tabs branch from a version, keep both drafts through a publishing conflict, republish and restore at the same URL",async t=>{
+  const {context,projects,threads,published:online,versions,calls}=await setup(t);
+  const project=projects[0].id, original=online.get(project);
+  const a=await context.newPage(), b=await context.newPage();
+  await Promise.all([a.goto(url(project)),b.goto(url(project))]);
+  await panel(b,"版本历史").click(); await button(b,"从此版新建对话").click();
+  const dialog=b.getByRole("dialog"); assert.equal(await dialog.getByLabel("起始版本").inputValue(),original);
+  await dialog.getByLabel("对话名称").fill("备选方案"); await button(dialog,"创建对话").click();
+  await b.waitForURL(/\?thread=/); await b.getByText("从这个版本继续，告诉棱创AI你想改哪里。").waitFor();
+  const branch=new URL(b.url()).searchParams.get("thread"); assert.notEqual(branch,project);
+  assert.equal(threads.get(branch).baseVersionId,original);
+  await b.getByLabel("补充需求").fill("备选未发送内容");
+  await b.getByLabel("下一轮模型").selectOption(encoded(models[1]));
+  await panel(b,"源码").click(); await b.getByLabel("网页源码").fill(html("乙方案"));
+  await b.getByLabel("切换对话").selectOption(project); await b.waitForURL(url(project,project));
+  assert.equal(await b.getByLabel("补充需求").inputValue(),"");
+  await b.getByLabel("切换对话").selectOption(branch); await b.waitForURL(url(project,branch));
+  await b.reload(); assert.equal(await b.getByLabel("补充需求").inputValue(),"备选未发送内容");
+  assert.equal(await b.getByLabel("下一轮模型").inputValue(),encoded(models[1]));
+  await panel(b,"源码").click(); assert.equal(await b.getByLabel("网页源码").inputValue(),html("乙方案"));
+  await button(b,"保存新版本").click(); await b.getByText("源码已保存为新版本。").waitFor();
+  const download=b.waitForEvent("download"); await button(b,"下载源码").click();
+  const file=await download; assert.match(file.suggestedFilename(),/备选方案/);
+  assert.equal(strFromU8(unzipSync(await readFile(await file.path()))["index.html"]),html("乙方案"));
+  await panel(b,"版本历史").click();
+  const historical=b.locator(".ws-version").filter({hasText:"起始版本"});
+  const archive=b.waitForEvent("download"); await button(historical,"下载此版源码").click();
+  const historyFile=await archive, oldHtml=strFromU8(unzipSync(await readFile(await historyFile.path()))["index.html"]);
+  assert.match(historyFile.suggestedFilename(),/^V1-/); assert.equal(oldHtml,html("作品 1")); assert.notEqual(oldHtml,html("乙方案"));
+  await save(a,"甲方案"); await publish(a); await published(a);
+  const site=await context.newPage(); const publicUrl=base+"/p/"+project; await site.goto(publicUrl);
+  const app=site.frameLocator('iframe[title="已发布的网页"]'); await heading(app,"甲方案").waitFor();
+  await app.getByLabel("笔记").fill("保留一条笔记");
+  await site.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith("lc-published-app") && localStorage[k].includes("保留一条笔记")));
+  await publish(b); const review=b.getByRole("region",{name:"版本对比"}); await review.waitFor();
+  await heading(review.frameLocator("iframe"),"乙方案").waitFor(); await button(review,"预览线上版本").click();
+  await heading(review.frameLocator("iframe"),"甲方案").waitFor(); await button(review,"保留草稿").click();
+  assert.equal(versions.get(online.get(project)).source,html("甲方案"));
+  assert.equal(versions.get(threads.get(branch).headVersionId).source,html("乙方案"));
+  await publish(b); await review.waitFor();
+  await save(a,"甲方案第二版"); await publish(a); await published(a);
+  await button(review,"重新应用并发布").click(); await button(review,"预览线上版本").click();
+  await heading(review.frameLocator("iframe"),"甲方案第二版").waitFor();
+  await button(review,"重新应用并发布").click(); await published(b);
+  await site.reload(); await heading(app,"乙方案").waitFor(); assert.equal(await app.getByLabel("笔记").inputValue(),"保留一条笔记");
+  await panel(b,"版本历史").click(); await button(b,"恢复").click(); await b.getByText(/已恢复为新版本/).waitFor();
+  await publish(b); await published(b); await site.reload(); await heading(app,"作品 1").waitFor();
+  assert.equal(site.url(),publicUrl); assert.equal(await app.getByLabel("笔记").inputValue(),"保留一条笔记");
+  assert.ok(calls.filter(c=>c.post?.reapply).length>=2);
+  await panel(b,"运行状态").click(); await heading(b,"本对话调用记录").waitFor();
+  assert.ok(calls.some(c=>c.path==="/api/account/usage" && c.thread===branch));
+});
+
+test("mobile queues, cancels and explicitly resumes the original job after its vendor key is saved",async t=>{
+  const {context,projects,tasks,calls,draft,threads}=await setup(t,{viewport:{width:375,height:812},hasTouch:true,isMobile:true});
+  const page=await context.newPage(), id=projects[0].id;
+  await page.goto(url(id,id));
+  await page.getByLabel("下一轮模型").selectOption(encoded(models[1]));
+  await page.getByLabel("补充需求").fill("等待专用模型的修改"); await button(page,"发送").click();
+  await page.getByText("等待模型密钥",{exact:true}).waitFor();
+  const job=tasks.get(id)[0];
+  const popup=page.waitForEvent("popup"); await page.getByRole("link",{name:"配置模型密钥",exact:true}).click();
+  const profile=await popup; await profile.getByLabel(groups[1].name+" API Key").waitFor();
+  assert.equal(new URL(profile.url()).searchParams.get("provider"),models[1].provider);
+  await profile.getByLabel(groups[1].name+" API Key").fill("fixture-model-key"); await button(profile,"验证并保存").click();
+  await profile.getByText(groups[1].name+" 个人密钥已保存。").waitFor(); await profile.close();
+  await page.reload(); await page.getByText("等待模型密钥",{exact:true}).waitFor();
+  assert.equal(calls.filter(c=>c.post?.action==="resume").length,0);
+  await button(page,"继续此任务").click(); await page.getByText("排队中 · 第 3 位",{exact:true}).waitFor();
+  assert.equal(calls.find(c=>c.post?.action==="resume").post.jobId,job.id);
+  await page.getByLabel("下一轮模型").selectOption(encoded(models[0]));
+  await page.getByLabel("补充需求").fill("排队中的第二项"); await button(page,"发送").click();
+  const second=page.locator(".ws-task").filter({hasText:"排队中的第二项"}); await button(second,"取消任务").click();
+  await page.getByText("任务已取消",{exact:true}).waitFor();
+  job.status="running"; await page.reload(); await page.getByText("正在生成网页",{exact:true}).waitFor();
+  await button(page,"取消任务").click(); await page.getByText("正在取消任务",{exact:true}).waitFor();
+  job.status="cancelled"; await page.reload();
+  await page.getByText("任务已取消",{exact:true}).waitFor();
+  assert.equal(calls.filter(c=>c.path.endsWith("/messages")).length,2);
+  assert.equal(calls.filter(c=>c.post?.action==="cancel")[1].post.jobId,job.id);
+  const thread=threads.get(id); draft(thread,html("冲突后保留的页面"),"生成修改",true);
+  await page.reload(); await button(page,"预览与工具").click(); await panel(page,"版本历史").click();
+  const historical=page.locator(".ws-version").filter({hasText:"起始版本"});
+  await button(historical,"从此版新建对话").click();
+  const branchDialog=page.getByRole("dialog");
+  assert.equal(await branchDialog.getByLabel("起始版本").inputValue(),thread.headVersionId);
+  const mobileBox=await branchDialog.boundingBox();
+  assert.ok(mobileBox.x>=0 && mobileBox.x+mobileBox.width<=375);
+  await button(branchDialog,"取消").tap(); await branchDialog.waitFor({state:"hidden"});
+  await button(page,"对比并应用").click(); await heading(page.frameLocator('.ws-review iframe'),"冲突后保留的页面").waitFor();
+  await button(page,"预览当前对话版本").click(); await heading(page.frameLocator('.ws-review iframe'),"作品 1").waitFor();
+  await button(page,"应用为新版本").click(); await page.getByText(/已恢复为新版本/).waitFor();
+  await panel(page,"应用预览").click(); await heading(page.frameLocator('iframe[title="网页运行预览"]'),"冲突后保留的页面").waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
+  await button(page,"返回项目对话").click(); await page.getByLabel("切换对话").waitFor();
+});
+
+test("two editors of one conversation can compare and reapply unsaved source against a newer head",async t=>{
+  const {context,projects,versions,threads}=await setup(t);
+  const id=projects[2].id, first=await context.newPage(), second=await context.newPage();
+  await Promise.all([first.goto(url(id)), second.goto(url(id,id))]);
+  await panel(second,"源码").click(); await second.getByLabel("网页源码").fill(html("未提交的代码"));
+  await save(first,"先保存的修改"); await button(second,"保存新版本").click();
+  const review=second.getByRole("region",{name:"版本对比"}); await review.waitFor();
+  await review.getByText(/服务器已将这份草稿保存在版本历史/).waitFor();
+  await first.reload(); await panel(first,"版本历史").click();
+  const retained=first.locator(".ws-version").filter({hasText:"冲突保留稿"});
+  await button(retained,"对比并应用").waitFor();
+  const savedFile=first.waitForEvent("download"); await button(retained,"下载此版源码").click();
+  assert.equal(strFromU8(unzipSync(await readFile(await (await savedFile).path()))["index.html"]),html("未提交的代码"));
+  await button(review,"预览当前对话版本").click(); await heading(review.frameLocator("iframe"),"先保存的修改").waitFor();
+  await button(review,"保留草稿").click(); assert.equal(await second.getByLabel("网页源码").inputValue(),html("未提交的代码"));
+  await button(second,"保存新版本").click(); await button(review,"应用为新版本").click();
+  await second.getByText("源码已保存为新版本。").waitFor(); assert.equal(versions.get(threads.get(id).headVersionId).source,html("未提交的代码"));
+});
+
+test("reloading after lost acknowledgements reuses each thread or message request, and new sends get new IDs",async t=>{
+  const {context,projects,threads,calls,dropped,tasks,keys}=await setup(t);
+  const page=await context.newPage(), project=projects[0].id;
+  await page.goto(url(project)); await button(page,"新建对话").click();
+  let dialog=page.getByRole("dialog"); await dialog.getByLabel("对话名称").fill("重试方案");
+  await dialog.getByLabel("起始版本").selectOption("blank"); dropped.add("threads");
+  const reply = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/threads"));
+  await button(dialog,"创建对话").click();
+  const received = await reply;
+  assert.equal(received.status(),503); assert.deepEqual(await received.json(),{error:"未收到创建确认。"});
+  assert.equal(await dialog.getByRole("alert").textContent(),"未收到创建确认。");
+  await page.reload(); await button(page,"新建对话").click(); dialog=page.getByRole("dialog");
+  assert.equal(await dialog.getByLabel("对话名称").inputValue(),"重试方案");
+  assert.equal(await dialog.getByLabel("起始版本").inputValue(),"blank");
+  await button(dialog,"创建对话").click(); await page.waitForURL(/\?thread=/);
+  const id=new URL(page.url()).searchParams.get("thread"), thread=threads.get(id);
+  const creates=calls.filter(c=>c.path.endsWith("/threads") && c.post);
+  assert.equal(creates.length,2); assert.deepEqual(creates[0].post,creates[1].post);
+  assert.equal([...threads.values()].filter(x=>x.projectId===project).length,2);
+  const send=button(page,"发送"), field=page.getByLabel("补充需求");
+  await page.getByLabel("下一轮模型").selectOption(encoded(models[1])); await field.fill("保留任务记录"); dropped.add("messages");
+  await send.click(); await page.getByText("未收到消息确认。").waitFor();
+  Object.assign(thread,models[3]); // A different tab changed the saved selection while this response was lost.
+  await page.reload(); assert.equal(await field.inputValue(),"保留任务记录");
+  assert.equal(await page.getByLabel("下一轮模型").inputValue(),encoded(models[1]));
+  await send.click(); await page.waitForFunction(()=>document.querySelector('.ws-composer textarea')?.value==='');
+  const posts=()=>calls.filter(c=>c.path.endsWith("/messages"));
+  assert.deepEqual(posts()[0].post,posts()[1].post); assert.equal(tasks.get(id).length,1);
+  await page.getByLabel("下一轮模型").selectOption(encoded(models[0])); await field.fill("第二个并行提交"); await send.click();
+  const old=page.locator(".ws-task").filter({hasText:"保留任务记录"});
+  const newer=page.locator(".ws-task").filter({hasText:"第二个并行提交"});
+  await button(newer,"取消任务").waitFor(); keys.add(models[1].provider);
+  await button(old,"继续此任务").click(); await old.getByText("排队中 · 第 3 位",{exact:true}).waitFor();
+  assert.equal(calls.find(c=>c.post?.action==="resume").post.jobId,tasks.get(id)[0].id);
+  await button(old,"取消任务").click(); await newer.getByText("排队中 · 第 3 位",{exact:true}).waitFor();
+  assert.equal(tasks.get(id)[0].status,"cancelled"); assert.equal(tasks.get(id)[1].status,"queued");
+  await page.getByLabel("下一轮模型").selectOption(encoded(models[1])); await field.fill("保留任务记录"); await send.click();
+  await page.waitForFunction(()=>document.querySelector('.ws-composer textarea')?.value==='');
+  assert.notEqual(posts().at(-1).post.requestId,posts()[0].post.requestId); assert.equal(tasks.get(id).length,3);
+});
+
+test("a running branch opens its own live preview, native session and sign-in return URL",async t=>{
+  const {context,projects,threads,runtime,tasks,calls}=await setup(t);
+  const page=await context.newPage(), project=projects[0].id; await page.goto(url(project));
+  const layer=page.locator('iframe[title="网页运行预览"]');
+  const originalNote=page.frameLocator('iframe[title="网页运行预览"]').getByLabel("笔记");
+  await originalNote.evaluate(input=>{
+    input.value="尚未保存的输入";
+    input.dataset.clicks="0";
+    input.addEventListener("click",()=>{ input.dataset.clicks=String(Number(input.dataset.clicks)+1); });
+  });
+  const noteBox=await originalNote.boundingBox(), previewBox=await layer.boundingBox();
+  const chat=await page.getByRole("region",{name:"项目对话"}).boundingBox();
+  await button(page,"新建对话").click(); const dialog=page.getByRole("dialog");
+  const card=await dialog.boundingBox();
+  assert.ok(card.x>=chat.x && card.x+card.width<=previewBox.x,"the dialog fits entirely within the conversation column");
+  await page.mouse.click(noteBox.x+noteBox.width/2,noteBox.y+noteBox.height/2);
+  await button(dialog,"取消").press("Enter"); await dialog.waitFor({state:"hidden"});
+  assert.equal(await originalNote.inputValue(),"尚未保存的输入");
+  assert.equal(await originalNote.getAttribute("data-clicks"),"0","the backdrop must absorb clicks over the preview");
+  await originalNote.click(); assert.equal(await originalNote.getAttribute("data-clicks"),"1");
+  await originalNote.press("ControlOrMeta+a"); await page.keyboard.insertText("默认对话自己的笔记");
+  assert.equal(await originalNote.inputValue(),"默认对话自己的笔记");
+  await button(page,"新建对话").click();
+  await dialog.getByLabel("对话名称").fill("实时预览方案");
+  const submit=await button(dialog,"创建对话").boundingBox();
+  await page.mouse.click(submit.x+submit.width/2,submit.y+submit.height/2);
+  await page.waitForURL(/\?thread=/); const id=new URL(page.url()).searchParams.get("thread");
+  assert.equal(calls.filter(call=>call.path.endsWith("/threads") && call.post).length,1);
+  const source=html("正在生成的备选网页"); runtime.set(id,source); tasks.get(id).push({id:randomUUID(),status:"running",prompt:"自己的预览"});
+  await page.reload();
+  const preview=page.frameLocator('iframe[title="网页运行预览"]');
+  await heading(preview,"正在生成的备选网页").waitFor();
+  await preview.getByLabel("笔记").fill("只属于备选方案");
+  await page.waitForFunction(key=>localStorage.getItem(key)?.includes("只属于备选方案"),"lc-preview-app:v1:"+project+":"+id);
+  runtime.set(id,html("更新后的实时页面")); await heading(preview,"更新后的实时页面").waitFor();
+  assert.equal(await preview.getByLabel("笔记").inputValue(),"只属于备选方案");
+  assert.equal(threads.get(id).projectId,project); assert.ok(calls.some(c=>c.path===`/api/runner/${project}/preview` && c.thread===id));
+  const open=page.waitForEvent("popup"); await page.getByRole("link",{name:"在新标签页打开此对话"}).click();
+  const shared=await open; await shared.waitForURL(url(project,id)); assert.equal(await shared.getByLabel("切换对话").inputValue(),id);
+  await shared.getByLabel("切换对话").selectOption(project); await shared.waitForURL(url(project,project));
+  const mainPreview=shared.frameLocator('iframe[title="网页运行预览"]'); await heading(mainPreview,"作品 1").waitFor();
+  assert.equal(await mainPreview.getByLabel("笔记").inputValue(),"默认对话自己的笔记");
+  await shared.getByLabel("切换对话").selectOption(id); await shared.waitForURL(url(project,id));
+  await panel(page,"运行状态").click(); await page.getByText(/在工作台对话区发送需求、切换模型或取消任务/).waitFor();
+  await button(page,"查看原生会话").click(); await page.waitForURL(base+"/runtime/fixture/"+id);
+  assert.ok(calls.some(c=>c.path===`/api/runner/${project}/launch` && c.thread===id));
+  const path=new URL(shared.url()).pathname+new URL(shared.url()).search;
+  await shared.goto(base+"/login?next="+encodeURIComponent(path));
+  assert.equal(await shared.locator('input[name="next"]').inputValue(),path);
+});
+
+test("a delayed create keeps its unnamed thread and request ID through a concurrent list refresh and a hard reload", {timeout:120000}, async t=>{
+  const {context,projects,calls,holdCreateReply,threads}=await setup(t);
+  const page=await context.newPage(), project=projects[0].id;
+  await page.goto(url(project)); await button(page,"新建对话").click();
+  const dialog=page.getByRole("dialog"), title=dialog.getByLabel("对话名称");
+  const original=await title.getAttribute("placeholder");
+  const interrupted=holdCreateReply();
+  await button(dialog,"创建对话").click(); await interrupted.committed;
+  // The server has committed. Refocusing the tab fetches the new thread while its create reply is still missing.
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(()=>document.querySelector('[aria-label="切换对话"]').options.length===2);
+  interrupted.disconnect();
+  assert.equal(await dialog.getByRole("alert").textContent(),"网络连接中断，请重新尝试。");
+  assert.equal(await title.getAttribute("placeholder"),original);
+  await button(dialog,"创建对话").click(); await page.waitForURL(/\?thread=/);
+  const first=new URL(page.url()).searchParams.get("thread");
+  assert.equal(threads.get(first).title,original);
+  await button(page,"新建对话").click(); const abandoned=holdCreateReply();
+  await title.fill("刷新时尚未返回的对话"); await button(dialog,"创建对话").click(); await abandoned.committed;
+  try { await page.reload({waitUntil:"domcontentloaded"}); } finally { abandoned.disconnect(); }
+  await button(page,"新建对话").click(); assert.equal(await title.inputValue(),"刷新时尚未返回的对话");
+  await button(dialog,"创建对话").press("Enter"); await page.waitForURL(next=>new URL(next).searchParams.get("thread")!==first);
+  const writes=calls.filter(c=>c.path.endsWith("/threads")&&c.post).map(c=>c.post);
+  assert.equal(writes.length,4); assert.deepEqual(writes[0],writes[1]); assert.deepEqual(writes[2],writes[3]);
+  assert.equal([...threads.values()].filter(x=>x.projectId===project).length,3);
+});

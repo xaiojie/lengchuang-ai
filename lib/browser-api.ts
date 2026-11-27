@@ -1,5 +1,5 @@
 export class RequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string, readonly retainedVersionId?: string) { super(message); }
 }
 
 export async function api<T>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
@@ -17,7 +17,9 @@ export async function api<T>(path: string, data?: unknown, signal?: AbortSignal)
   if (!response.ok || !result) {
     const message = result && typeof result === "object" && "error" in result && typeof result.error === "string"
       ? result.error : "暂时无法连接工作台，请稍后重试。";
-    throw new RequestError(message, response.status);
+    const code = result && typeof result === "object" && "code" in result && typeof result.code === "string" ? result.code : undefined;
+    const retained = result && typeof result === "object" && "retainedVersionId" in result && typeof result.retainedVersionId === "string" ? result.retainedVersionId : undefined;
+    throw new RequestError(message, response.status, code, retained);
   }
   return result as T;
 }

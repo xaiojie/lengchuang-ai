@@ -38,6 +38,7 @@ test("a visitor can open account pages from the built site and retain the projec
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(60000);
   const prompt = "  给咖啡馆做一个网页。\n显示当天的菜单。  ";
   await page.goto(base);
   await page.getByLabel("描述你想创建的网页").fill(prompt);

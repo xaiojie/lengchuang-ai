@@ -20,7 +20,14 @@ async function setup(t, options = {}) {
   const context = await browser.newContext({viewport:{width:1440,height:900},...options});
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(60000);
   const calls = { created:[], messages:[], keys:[], details:0 };
+  await page.route("**/start", route => {
+    const values = new URLSearchParams(route.request().postData() || "");
+    const [provider, model] = (values.get("modelChoice") || "").split(":");
+    calls.created.push({prompt:values.get("prompt"), provider, model, requestId:values.get("requestId")});
+    return route.fulfill({status:303,headers:{Location:"/workspace/"+projectId}});
+  });
   const configured = new Set();
   let queued = true;
   let mode = defaultModel;
@@ -30,18 +37,23 @@ async function setup(t, options = {}) {
     const path = url.pathname;
     const post = req.method() === "POST" ? req.postDataJSON() : null;
     const project = { id:projectId, title:"场地借用手记", updatedAt:when, ...mode };
-    const detail = () => ({project,messages:[{id:"m",role:"user",content:"给排练室做借用记录。",createdAt:when}],task:{status:queued ? "running":"ready"}});
+    const thread = () => ({id: projectId, projectId, title: "默认对话", baseVersionId: null, headVersionId: "v1", publishedBaseVersionId: null, ...mode});
+    const detail = () => {
+      const task = {id:"j", status:queued ? "running":"ready"};
+      return {project,thread:thread(),messages:[{id:"m",role:"user",content:"给排练室做借用记录。",createdAt:when}],task,tasks:queued ? [task] : []};
+    };
     const ok = body => route.fulfill({json:body});
     if (path === "/api/models") return ok({default:defaultModel,groups:groups.map((group,i) => ({...group,keySource:configured.has(group.provider) ? "personal" : i === 0 ? "platform":null}))});
     if (path === "/api/session") return ok({user:{email:"studio-ui@example.invalid"}});
     if (path === "/api/projects" && !post) return ok({projects:[project]});
     if (path === "/api/projects" && post) { calls.created.push(post); return ok({project}); }
     if (path === "/api/projects/"+projectId) { calls.details++; return ok(detail()); }
+    if (path === "/api/projects/"+projectId+"/threads") return ok({threads:[thread()]});
     if (path === "/api/projects/"+projectId+"/messages" && post) {
       calls.messages.push(post); queued=false; mode={provider:post.provider,model:post.model};
       return ok(detail());
     }
-    if (path.endsWith("/versions")) return ok({versions:[{id:"v1",label:"第一版",createdAt:when}],source:"<!doctype html><title>排练室</title><h1>今日预订</h1>",publication:null});
+    if (path.endsWith("/versions")) return ok({thread:thread(),versions:[{id:"v1",label:"第一版",createdAt:when}],source:"<!doctype html><title>排练室</title><h1>今日预订</h1>",publication:null});
     if (path.endsWith("/dispatch")) return ok({state:"active",canLaunch:false});
     if (path === "/api/account/model" && post) {
       calls.keys.push(post);
@@ -52,7 +64,8 @@ async function setup(t, options = {}) {
     if (path === "/api/account/model") return ok({account:{id:"a",email:"studio-ui@example.invalid",createdAt:when,displayName:"阿禾",keyProviders:[...configured]},counts:{projects:1,published:0,bytes:20}});
     if (path === "/api/account/usage") {
       const next = url.searchParams.has("cursor");
-      return ok({usage:[{id:next?"u2":"u1",projectId,projectTitle:project.title,...altModel,keySource:"personal",status:next?"failure":"success",inputTokens:next?null:135,outputTokens:next?0:null,createdAt:when}],nextCursor:next?null:"more"});
+      return ok({usage:[{id:next?"u2":"u1",projectId,projectTitle:project.title,...altModel,keySource:"personal",status:next?"failure":"success",
+        failureKind:next?"rate_limit":null,upstreamStatus:next?429:null,inputTokens:next?null:135,outputTokens:next?0:null,createdAt:when}],nextCursor:next?null:"more"});
     }
     return route.fulfill({status:404,json:{error:"Unknown fixture route"}});
   });
@@ -132,11 +145,12 @@ test("workspace keeps a draft model during polling and shows actual project usag
     page.getByRole("button",{name:"发送",exact:true}).click()]);
   assert.deepEqual([calls.messages[0].provider,calls.messages[0].model],[altModel.provider,altModel.model]);
   await page.getByRole("button",{name:"运行状态"}).click();
-  await page.getByRole("heading",{name:"本项目调用记录"}).waitFor();
+  await page.getByRole("heading",{name:"本对话调用记录"}).waitFor();
   await page.getByText("135",{exact:true}).waitFor();
   assert.equal(await page.locator(".usage-tokens").first().innerText(),"输入 135\n输出 未知");
   await page.getByRole("button",{name:"更多记录"}).click();
   await page.getByText("失败",{exact:true}).waitFor();
+  await page.getByText("供应商限流 · HTTP 429",{exact:true}).waitFor();
   assert.equal(await page.locator(".usage-tokens").last().innerText(),"输入 未知\n输出 0");
 });
 

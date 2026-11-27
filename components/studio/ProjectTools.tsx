@@ -16,19 +16,14 @@ import {
   Save,
   SlidersHorizontal,
 } from "lucide-react";
-import { api, errorText } from "@/lib/browser-api";
+import { api, errorText, RequestError } from "@/lib/browser-api";
 import { modelGroups, type ModelSelection } from "@/lib/models";
+import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
 import { previewDocument, readAppStorage } from "./preview";
+import { threadQuery, useTabDraft, type Versions } from "./thread-state";
 
 export type Tool = "preview" | "publish" | "code" | "activity" | "history" | "settings";
-export type Version = { id: string; label: string; createdAt: string };
-export type Versions = {
-  versions: Version[];
-  source: string | null;
-  publication: { versionId: string; publishedAt: string } | null;
-};
-export const emptyVersions: Versions = { versions: [], source: null, publication: null };
 const tools = [
   ["preview", "应用预览", Monitor],
   ["publish", "发布", Rocket],
@@ -43,10 +38,9 @@ function LiveFrame({ html, projectId }: { html: string; projectId: string }) {
   const key = "lc-preview-app:v1:" + projectId;
   const source = useMemo(() => previewDocument(html, readAppStorage(key)), [html, key]);
   useEffect(() => {
-    const el = ref.current;
     function store(e: MessageEvent) {
       if (
-        e.source !== el?.contentWindow ||
+        e.source !== ref.current?.contentWindow ||
         e.data?.type !== "lc-app-storage" ||
         !e.data.value ||
         typeof e.data.value !== "object"
@@ -60,8 +54,11 @@ function LiveFrame({ html, projectId }: { html: string; projectId: string }) {
     window.addEventListener("message", store);
     return () => window.removeEventListener("message", store);
   }, [key]);
+  // A newer snapshot can arrive during the previous srcdoc navigation. A new frame ensures
+  // Chromium displays the new document and only accepts storage messages from that frame.
   return (
     <iframe
+      key={source}
       ref={ref}
       className="ws-frame"
       sandbox="allow-scripts allow-downloads"
@@ -116,8 +113,34 @@ function TrialFrame({ html, onResult }: { html: string; onResult: (passed: boole
     />
   );
 }
+type Review = {
+  kind: "publication" | "source" | "restore";
+  mine: string; mineId: string; other: string | null; otherId: string | null; retainedVersionId?: string;
+};
+function ConflictReview({review, busy, keep, apply}: {review: Review; busy: boolean; keep: () => void; apply: () => void}) {
+  const [view, setView] = useState<"mine" | "other">("mine");
+  const published = review.kind === "publication";
+  const mine = review.kind === "restore" ? "所选版本" : "我的草稿";
+  const other = published ? "线上版本" : "当前对话版本";
+  const source = view === "mine" ? review.mine : review.other;
+  return <div className="ws-pane ws-review" role="region" aria-label="版本对比">
+    <h2>{published ? "线上版本已更新" : "对比草稿"}</h2>
+    <p>{published ? "另一次发布更新了作品链接。可以保留这份草稿，也可以比较后用它更新线上作品。"
+      : review.retainedVersionId ? "服务器已将这份草稿保存在版本历史。可以随时查看、下载，或应用为新的对话版本。"
+      : "这两份修改都已保留。应用所选草稿后，当前对话会多一个版本。"}</p>
+    <div className="ws-tabs" aria-label="选择预览版本">
+      <button aria-pressed={view === "mine"} onClick={() => setView("mine")}>预览{mine}</button>
+      <button aria-pressed={view === "other"} disabled={!review.other} onClick={() => setView("other")}>预览{other}</button>
+    </div>
+    {source && <iframe key={view} title={view === "mine" ? mine : other} className="ws-compare-frame" sandbox="allow-scripts" srcDoc={previewDocument(source)}/>}
+    <div className="ws-buttons"><button className="ws-outlined" disabled={busy} onClick={keep}>保留草稿</button>
+      <button className="ws-primary" disabled={busy} onClick={apply}>{published ? "重新应用并发布" : "应用为新版本"}</button></div>
+  </div>;
+}
 export function ProjectTools({
   id,
+  threadId,
+  onBranch,
   title,
   tool,
   setTool,
@@ -135,15 +158,17 @@ export function ProjectTools({
   signedIn,
 }: {
   id: string;
+  threadId: string;
+  onBranch: (version: string) => void;
   title: string;
   tool: Tool;
   setTool: (v: Tool) => void;
   data: Versions;
-  load: () => Promise<void>;
+  load: () => Promise<Versions>;
   live: string | null;
   status: string;
   pending: boolean;
-  onHarness: () => void;
+  onHarness: () => Promise<void>;
   harnessReady: boolean;
   size: string;
   setSize: (v: string) => void;
@@ -151,16 +176,27 @@ export function ProjectTools({
   model: ModelSelection;
   signedIn: boolean;
 }) {
-  const [preview, setPreview] = useState<{ id: string; html: string } | null>(null),
-    [editor, setEditor] = useState<{ base: string; text: string } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; html: string } | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [editorText, writeEditor] = useTabDraft("lc:workspace:" + id + ":" + threadId + ":source");
+  const editor = useMemo(() => {
+    try { const item = JSON.parse(editorText); return typeof item?.base === "string" && typeof item.text === "string" ? item as {base: string; text: string} : null; }
+    catch { return null; }
+  }, [editorText]);
+  function setEditor(next: {base: string; text: string} | null) { writeEditor(next ? JSON.stringify(next) : ""); }
   const [tested, setTested] = useState(""),
     [testing, setTesting] = useState(false),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
     [failed, setFailed] = useState(false);
-  const [trial, setTrial] = useState<{ html: string; version: string; publish: boolean } | null>(null);
-  const endpoint = "/api/projects/" + id + "/versions",
-    version = data.versions[0]?.id || "";
+  const [trial, setTrial] = useState<{ html: string; version: string; publish: boolean; publishedBase: string | null } | null>(null);
+  const path = "/api/projects/" + encodeURIComponent(id) + "/versions";
+  const endpoint = path + threadQuery(threadId);
+  const version = data.thread.headVersionId ?? "";
+  const previewScope = id === threadId ? id : id + ":" + threadId;
+  const reviewTool: Tool | undefined = review?.kind === "publication" ? "publish" : review?.kind === "restore" ? "history" : review ? "code" : undefined;
+  const comparing = tool === reviewTool && review !== null;
+  const snapshot = (versionId: string) => api<Versions>(path + threadQuery(threadId, versionId));
   const current = data.source || live;
   const visible = preview?.html || (pending && live ? live : current);
   const code = editor?.text ?? current ?? "";
@@ -199,21 +235,66 @@ export function ProjectTools({
       </button>
     );
   }
-  async function publish(selected: string) {
-    await api(endpoint, { action: "publish", version: selected });
-    await load();
+  async function publish(selected: string, base: string | null, reapply = false) {
+    try { await api(endpoint, {action: "publish", version: selected, basePublishedVersionId: base, ...(reapply && {reapply: true})}); }
+    catch (e) {
+      if (!(e instanceof RequestError) || e.status !== 409) throw e;
+      const fresh = await load();
+      if (e.code !== "publication_conflict" || !fresh.source || fresh.thread.headVersionId !== selected) {
+        setReview(null); throw e;
+      }
+      const online = fresh.publication?.versionId ?? null;
+      const published = online ? await snapshot(online) : null;
+      setReview({kind: "publication", mine: fresh.source, mineId: selected, other: published?.source ?? null, otherId: online});
+      setTool("publish"); return;
+    }
+    setReview(null); await load();
     setNotice("已发布，可以打开或复制作品链接。");
+  }
+  async function saveSource(text: string, base: string | null, retainedVersionId?: string) {
+    try {
+      await api(endpoint, retainedVersionId ? {action: "restore", version: retainedVersionId, base} : {action: "save", html: text, base});
+    }
+    catch (e) {
+      if (!(e instanceof RequestError) || e.status !== 409) throw e;
+      const fresh = await load();
+      if ((fresh.thread.headVersionId ?? "") === (base ?? "")) throw e;
+      setReview({kind: "source", mine: text, mineId: "", other: fresh.source, otherId: fresh.thread.headVersionId, retainedVersionId: e.retainedVersionId});
+      return;
+    }
+    setEditor(null); setPreview(null); setReview(null); await load(); setNotice("源码已保存为新版本。");
+  }
+  async function reviewVersion(id: string, fresh: Versions, retainedVersionId?: string) {
+    const selected = await snapshot(id);
+    if (!selected.source) throw new RequestError("找不到这份草稿，请刷新版本历史。", 404);
+    setReview({kind: "restore", mine: selected.source, mineId: id, other: fresh.source, otherId: fresh.thread.headVersionId, retainedVersionId});
+  }
+  async function restore(id: string, base: string | null) {
+    try { await api(endpoint, {action: "restore", version: id, base}); }
+    catch (e) {
+      if (!(e instanceof RequestError) || e.status !== 409) throw e;
+      const fresh = await load();
+      if (fresh.thread.headVersionId === base) throw e;
+      await reviewVersion(id, fresh, e.retainedVersionId); return;
+    }
+    setPreview(null); setReview(null); await load(); setNotice("已恢复为新版本。重新发布后，作品链接会显示这一版。");
+  }
+  async function applyReview() {
+    if (!review) return;
+    if (review.kind === "publication") await publish(review.mineId, review.otherId, true);
+    else if (review.kind === "source") await saveSource(review.mine, review.otherId, review.retainedVersionId);
+    else await restore(review.retainedVersionId ?? review.mineId, review.otherId);
   }
   function runTrial(withPublish: boolean) {
     if (!version || !data.source || testing || busy) return;
     if (tested === version && withPublish) {
-      void action(() => publish(version));
+      void action(() => publish(version, data.publication?.versionId ?? null));
       return;
     }
     setNotice("");
     setFailed(false);
     setTesting(true);
-    setTrial({ html: data.source, version, publish: withPublish });
+    setTrial({ html: data.source, version, publish: withPublish, publishedBase: data.publication?.versionId ?? null });
   }
   function trialDone(passed: boolean) {
     const result = trial;
@@ -226,7 +307,7 @@ export function ProjectTools({
       return;
     }
     setTested(result.version);
-    if (result.publish) void action(() => publish(result.version));
+    if (result.publish) void action(() => publish(result.version, result.publishedBase));
     else setNotice("试跑完成，网页已在浏览器中加载。");
   }
   const Empty = ({ icon: Icon, heading, body }: { icon: typeof Monitor; heading: string; body: string }) => (
@@ -247,6 +328,8 @@ export function ProjectTools({
             {notice}
           </p>
         )}
+        {comparing && <ConflictReview key={review.kind + review.mineId + review.otherId} review={review} busy={busy}
+          keep={() => { setReview(null); setNotice("草稿已保留。"); }} apply={() => void action(applyReview)}/>}
         {tool === "preview" && (
           <>
             <div className="ws-panel-title">
@@ -259,13 +342,13 @@ export function ProjectTools({
               )}
             </div>
             {visible ? (
-              <LiveFrame html={visible} projectId={id} />
+              <LiveFrame html={visible} projectId={previewScope} />
             ) : (
               <Empty icon={Monitor} heading="等待第一版网页" body={status} />
             )}
           </>
         )}
-        {tool === "code" && (
+        {tool === "code" && !comparing && (
           <>
             {current ? (
               <div className="ws-code-view">
@@ -277,7 +360,7 @@ export function ProjectTools({
                     onClick={() =>
                       void action(async () => {
                         const { downloadSource } = await import("./source-archive");
-                        downloadSource(current, title);
+                        downloadSource(code, title + "-" + data.thread.title);
                       })
                     }
                   >
@@ -297,15 +380,8 @@ export function ProjectTools({
                   </button>
                   <button
                     className="ws-primary"
-                    disabled={!editor || busy || pending}
-                    onClick={() =>
-                      void action(async () => {
-                        await api(endpoint, { action: "save", html: code, base: editor?.base });
-                        setEditor(null);
-                        await load();
-                        setNotice("源码已保存为新版本。");
-                      })
-                    }
+                    disabled={!editor || busy}
+                    onClick={() => void action(() => saveSource(code, editor?.base ?? null))}
                   >
                     <Save size={14} />
                     保存新版本
@@ -321,7 +397,7 @@ export function ProjectTools({
             )}
           </>
         )}
-        {tool === "publish" && (
+        {tool === "publish" && !comparing && (
           <div className="ws-pane">
             <h2>发布</h2>
             <p>先在浏览器中试跑这一版，满意后发布到作品链接。</p>
@@ -362,34 +438,34 @@ export function ProjectTools({
               <div className="ws-buttons">
                 <button
                   className="ws-outlined"
-                  disabled={!version || busy || testing || pending}
+                  disabled={!version || busy || testing}
                   onClick={() => runTrial(false)}
                 >
                   只试跑
                 </button>
                 <button
                   className="ws-primary"
-                  disabled={!version || busy || testing || pending}
+                  disabled={!version || busy || testing}
                   onClick={() => runTrial(true)}
                 >
                   <Rocket size={14} />
-                  {testing ? "试跑中…" : "试跑并发布"}
+                  {testing ? "试跑中…" : data.publication ? "试跑并重新发布" : "试跑并发布"}
                 </button>
               </div>
             </div>
             {tested === version && version && data.source && (
               <div className="ws-trial-result">
-                <LiveFrame html={data.source} projectId={id} />
+                <LiveFrame html={data.source} projectId={previewScope} />
               </div>
             )}
           </div>
         )}
         {trial && <TrialFrame html={trial.html} onResult={trialDone} />}
-        {tool === "history" && (
+        {tool === "history" && !comparing && (
           <div className="ws-pane">
             <h2>版本历史</h2>
             <p>每轮产生新源码时都会保存一份。可以先预览，再恢复为新版本。</p>
-            {!version ? (
+            {!data.versions.length ? (
               <Empty icon={Clock3} heading="还没有版本" body="第一版完成后会出现在这里。" />
             ) : (
               data.versions.map((v, i) => (
@@ -400,7 +476,8 @@ export function ProjectTools({
                     </strong>
                     <small>
                       {new Date(v.createdAt).toLocaleString("zh-CN")}
-                      {i === 0 ? " · 当前版" : ""}
+                      {v.id === version ? " · 当前草稿" : v.detached ? " · 冲突保留稿" : ""}
+                      {data.publication?.versionId === v.id ? " · 已发布" : ""}
                     </small>
                   </div>
                   <div className="ws-buttons">
@@ -408,9 +485,9 @@ export function ProjectTools({
                       className="ws-outlined"
                       onClick={() =>
                         void action(async () => {
-                          const snapshot = await api<Versions>(endpoint + "?version=" + v.id);
-                          if (snapshot.source) {
-                            setPreview({ id: v.id, html: snapshot.source });
+                          const saved = await snapshot(v.id);
+                          if (saved.source) {
+                            setPreview({ id: v.id, html: saved.source });
                             setTool("preview");
                           }
                         })
@@ -418,22 +495,20 @@ export function ProjectTools({
                     >
                       预览
                     </button>
-                    {i > 0 && (
-                      <button
-                        className="ws-outlined"
-                        disabled={busy || pending}
-                        onClick={() =>
-                          void action(async () => {
-                            await api(endpoint, { action: "restore", version: v.id, base: version });
-                            setEditor(null);
-                            setPreview(null);
-                            await load();
-                            setNotice("已恢复为新版本，作品链接仍显示上一次发布的版本。");
-                          })
-                        }
-                      >
-                        <RotateCcw size={13} />
-                        恢复
+                    <button className="ws-outlined" disabled={busy}
+                      onClick={() => void action(async () => {
+                        const saved = await snapshot(v.id);
+                        if (!saved.source) throw new RequestError("找不到这个版本的源码。", 404);
+                        const {downloadSource} = await import("./source-archive");
+                        downloadSource(saved.source, "V" + (data.versions.length - i) + "-" + title + "-" + data.thread.title);
+                      })}>
+                      <Download size={13}/>下载此版源码
+                    </button>
+                    <button className="ws-outlined" onClick={() => onBranch(v.id)}>从此版新建对话</button>
+                    {v.id !== version && (
+                      <button className="ws-outlined" disabled={busy}
+                        onClick={() => void action(() => v.detached ? reviewVersion(v.id, data) : restore(v.id, version || null))}>
+                        <RotateCcw size={13}/>{v.detached ? "对比并应用" : "恢复"}
                       </button>
                     )}
                   </div>
@@ -447,14 +522,15 @@ export function ProjectTools({
             <h2>运行状态</h2>
             <div className="ws-inset">
               <h3>{status}</h3>
-              <p>每次发送需求时保存所选模型，实际调用结果见下方记录。</p>
+              <p>在工作台对话区发送需求、切换模型或取消任务。每轮调用的用量会显示在下方。</p>
               {harnessReady && (
-                <button className="ws-outlined" onClick={onHarness}>
-                  打开原生会话 <ExternalLink size={14} />
-                </button>
+                <><p>原生会话可查看消息和实时生成进度。</p>
+                  <button className="ws-outlined" disabled={busy} onClick={() => void action(onHarness)}>
+                    查看原生会话 <ExternalLink size={14} />
+                  </button></>
               )}
             </div>
-            <UsageRecords key={id} projectId={id} signedIn={signedIn}/>
+            <UsageRecords projectId={id} threadId={threadId} signedIn={signedIn}/>
           </div>
         )}
         {tool === "settings" && (
@@ -465,7 +541,7 @@ export function ProjectTools({
             <div className="ws-inset">
               <h3>模型</h3>
               <p>{group?.name} · {modelName}</p><p>在对话输入框下方选择下一轮模型。已经发送的需求继续使用当时的选择。</p>
-              <a className="ws-link" href="/workspace?view=profile#keys">
+              <a className="ws-link" href={keySettingsLink(model.provider)} target="_blank" rel="noreferrer">
                 管理自己的 API Key <ExternalLink size={13} />
               </a>
             </div>

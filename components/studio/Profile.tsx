@@ -4,18 +4,20 @@ import { Check, CircleUserRound, Database, KeyRound, Pencil, Wallet, X } from "l
 import { useEffect, useState } from "react";
 import { api, errorText } from "@/lib/browser-api";
 import { defaultSelection, modelGroups, type Provider } from "@/lib/models";
+import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
 
 type Profile = { account: { id: string; email: string; createdAt: string; displayName: string|null; keyProviders: Provider[] } | null;
   counts?: { projects: number; published: number; bytes: number }; };
 
-export function ProfilePage({ onName, projects }: { onName: (name: string) => void; projects: {id:string;title:string}[] }) {
+export function ProfilePage({ onName, projects, initialProvider }: { onName: (name: string) => void; projects: {id:string;title:string}[]; initialProvider?: Provider }) {
   const [filter,setFilter] = useState("");
   const [info, setInfo] = useState<Profile|null>(null);
   const [edit, setEdit] = useState(false);
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
-  const [provider, setProvider] = useState(defaultSelection.provider);
+  const [provider, setProvider] = useState(initialProvider ?? defaultSelection.provider);
+  const accountReturn = "?next=" + encodeURIComponent(initialProvider ? keySettingsLink(initialProvider) : "/workspace?view=profile");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -71,10 +73,10 @@ export function ProfilePage({ onName, projects }: { onName: (name: string) => vo
           <CircleUserRound size={32} />
           <h2>保存你的项目和模型设置</h2>
           <p>登录后可以管理自己的密钥，也能在另一台设备继续对话。</p>
-          <a className="ws-primary" href="/login?next=%2Fworkspace%3Fview%3Dprofile">
+          <a className="ws-primary" href={"/login" + accountReturn}>
             登录账号
           </a>{" "}
-          <a className="ws-link" href="/register?next=%2Fworkspace%3Fview%3Dprofile">
+          <a className="ws-link" href={"/register" + accountReturn}>
             注册账号
           </a>
         </div>
