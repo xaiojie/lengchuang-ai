@@ -1,13 +1,16 @@
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
 import { defaultSelection, isProvider, validSelection, type ModelSelection } from "@/lib/models";
-import { scheduleTurn } from "@/lib/runner/gateway";
-import { accessibleOwners, missingProject, selectProject, type Project } from "./access";
+import { wakeQueue } from "@/lib/runner/gateway";
+import { queuePositions } from "@/lib/runner/scheduler";
+import { accessibleOwners, requireThread, type Project } from "./access";
 import { ApiError, readObject, reply } from "./http";
+import { PROVIDER_LABELS } from "./model-key";
 import { ensureVisitor, requestTokenHash } from "./sessions";
+import { ensureDefaultThread, type ProjectThread } from "./threads";
 
 interface Turn { prompt: string; requestId: string; selection?: ModelSelection }
-type SavedTurn = ModelSelection & { content: string };
+type SavedTurn = ModelSelection & { content: string; jobId: string };
 
 async function readTurn(request: Request): Promise<Turn> {
   const { prompt, requestId, provider, model } = await readObject(request);
@@ -32,12 +35,14 @@ function checkReplay(original: SavedTurn, turn: Turn) {
     throw new ApiError(409, "这个请求已提交过不同的内容或模型，请重新发送。");
 }
 
-async function saveTurn(tx: PlatformDatabase, projectId: string, turn: Turn, selected: ModelSelection, at: string) {
+async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: string, turn: Turn, selected: ModelSelection, at: string) {
   const id = crypto.randomUUID();
-  await tx.prepare("INSERT INTO messages(id,project_id,role,content,request_id,created_at) VALUES(?,?,'user',?,?,?)")
-    .bind(id, projectId, turn.prompt, turn.requestId, at).run();
-  await tx.prepare("INSERT INTO jobs(id,project_id,message_id,status,provider,model,created_at,updated_at) VALUES(?,?,?,'queued',?,?,?,?)")
-    .bind(crypto.randomUUID(), projectId, id, selected.provider, selected.model, at, at).run();
+  const jobId = crypto.randomUUID();
+  await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
+    .bind(id, projectId, threadId, turn.prompt, turn.requestId, at).run();
+  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,provider,model,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?)")
+    .bind(jobId, projectId, threadId, id, selected.provider, selected.model, at, at).run();
+  return jobId;
 }
 
 export async function createProject(db: PlatformDatabase, request: Request) {
@@ -52,8 +57,8 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     const existing = await tx.prepare(
       `SELECT p.id, p.title, p.updated_at AS updatedAt, p.provider, p.model,
               j.provider AS sentProvider, j.model AS sentModel, m.content
-         FROM projects p LEFT JOIN messages m ON m.project_id=p.id AND m.request_id=p.creation_request_id
-         LEFT JOIN jobs j ON j.message_id=m.id
+         FROM projects p LEFT JOIN messages m ON m.project_id=p.id AND m.request_thread_id=p.id AND m.request_id=p.creation_request_id
+         LEFT JOIN jobs j ON j.message_id=m.id AND j.project_id=p.id AND COALESCE(j.thread_id,j.project_id)=p.id
         WHERE p.creation_request_id=? AND p.owner_id IN (${accessibleOwners}) ORDER BY p.seq`,
     ).bind(turn.requestId, visitor.tokenHash, now).all<Project & { content: string | null; sentProvider: string | null; sentModel: string | null }>();
     if (existing.results.length) {
@@ -68,10 +73,11 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     const title = parts.length > 32 ? parts.slice(0,32).join("") + "…" : parts.join("");
     await tx.prepare("INSERT INTO projects(id,owner_id,creation_request_id,title,provider,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
       .bind(id, owner.id, turn.requestId, title, selected.provider, selected.model, at, at).run();
-    await saveTurn(tx, id, turn, selected, at);
+    await ensureDefaultThread(tx, id);
+    await saveTurn(tx, id, id, turn, selected, at);
     return { id, title, updatedAt: at, ...selected };
   });
-  scheduleTurn(db, project.id);
+  wakeQueue(db);
   return reply({ project }, 201, visitor.cookie);
 }
 
@@ -83,43 +89,87 @@ export async function listProjects(db: PlatformDatabase, request: Request) {
   return reply({ projects: rows.results });
 }
 
-async function detail(db: PlatformDatabase, id: string, token: string, turn?: Turn) {
-  if (!token) throw missingProject();
+type TaskRow = ModelSelection & {
+  id: string; messageId: string; prompt: string; status: string; detail: string | null;
+  previewUrl: string | null; workspaceUrl: string | null; createdAt: string; updatedAt: string;
+  startedAt: string | null;
+};
+
+const taskFields = `SELECT j.id,j.message_id AS messageId,m.content AS prompt,j.status,j.detail,j.provider,j.model,
+  j.preview_url AS previewUrl,j.workspace_url AS workspaceUrl,j.created_at AS createdAt,
+  j.started_at AS startedAt,j.updated_at AS updatedAt
+  FROM jobs j JOIN messages m ON m.id=j.message_id AND m.project_id=j.project_id
+    AND m.request_thread_id=COALESCE(j.thread_id,j.project_id)
+  WHERE j.project_id=? AND COALESCE(j.thread_id,j.project_id)=?`;
+
+function viewTask(row: TaskRow, since: string, positions: Map<string, number>) {
+  const result = {...row};
+  if (row.createdAt < since && ["running", "queued", "waiting_key", "cancelling"].includes(row.status)) {
+    result.status = "failed";
+    result.detail = "这是旧环境中未完成的请求，需求已保留。需要继续时请重新发送。";
+  } else if (row.status === "failed" && row.startedAt === null && row.createdAt >= since &&
+      row.detail === `请在个人中心配置 ${PROVIDER_LABELS[row.provider]} 密钥，或请管理员配置同一供应商后重新发送。`) {
+    result.status = "waiting_key";
+    result.detail = "需求已保存，配置所选供应商的密钥后可继续本轮。";
+  }
+  return { ...Object.fromEntries(Object.entries(result).filter(([,value]) => value != null)), status: result.status,
+    ...(result.status === "queued" && positions.has(row.id) && {queuePosition: positions.get(row.id)}) };
+}
+
+async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
+  const {id, projectId} = thread;
+  const since = queueStart();
+  const messages = await tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
+    WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all();
+  const latest = await tx.prepare(taskFields + " ORDER BY j.seq DESC LIMIT 1").bind(projectId,id).first<TaskRow>();
+  const active = await tx.prepare(taskFields + ` AND j.created_at>=? AND (
+    j.status IN ('queued','running','waiting_key','cancelling') OR
+    (j.status='failed' AND j.started_at IS NULL AND j.detail LIKE '请在个人中心配置 % 密钥，或请管理员配置同一供应商后重新发送。'))
+    ORDER BY j.seq`).bind(projectId,id,since).all<TaskRow>();
+  const positions = active.results.some((job) => job.status === "queued") ? await queuePositions(tx, id) : new Map<string, number>();
+  return {messages: messages.results, task: latest ? viewTask(latest,since,positions) : null,
+    tasks: active.results.map((row) => viewTask(row,since,positions)).filter((task) => task.status !== "failed")};
+}
+
+async function detail(db: PlatformDatabase, request: Request, id: string, turn?: Turn) {
   return db.transaction(async tx => {
-    const project = await tx.prepare(selectProject + (turn ? " FOR UPDATE" : ""))
-      .bind(id, token, Date.now()).first<Project>();
-    if (!project) throw missingProject();
+    const {project,thread} = await requireThread(tx, request, id, undefined, !!turn);
+    let submittedTaskId: string | undefined;
     if (turn) {
-      const saved = await tx.prepare("SELECT m.content,j.provider,j.model FROM messages m JOIN jobs j ON j.message_id=m.id WHERE m.project_id=? AND m.request_id=?")
-        .bind(id,turn.requestId).first<SavedTurn>();
-      if (saved) checkReplay(saved, turn);
+      const saved = await tx.prepare(`SELECT m.content,j.id AS jobId,j.provider,j.model FROM messages m JOIN jobs j
+        ON j.message_id=m.id AND j.project_id=m.project_id AND COALESCE(j.thread_id,j.project_id)=m.request_thread_id
+        WHERE m.project_id=? AND m.request_thread_id=? AND m.request_id=?`)
+        .bind(id,thread.id,turn.requestId).first<SavedTurn>();
+      if (saved) {
+        checkReplay(saved, turn);
+        submittedTaskId = saved.jobId;
+      }
       else {
-        const selected = turn.selection ?? { provider: project.provider, model: project.model };
-        const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt))).toISOString();
-        await saveTurn(tx, id, turn, selected, at);
-        await tx.prepare("UPDATE projects SET provider=?,model=?,updated_at=? WHERE id=?")
-          .bind(selected.provider, selected.model, at, id).run();
-        Object.assign(project, selected, { updatedAt: at });
+        const selected = turn.selection ?? {provider:thread.provider, model:thread.model};
+        const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
+        submittedTaskId = await saveTurn(tx, id, thread.id, turn, selected, at);
+        await tx.prepare("UPDATE project_threads SET provider=?,model=?,updated_at=? WHERE id=? AND project_id=?")
+          .bind(selected.provider, selected.model, at, thread.id, id).run();
+        if (thread.id === id) {
+          await tx.prepare("UPDATE projects SET provider=?,model=?,updated_at=? WHERE id=?")
+            .bind(selected.provider, selected.model, at, id).run();
+        } else {
+          await tx.prepare("UPDATE projects SET updated_at=? WHERE id=?").bind(at,id).run();
+        }
+        Object.assign(thread, selected, {updatedAt: at});
+        project.updatedAt = at;
       }
     }
-    const messages = await tx.prepare("SELECT id,role,content,created_at AS createdAt FROM messages WHERE project_id=? ORDER BY seq")
-      .bind(id).all();
-    const job = await tx.prepare("SELECT status,detail,preview_url AS previewUrl,workspace_url AS workspaceUrl,created_at AS createdAt FROM jobs WHERE project_id=? ORDER BY seq DESC LIMIT 1")
-      .bind(id).first<Record<string,string|null>>();
-    const task = job?.createdAt && job.createdAt < queueStart() && (job.status === "running" || job.status === "queued")
-      ? { status: "failed", detail: "这是旧环境中未完成的请求，需求已保留。需要继续时请重新发送。" }
-      : job && Object.fromEntries(Object.entries(job).filter(([key,value]) => key !== "createdAt" && value != null));
-    return { project: summary(project), messages: messages.results, task };
+    return {project: {...summary(project), provider: thread.provider, model: thread.model}, thread, submittedTaskId, ...await turnHistory(tx,thread)};
   });
 }
 
 export async function getProject(db: PlatformDatabase, request: Request, id: string) {
-  return reply(await detail(db, id, await requestTokenHash(request)));
+  return reply(await detail(db, request, id));
 }
 
 export async function addMessage(db: PlatformDatabase, request: Request, id: string) {
-  const [token, turn] = await Promise.all([requestTokenHash(request), readTurn(request)]);
-  const result = await detail(db, id, token, turn);
-  scheduleTurn(db, id);
+  const result = await detail(db, request, id, await readTurn(request));
+  wakeQueue(db);
   return reply(result);
 }

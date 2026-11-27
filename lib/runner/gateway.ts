@@ -1,17 +1,26 @@
 import { queueStart } from "./eligibility";
 import type { PlatformDatabase } from "@/db";
-import { type ModelSelection } from "@/lib/models";
-import { projectHasKey, platformKey, PROVIDER_LABELS } from "@/lib/platform/model-key";
+import type { ModelSelection } from "@/lib/models";
+import { readThread, writeGeneratedVersion } from "@/lib/platform/threads";
+import {
+  accepted,
+  capacity,
+  checking,
+  claimNext,
+  expired,
+  jobFields,
+  logTask,
+  sending,
+  taskTimeout,
+  totalSlots,
+  tracked,
+  type Job,
+} from "./scheduler";
+import { projectHasKey } from "@/lib/platform/model-key";
 import { ApiError } from "@/lib/platform/http";
 import { projectToken } from "./project-token";
 
 const encoder = new TextEncoder();
-const sending = "正在向生成服务发送需求";
-const accepted = "生成服务已接收需求";
-const tracked = "正在生成当前版本";
-
-type Job = ModelSelection & { id: string; messageId: string; content: string; status: string; updatedAt: string };
-
 function instance(projectId: string) {
   const template = process.env.DSH_ORIGIN_TEMPLATE;
   const secret = process.env.DSH_PROJECT_SECRET;
@@ -28,7 +37,12 @@ function instance(projectId: string) {
   ) {
     throw new ApiError(503, "项目生成服务的配置暂时不可用。");
   }
-  return { origin: new URL(template.replace("{projectId}", projectId)).origin, secret, local: false, managedModel: process.env.DSH_MODEL_GATEWAY === "1" };
+  return {
+    origin: new URL(template.replace("{projectId}", projectId)).origin,
+    secret,
+    local: false,
+    managedModel: process.env.DSH_MODEL_GATEWAY === "1",
+  };
 }
 
 async function runnerPost(
@@ -47,137 +61,274 @@ async function runnerPost(
   });
 }
 
-async function alreadyOpen(db: PlatformDatabase, projectId: string) {
-  const found = await db
+interface Receipt {
+  state?: "missing" | "pending" | "running" | "ready" | "failed" | "cancelled";
+  accepted?: boolean;
+  html?: string;
+  text?: string;
+}
+type Target = NonNullable<ReturnType<typeof instance>>;
+
+async function alreadyOpen(db: PlatformDatabase, projectId: string, threadId: string) {
+  const row = await db
     .prepare(
-      "SELECT 1 FROM jobs WHERE project_id = ? AND ((status = 'running' AND detail IN (?,?)) OR status = 'ready') LIMIT 1",
+      `
+    SELECT 1 FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=?
+      AND (status='ready' OR (status='running' AND detail IN (?,?))) LIMIT 1`,
     )
-    .bind(projectId, accepted, tracked)
+    .bind(projectId, threadId, accepted, tracked)
     .first();
-  return Boolean(found);
+  return Boolean(row);
 }
 
-async function settleRunning(
-  db: PlatformDatabase,
-  target: NonNullable<ReturnType<typeof instance>>,
-  projectId: string,
-) {
-  const job = await db
-    .prepare(
-      "SELECT id, message_id AS messageId FROM jobs WHERE project_id=? AND status='running' AND created_at>=? AND detail=? ORDER BY seq LIMIT 1",
-    )
-    .bind(projectId, queueStart(), tracked)
-    .first<{ id: string; messageId: string }>();
-  if (!job) return false;
-  const response = await runnerPost(target, projectId, "progress", { messageId: job.messageId });
-  // Older hosted instances report progress only inside the native Web interface.
-  if (response.status === 404) return false;
-  if (!response.ok) throw new Error("Progress temporarily unavailable");
-  const result = (await response.json()) as { state?: string; html?: string; text?: string };
-  if (result.state !== "ready" && result.state !== "failed") return true;
-  const ready = result.state === "ready";
-  const message = (result.text || (ready ? "这一轮修改已完成。" : "生成未完成，请再试一次。")).slice(
-    0,
-    16000,
-  );
-  const timestamp = new Date().toISOString();
-  await db.transaction(async tx => {
-    await tx.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").bind(projectId).first();
-    const current = await tx.prepare("SELECT status FROM jobs WHERE id=? FOR UPDATE").bind(job.id).first<string>("status");
-    if (current !== "running") return;
-    if (ready && typeof result.html === "string" && result.html.trim() && encoder.encode(result.html).length <= 512 * 1024) {
-      const latest = await tx.prepare("SELECT html FROM versions WHERE project_id=? ORDER BY seq DESC LIMIT 1")
-        .bind(projectId).first<string>("html");
-      if (latest !== result.html) await tx.prepare("INSERT INTO versions(id,project_id,label,html,created_at) VALUES(?,?,?,?,?)")
-        .bind(job.id, projectId, "对话生成", result.html, timestamp).run();
-    }
-    await tx.prepare("INSERT INTO messages(id,project_id,role,content,created_at) VALUES(?,?,'assistant',?,?)")
-      .bind(job.id, projectId, message, timestamp).run();
-    await tx.prepare("UPDATE jobs SET status=?, detail=?, updated_at=? WHERE id=?")
-      .bind(ready ? "ready" : "failed", ready ? null : message, timestamp, job.id).run();
-  });
-  return false;
+async function setDeliveryState(db: PlatformDatabase, job: Job, status: string, detail: string) {
+  await db
+    .prepare("UPDATE jobs SET status=?,detail=?,updated_at=? WHERE id=? AND status='running' AND updated_at=?")
+    .bind(status, detail, new Date().toISOString(), job.id, job.updatedAt)
+    .run();
 }
 
-interface DispatchResult { state: string; detail?: string; canLaunch?: boolean; dispatched?: boolean }
-type Claim = { job: Job; leaseTime: string } | { response: DispatchResult };
-
-async function claimJob(db: PlatformDatabase, projectId: string, managed: boolean): Promise<Claim> {
-  return db.transaction(async tx => {
-    await tx.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").bind(projectId).first();
-    // Checking the preceding turn and claiming its successor share the same project lock.
-    const active = await tx.prepare("SELECT 1 FROM jobs WHERE project_id=? AND status='running' AND created_at>=? AND detail=? LIMIT 1")
-      .bind(projectId, queueStart(), tracked).first();
-    if (active) return { response: { state: "active", canLaunch: true } };
-    const job = await tx.prepare(
-      "SELECT j.id,j.message_id AS messageId,j.status,j.updated_at AS updatedAt,j.provider,j.model,m.content " +
-      "FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.project_id=? AND j.created_at>=? AND " +
-      "(j.status='queued' OR (j.status='running' AND j.detail=?)) ORDER BY j.seq LIMIT 1",
-    ).bind(projectId, queueStart(), sending).first<Job>();
-    if (!job) return { response: { state: "idle", canLaunch: await alreadyOpen(tx, projectId) } };
-    const now = Date.now();
-    if (job.status === "running" && Date.parse(job.updatedAt) + (managed ? 125_000 : 45_000) > now)
-      return { response: { state: "active", canLaunch: await alreadyOpen(tx, projectId) } };
-    const leaseTime = new Date(now).toISOString();
-    const personal = await projectHasKey(tx, projectId, job.provider);
-    if (managed ? (!personal && !platformKey(job.provider)) : (personal || job.provider !== "deepseek")) {
-      const detail = `请在个人中心配置 ${PROVIDER_LABELS[job.provider]} 密钥，或请管理员配置同一供应商后重新发送。`;
-      await tx.prepare("UPDATE jobs SET status='failed',detail=?,updated_at=? WHERE id=?").bind(detail,leaseTime,job.id).run();
-      return { response: { state: "unconfigured", detail } };
-    }
-    await tx.prepare("UPDATE jobs SET status='running',detail=?,updated_at=? WHERE id=?")
-      .bind(sending,leaseTime,job.id).run();
-    return {job,leaseTime};
-  });
-}
-
-export async function dispatchNext(db: PlatformDatabase, projectId: string): Promise<DispatchResult> {
-  const target = instance(projectId);
-  if (!target) return { state: "unconfigured" };
+async function deliver(db: PlatformDatabase, job: Job) {
+  const target = instance(job.threadId);
+  if (!target) return;
+  // Only an explicit pre-admission rejection permits an immediate requeue. An
+  // interrupted connection may mean the runtime has already admitted the message.
   try {
-    if (await settleRunning(db, target, projectId)) return { state: "active", canLaunch: true };
-  } catch {
-    return { state: "unavailable", canLaunch: await alreadyOpen(db, projectId) };
-  }
-  const claim = await claimJob(db, projectId, target.managedModel);
-  if ("response" in claim) return claim.response;
-  const {job,leaseTime} = claim;
-  let progressSupported = target.local;
-  try {
-    const saved = await db
-      .prepare("SELECT id,html,label FROM versions WHERE project_id=? ORDER BY seq DESC LIMIT 1")
-      .bind(projectId)
-      .first<{ id: string; html: string; label: string }>();
-    const response = await runnerPost(target, projectId, target.managedModel ? "managed-handoff" : "handoff", {
-      messageId: job.messageId,
-      prompt: job.content,
-      provider: job.provider, model: job.model,
-      wantProgress: true,
-      ...(saved && saved.label !== "对话生成" && { base: { id: saved.id, html: saved.html } }),
+    const material = await db
+      .prepare(
+        `SELECT m.content,j.created_at AS createdAt,v.html FROM jobs j
+      JOIN messages m ON m.id=j.message_id AND m.project_id=j.project_id
+      LEFT JOIN versions v ON v.project_id=j.project_id AND v.id=j.base_version_id
+      WHERE j.id=? AND j.status='running'`,
+      )
+      .bind(job.id)
+      .first<{ content: string; createdAt: string; html: string | null }>();
+    if (!material) return;
+    logTask("generation.start", job, {
+      waitMs: Math.max(0, Date.parse(job.updatedAt) - Date.parse(material.createdAt)),
     });
-    const body = (await response.json()) as { status?: string; sessionId?: string; progress?: boolean };
-    if (!response.ok || body.status !== "accepted" || !body.sessionId)
-      throw new Error("Handoff not acknowledged");
-    progressSupported ||= body.progress === true;
+    const res = await runnerPost(target, job.threadId, target.managedModel ? "managed-handoff" : "handoff", {
+      messageId: job.messageId,
+      prompt: material.content,
+      provider: job.provider,
+      model: job.model,
+      wantProgress: true,
+      ...(job.baseVersionId &&
+        material.html !== null && { base: { id: job.baseVersionId, html: material.html } }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      status?: string;
+      sessionId?: string;
+      progress?: boolean;
+    };
+    if (
+      (res.status === 429 && body.error === "capacity") ||
+      (res.status === 409 &&
+        [body.error, body.status].some((code) => code === "turn_busy" || code === "session_busy"))
+    ) {
+      await setDeliveryState(db, job, "queued", capacity);
+      return;
+    }
+    if (!res.ok || body.status !== "accepted" || !body.sessionId) throw Error("Handoff not acknowledged");
+    await setDeliveryState(db, job, "running", target.local || body.progress ? tracked : accepted);
   } catch {
+    await setDeliveryState(db, job, "running", checking);
+  }
+}
+
+async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
+  const at = new Date().toISOString();
+  const finished = await db.transaction(async (tx) => {
+    await tx.prepare("SELECT id FROM projects WHERE id=? FOR UPDATE").bind(job.projectId).first();
+    await readThread(tx, job.projectId, job.threadId, true);
+    const row = await tx
+      .prepare("SELECT status,detail FROM jobs WHERE id=? FOR UPDATE")
+      .bind(job.id)
+      .first<{ status: string; detail: string | null }>();
+    if (!row || !["running", "cancelling"].includes(row.status)) return null;
+    const cancelled = receipt.state === "cancelled";
+    const timeout = cancelled && row.detail === expired;
+    let status = receipt.state === "ready" ? "ready" : cancelled && !timeout ? "cancelled" : "failed";
+    let detail = timeout ? "本轮生成超时，已停止。" : cancelled ? "本轮已取消。" : receipt.text;
+    let cause = timeout ? "timeout" : cancelled ? "cancelled" : null;
+    if (status === "failed" && !timeout) {
+      const usage = await tx
+        .prepare(
+          `SELECT failure_kind AS kind FROM model_usage
+        WHERE job_id=? AND project_id=? AND thread_id=? ORDER BY created_at DESC,id DESC LIMIT 1`,
+        )
+        .bind(job.id, job.projectId, job.threadId)
+        .first<{ kind: string | null }>();
+      cause = usage?.kind ?? "runtime";
+      if (cause === "rate_limit") detail = "模型供应商正在限流，本轮已停止。稍后可以重新发送。";
+      if (cause === "credentials") detail = "模型供应商拒绝了密钥，请检查个人中心的配置。";
+      if (cause === "credit") detail = "模型供应商余额不足，请检查使用的供应商账号。";
+    }
+    if (
+      status === "ready" &&
+      receipt.html != null &&
+      (typeof receipt.html !== "string" ||
+        !receipt.html.trim() ||
+        encoder.encode(receipt.html).length > 512 * 1024)
+    ) {
+      status = "failed";
+      cause = "invalid_preview";
+      detail = "生成的网页为空或超过 512 KB，请在本对话中调整后重试。";
+    }
+    if (status === "ready" && typeof receipt.html === "string") {
+      const result = await writeGeneratedVersion(tx, {
+        projectId: job.projectId,
+        threadId: job.threadId,
+        jobId: job.id,
+        baseVersionId: job.baseVersionId,
+        html: receipt.html,
+        at,
+      });
+      if (result === "conflict") detail = "草稿基线已更新。本轮结果已单独保存在版本历史中。";
+    }
+    const message = (
+      detail || (status === "ready" ? "这一轮修改已完成。" : "生成未完成，请检查运行状态。")
+    ).slice(0, 16000);
+    await tx
+      .prepare(
+        "INSERT INTO messages(id,project_id,thread_id,role,content,created_at) VALUES(?,?,?,'assistant',?,?)",
+      )
+      .bind(job.id, job.projectId, job.threadId, message, at)
+      .run();
+    await tx
+      .prepare("UPDATE jobs SET status=?,detail=?,updated_at=? WHERE id=?")
+      .bind(status, status === "ready" ? null : message, at, job.id)
+      .run();
+    return { status, cause };
+  });
+  if (finished)
+    logTask("generation.finish", job, {
+      ...finished,
+      durationMs: job.startedAt ? Math.max(0, Date.parse(at) - Date.parse(job.startedAt)) : null,
+    });
+}
+
+async function receiptFor(target: Target, job: Job, action: string): Promise<Receipt | null> {
+  const res = await runnerPost(target, job.threadId, action, { messageId: job.messageId });
+  if (!res.ok) {
+    await res.body?.cancel();
+    return null;
+  }
+  return res.json();
+}
+async function reconcileJob(db: PlatformDatabase, job: Job) {
+  const target = instance(job.threadId);
+  if (!target || (job.detail === accepted && job.status === "running")) return;
+  const time = Date.now();
+  if (job.status === "running" && job.startedAt && time - Date.parse(job.startedAt) > taskTimeout()) {
+    const at = new Date(time).toISOString();
     await db
       .prepare(
-        "UPDATE jobs SET status = 'queued', detail = NULL, updated_at = ? WHERE id = ? AND updated_at = ?",
+        "UPDATE jobs SET status='cancelling',detail=?,cancel_requested_at=?,updated_at=? WHERE id=? AND status='running'",
       )
-      .bind(new Date().toISOString(), job.id, leaseTime)
+      .bind(expired, at, at, job.id)
       .run();
-    return { state: "unavailable", canLaunch: await alreadyOpen(db, projectId) };
+    job = { ...job, status: "cancelling", detail: expired };
   }
-  await db
-    .prepare("UPDATE jobs SET status = 'running', detail = ?, updated_at = ? WHERE id = ? AND updated_at = ?")
-    .bind(progressSupported ? tracked : accepted, new Date().toISOString(), job.id, leaseTime)
-    .run();
-  return { state: "active", canLaunch: true, dispatched: true };
+  let receipt: Receipt | null;
+  if (job.status === "cancelling") {
+    receipt = await receiptFor(target, job, "cancel");
+  } else if (job.detail === tracked) {
+    receipt = await receiptFor(target, job, "progress");
+  } else {
+    const lease = job.detail === checking ? 4000 : target.managedModel ? 125000 : 45000;
+    // A replacement web process can read an accepted receipt immediately. Give
+    // the original handoff its full lease only before treating absence as final.
+    const age = time - Date.parse(job.updatedAt);
+    if (age < 4000 || (job.detail === sending && dispatching.has(job.id))) return;
+    receipt = await receiptFor(target, job, "receipt");
+    if (receipt?.state === "missing" && receipt.accepted === false && age >= lease) {
+      await setDeliveryState(db, job, "queued", capacity);
+      return;
+    }
+    if (receipt?.accepted && (receipt.state === "running" || receipt.state === "pending")) {
+      await setDeliveryState(db, job, "running", tracked);
+      return;
+    }
+  }
+  if (receipt && ["ready", "failed", "cancelled"].includes(receipt.state || "")) await finish(db, job, receipt);
 }
 
-export function scheduleTurn(db: PlatformDatabase, projectId: string) {
-  if ((!process.env.DSH_ORIGIN_TEMPLATE && !process.env.DSH_LOCAL_BROKER) || !process.env.DSH_PROJECT_SECRET) return;
-  void dispatchNext(db, projectId).catch(() => { /* The server poller retries durable jobs. */ });
+export async function synchronizeJobs(db: PlatformDatabase, threadId?: string) {
+  const active = await db
+    .prepare(
+      `SELECT ${jobFields} FROM jobs j WHERE j.created_at>=?
+    AND (j.status='cancelling' OR (j.status='running' AND COALESCE(j.detail,'')<>?))
+    ${threadId ? "AND COALESCE(j.thread_id,j.project_id)=?" : ""}
+    ORDER BY j.updated_at,j.seq LIMIT 256`,
+    )
+    .bind(queueStart(), accepted, ...(threadId ? [threadId] : []))
+    .all<Job>();
+  // A slow or unavailable runtime must not hold the other tenants' slots hostage.
+  for (const job of active.results) {
+    if (inProgress.has(job.id)) continue;
+    inProgress.add(job.id);
+    void reconcileJob(db, job)
+      .catch(() => {})
+      .finally(() => inProgress.delete(job.id));
+  }
+}
+const inProgress = new Set<string>();
+const dispatching = new Set<string>();
+const pumps = new WeakMap<PlatformDatabase, { again: boolean }>();
+export function wakeQueue(db: PlatformDatabase) {
+  const config = instance("00000000-0000-4000-8000-000000000000");
+  if (!config) return;
+  const existing = pumps.get(db);
+  if (existing) {
+    existing.again = true;
+    return;
+  }
+  const state = { again: true };
+  pumps.set(db, state);
+  void (async () => {
+    try {
+      do {
+        state.again = false;
+        for (let count = 0; count < totalSlots() + 8; count++) {
+          const outcome = await claimNext(db, config.managedModel);
+          if (!outcome) break;
+          if (outcome.kind === "start") {
+            const { job } = outcome;
+            dispatching.add(job.id);
+            void deliver(db, job)
+              .catch(() => {
+                /* The next tick checks the durable receipt. */
+              })
+              .finally(() => dispatching.delete(job.id));
+          }
+        }
+      } while (state.again);
+    } catch (error) {
+      console.error(
+        "Queue admission failed",
+        error instanceof Error && "code" in error ? error.code : "UNAVAILABLE",
+      );
+    } finally {
+      pumps.delete(db);
+    }
+  })();
+}
+
+export async function dispatchNext(db: PlatformDatabase, projectId: string, threadId = projectId) {
+  if (!instance(threadId)) return { state: "unconfigured", canLaunch: false };
+  wakeQueue(db);
+  if (!process.env.LC_QUEUE_SINCE) await synchronizeJobs(db, threadId);
+  const canLaunch = await alreadyOpen(db, projectId, threadId);
+  const active = await db
+    .prepare(
+      `SELECT 1 FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=?
+    AND created_at>=? AND status IN ('queued','running','cancelling') LIMIT 1`,
+    )
+    .bind(projectId, threadId, queueStart())
+    .first();
+  return { state: active ? "active" : "idle", canLaunch };
 }
 
 export async function readPreview(projectId: string) {
@@ -196,21 +347,30 @@ export async function readPreview(projectId: string) {
   }
 }
 
-export async function issueWorkspaceUrl(db: PlatformDatabase, projectId: string) {
-  const target = instance(projectId);
-  if (!target || !(await alreadyOpen(db, projectId))) throw new ApiError(409, "生成工作台尚未就绪。");
+export async function issueWorkspaceUrl(db: PlatformDatabase, projectId: string, threadId = projectId) {
+  const target = instance(threadId);
+  if (!target || !(await alreadyOpen(db, projectId, threadId))) throw new ApiError(409, "生成工作台尚未就绪。");
   try {
     if (!target.managedModel) {
-      const provider = await db.prepare("SELECT provider FROM projects WHERE id=?").bind(projectId).first<ModelSelection["provider"]>("provider");
-      if (!provider || provider !== "deepseek" || await projectHasKey(db, projectId, provider)) throw new Error("Project needs a managed model");
+      const provider = await db
+        .prepare("SELECT provider FROM projects WHERE id=?")
+        .bind(projectId)
+        .first<ModelSelection["provider"]>("provider");
+      if (!provider || provider !== "deepseek" || (await projectHasKey(db, projectId, provider)))
+        throw new Error("Project needs a managed model");
     }
-    const res = await runnerPost(target, projectId, target.managedModel ? "managed-launch" : "launch", {});
+    const res = await runnerPost(target, threadId, target.managedModel ? "managed-launch" : "launch", {});
     const body = (await res.json()) as { url?: string };
     if (!res.ok || !body.url) throw new Error("Launch unavailable");
     if (target.local && body.url.startsWith("/")) {
       const url = new URL(body.url, "http://runtime.invalid");
-      if (url.origin !== "http://runtime.invalid" || url.pathname !== "/runtime/" + projectId + "/__lingchuang/open" ||
-          url.search || !/^#[A-Za-z0-9_-]{43}$/.test(url.hash)) throw new Error("Invalid project editor path");
+      if (
+        url.origin !== "http://runtime.invalid" ||
+        url.pathname !== "/runtime/" + threadId + "/__lingchuang/open" ||
+        url.search ||
+        !/^#[A-Za-z0-9_-]{43}$/.test(url.hash)
+      )
+        throw new Error("Invalid project editor path");
       return url.pathname + url.hash;
     }
     const url = new URL(body.url);

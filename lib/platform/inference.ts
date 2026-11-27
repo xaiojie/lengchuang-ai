@@ -24,26 +24,31 @@ async function effectiveSelection(db: PlatformDatabase, id: string, includeRunni
   // A queued preference can change while an earlier turn is still using a model.
   // The latest delivered turn is also the model saved in the native Harness session.
   return db.prepare(`
-    SELECT COALESCE(j.provider, p.provider) AS provider, COALESCE(j.model, p.model) AS model,
+    WITH source AS (
+      SELECT project_id AS projectId,id,provider,model FROM project_threads WHERE id=?
+      UNION ALL
+      SELECT id,id,provider,model FROM projects WHERE id=? AND NOT EXISTS (SELECT 1 FROM project_threads WHERE id=?)
+    )
+    SELECT p.projectId, COALESCE(j.provider, p.provider) AS provider, COALESCE(j.model, p.model) AS model,
            j.status, j.id AS jobId, j.message_id AS messageId
-      FROM projects p
+      FROM source p
       LEFT JOIN jobs j ON j.id = (
-        SELECT t.id FROM jobs t WHERE t.project_id = p.id AND (
+        SELECT t.id FROM jobs t WHERE t.project_id = p.projectId AND COALESCE(t.thread_id,t.project_id)=p.id AND (
           (t.status = 'running' AND ? = 1 AND t.created_at >= ?) OR t.status = 'ready' OR (t.status = 'failed' AND EXISTS (
             SELECT 1 FROM messages receipt WHERE receipt.id = t.id AND receipt.project_id = t.project_id AND receipt.role = 'assistant'
           ))
         )
         ORDER BY (t.status = 'running') DESC, t.seq DESC LIMIT 1
       )
-     WHERE p.id = ?
-  `).bind(includeRunning ? 1 : 0, queueStart(), id).first<{ provider: string; model: string; status: string | null; jobId: string | null; messageId: string | null }>();
+
+  `).bind(id,id,id,includeRunning ? 1 : 0, queueStart()).first<{ projectId:string; provider: string; model: string; status: string | null; jobId: string | null; messageId: string | null }>();
 }
 
-export function inference(request: Request, projectId: string, provider: string) {
+export function inference(request: Request, runtimeId: string, provider: string) {
   return withApi(request, async (db) => {
     const secret = process.env.DSH_PROJECT_SECRET;
     const token = request.headers.get("Authorization")?.replace(/^Bearer /i, "") || request.headers.get("x-api-key") || "";
-    if (!secret || secret.length < 32 || !uuid.test(projectId) || !(await allowsInference(secret, projectId, token)))
+    if (!secret || secret.length < 32 || !uuid.test(runtimeId) || !(await allowsInference(secret, runtimeId, token)))
       throw new ApiError(403, "项目生成服务凭据无效。");
     if (!isProvider(provider)) throw new ApiError(404, "未找到此模型供应商。");
 
@@ -53,23 +58,25 @@ export function inference(request: Request, projectId: string, provider: string)
     delete body.lingchuang_turn;
     if (turn != null && turn !== "native" && (typeof turn !== "string" || !uuid.test(turn)))
       throw new ApiError(400, "无效的生成轮次。");
+    if (process.env.LC_REQUIRE_JOB_INFERENCE === "1" && (!turn || turn === "native"))
+      throw new ApiError(403, "请从棱创工作台发送需求，以便排队和记录本轮用量。");
     if (body.stream !== undefined && typeof body.stream !== "boolean")
       throw new ApiError(400, "无效的流式请求。");
 
     const matches = (selection: { provider: string; model: string } | null) => selection !== null &&
       selection.provider === provider && (body.model === undefined || body.model === selection.model) &&
       validSelection(provider, selection.model);
-    let choice = await effectiveSelection(db, projectId);
+    let choice = await effectiveSelection(db, runtimeId);
     // A platform dispatch can claim a job just as a native turn starts. The
     // Harness refuses to switch a busy agent and the scheduler releases that
     // claim. Let the previous turn's verified model continue once it is again
     // authoritative. An arbitrary third model never qualifies for this wait.
     if (turn === "native" && choice?.status === "running" && !matches(choice) &&
-        matches(await effectiveSelection(db, projectId, false))) {
+        matches(await effectiveSelection(db, runtimeId, false))) {
       for (const ms of [50, 100, 200, 400, 800, 1000]) {
         if (request.signal.aborted) throw new ApiError(499, "生成请求已取消。");
         await delay(ms);
-        choice = await effectiveSelection(db, projectId);
+        choice = await effectiveSelection(db, runtimeId);
         if (choice?.status !== "running" || matches(choice)) break;
       }
     }
@@ -78,6 +85,7 @@ export function inference(request: Request, projectId: string, provider: string)
     if (turn && turn !== "native" && (choice.status !== "running" || choice.messageId !== turn))
       throw new ApiError(409, "此生成任务已结束或发生变化。");
     body.model = choice.model;
+    const projectId = choice.projectId;
     const personal = await projectModelKey(db, projectId, provider);
     const key = personal?.key ?? platformKey(provider);
     if (!key) throw new ApiError(503, "请先配置所选模型的密钥。");
@@ -100,12 +108,17 @@ export function inference(request: Request, projectId: string, provider: string)
     const usageId = crypto.randomUUID();
     const started = new Date().toISOString();
     const jobId = choice.status === "running" && turn !== "native" ? choice.jobId : null;
+    let upstreamStatus: number|null = null;
     const record = async (success: boolean, usage: MeasuredUsage) => {
+      const failure = success ? null : request.signal.aborted ? "cancelled" : upstreamStatus===429 ? "rate_limit"
+        : upstreamStatus===401 || upstreamStatus===403 ? "credentials" : upstreamStatus===402 ? "credit"
+        : upstreamStatus===null ? "network" : upstreamStatus>=400 ? "provider" : "response";
+
       await db.prepare(`INSERT INTO model_usage
-        (id,project_id,job_id,provider,model,key_source,status,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(usageId, projectId, jobId, provider, choice.model,
+        (id,project_id,thread_id,job_id,provider,model,key_source,status,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,created_at,upstream_status,failure_kind)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
         personal ? "personal" : "platform", success ? "success" : "failure", usage.inputTokens,
-        usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, started).run();
+        usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, started, upstreamStatus, failure).run();
     };
     let upstream: Response;
     try {
@@ -116,6 +129,7 @@ export function inference(request: Request, projectId: string, provider: string)
       await record(false, emptyUsage());
       throw new ApiError(502, "暂时无法连接模型供应商。");
     }
+    upstreamStatus=upstream.status;
     const type = upstream.headers.get("Content-Type") || (body.stream ? "text/event-stream" : "application/json");
     const isStream = type.toLowerCase().split(";", 1)[0].trim() === "text/event-stream";
     if (upstream.ok && upstream.body && isStream) {
@@ -133,6 +147,8 @@ export function inference(request: Request, projectId: string, provider: string)
     await record(upstream.ok && measured.success, measured.usage);
     if (!upstream.ok || !measured.success) {
       const status = [400, 401, 402, 403, 413, 429].includes(upstream.status) ? upstream.status : 502;
+      console.warn(JSON.stringify({event:"inference.failure",project:projectId,thread:runtimeId,task:jobId,provider,status}));
+      if (status===429) throw new ApiError(429,"模型供应商请求过于频繁，请稍后继续。");
       throw new ApiError(status, "模型供应商未完成请求，请检查密钥、额度或稍后重试。");
     }
     return new Response(bytes, { headers: { ...responseHeaders, "Content-Type": type } });

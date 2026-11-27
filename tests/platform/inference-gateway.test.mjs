@@ -33,12 +33,13 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   t.after(() => { db.close(); delete globalThis[fixture]; });
   db.exec(`
     CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT, provider TEXT, model TEXT);
+    CREATE TABLE project_threads (id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, model TEXT);
     CREATE TABLE owners (id TEXT PRIMARY KEY, account_id TEXT);
     CREATE TABLE model_keys (identity TEXT, provider TEXT, encrypted TEXT);
-    CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, message_id TEXT, provider TEXT, model TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
+    CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, thread_id TEXT, message_id TEXT, provider TEXT, model TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
     CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, role TEXT);
-    CREATE TABLE model_usage (id TEXT PRIMARY KEY, project_id TEXT, job_id TEXT, provider TEXT, model TEXT, key_source TEXT,
-      status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT);
+    CREATE TABLE model_usage (id TEXT PRIMARY KEY, project_id TEXT, thread_id TEXT, job_id TEXT, provider TEXT, model TEXT, key_source TEXT,
+      status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT, upstream_status INTEGER, failure_kind TEXT);
   `);
   const id = randomUUID(), secret = randomBytes(32).toString("hex");
   const token = createHmac("sha256", createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex"))
@@ -128,5 +129,30 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   assert.equal((await native()).status, 429);
   const nativeUsage = db.prepare("SELECT status, input_tokens FROM model_usage WHERE job_id IS NULL ORDER BY rowid").all();
   assert.deepEqual(nativeUsage.map(row => [row.status, row.input_tokens]), [["success", 15], ["failure", null], ["failure", 3]]);
+  assert.deepEqual(db.prepare("SELECT failure_kind AS kind,upstream_status AS status FROM model_usage WHERE status='failure' ORDER BY rowid").all().map(r=>[r.kind,r.status]), [["network",null],["rate_limit",429]]);
+  // A sibling has its own scoped credential, pinned model and accounting within the parent project.
+  const branchId=randomUUID(),branchJob=randomUUID(),branchMessage=randomUUID();
+  db.prepare("INSERT INTO project_threads VALUES (?,?,?,?)").run(branchId,id,"openai","gpt-4.1-mini");
+  db.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,provider,model,status) VALUES(?,?,?,?,?,?,'running')")
+    .run(branchJob,id,branchId,branchMessage,"openai","gpt-4.1-mini");
+  const branchToken=createHmac("sha256", createHmac("sha256",secret).update("lingchuang-harness:"+branchId).digest("hex"))
+    .update("lingchuang-inference/v1").digest("hex");
+  const sibling = bearer => inference(new Request("https://test.invalid/inference",{method:"POST",headers:{
+    Authorization:"Bearer "+bearer,"Content-Type":"application/json","x-lingchuang-turn":branchMessage
+  },body:JSON.stringify({model:"gpt-4.1-mini",stream:true})}),branchId,"openai");
+  assert.equal((await sibling(token)).status,403);
+  network="ok";
+  expected={provider:"openai",model:"gpt-4.1-mini",url:routes[1][3],key:personalKey};
+  const switched=await sibling(branchToken);assert.equal(switched.status,200);await switched.text();
+  const recorded=db.prepare("SELECT project_id,thread_id,key_source FROM model_usage WHERE job_id=?").get(branchJob);
+  assert.deepEqual([recorded.project_id,recorded.thread_id,recorded.key_source],[id,branchId,"personal"]);
+  const mode=process.env.LC_REQUIRE_JOB_INFERENCE;
+  t.after(()=> {if(mode===undefined) delete process.env.LC_REQUIRE_JOB_INFERENCE;else process.env.LC_REQUIRE_JOB_INFERENCE=mode;});
+  process.env.LC_REQUIRE_JOB_INFERENCE="1";
+  const beforeRestricted=calls.length;
+  assert.equal((await native()).status,403);
+  assert.equal((await ask("zai",{stream:true})).status,403);
+  assert.equal(calls.length,beforeRestricted);
+  const tracked=await sibling(branchToken);assert.equal(tracked.status,200);await tracked.text();
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM model_usage").get().n, calls.length);
 });

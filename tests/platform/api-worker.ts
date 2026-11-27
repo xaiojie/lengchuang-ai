@@ -12,6 +12,12 @@ import * as logout from "@/app/api/auth/logout/route";
 import * as projects from "@/app/api/projects/route";
 import * as project from "@/app/api/projects/[id]/route";
 import * as messages from "@/app/api/projects/[id]/messages/route";
+import * as threads from "@/app/api/projects/[id]/threads/route";
+import * as tasks from "@/app/api/projects/[id]/tasks/route";
+import * as preview from "@/app/api/runner/[id]/preview/route";
+import * as launch from "@/app/api/runner/[id]/launch/route";
+import * as runtimeAccess from "@/app/api/runtime-access/[id]/route";
+export { synchronizeJobs, wakeQueue } from "@/lib/runner/gateway";
 import * as dispatch from "@/app/api/runner/[id]/dispatch/route";
 
 const routes: Record<string, (request: Request) => Promise<Response>> = {
@@ -33,6 +39,9 @@ const worker = {
     const path = new URL(request.url).pathname;
     const route = routes[`${request.method} ${path}`];
     if (route) return route(request);
+    const editor = /^\/api\/runtime-access\/([^/]+)$/.exec(path);
+    if (editor && request.method === "GET")
+      return runtimeAccess.GET(request, { params: Promise.resolve({ id: editor[1] }) });
     const model = /^\/api\/inference\/([^/]+)\/v1\/messages$/.exec(path);
     if (model && request.method === "POST")
       return inference.POST(request, { params: Promise.resolve({ id: model[1] }) });
@@ -40,12 +49,21 @@ const worker = {
     if (runner && request.method === "POST") {
       return dispatch.POST(request, { params: Promise.resolve({ id: runner[1] }) });
     }
-    const match = /^\/api\/projects\/([^/]+)(\/(?:messages|versions))?$/.exec(path);
+    const tools = /^\/api\/runner\/([^/]+)\/(preview|launch)$/.exec(path);
+    if (tools) {
+      const context={params:Promise.resolve({id:tools[1]})};
+      if (tools[2]==="preview" && request.method==="GET") return preview.GET(request,context);
+      if (tools[2]==="launch" && request.method==="POST") return launch.POST(request,context);
+    }
+    const match = /^\/api\/projects\/([^/]+)(\/(?:messages|versions|threads|tasks))?$/.exec(path);
     if (match) {
       const context = { params: Promise.resolve({ id: match[1] }) };
       if (!match[2] && request.method === "GET") return project.GET(request, context);
+      if (match[2] === "/threads") return request.method === "GET" ? threads.GET(request,context) : threads.POST(request,context);
+      if (match[2] === "/tasks" && request.method === "POST") return tasks.POST(request,context);
       if (match[2] === "/versions") return request.method === "GET" ? versions.GET(request,context) : versions.POST(request,context);
-      if (match[2] && request.method === "POST") return messages.POST(request, context);
+      if (match[2] === "/messages" && request.method === "GET") return messages.GET(request, context);
+      if (match[2] === "/messages" && request.method === "POST") return messages.POST(request, context);
     }
     return new Response(null, { status: 404 });
   },

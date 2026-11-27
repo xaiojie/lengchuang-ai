@@ -1,6 +1,7 @@
 import { ensureVisitor } from "@/lib/platform/sessions";
 import { accessibleOwners } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
+import { appendVersion, readThread } from "@/lib/platform/threads";
 
 export async function POST(request: Request) {
   return withApi(request, async (db) => {
@@ -20,7 +21,8 @@ export async function POST(request: Request) {
         .bind(visitor.tokenHash, now).first<string>("id");
       if (!owner) throw new ApiError(409, "当前会话已发生变化，请刷新后重试。");
       const existing = await tx.prepare(`
-        SELECT p.id, (SELECT v.html FROM versions v WHERE v.project_id = p.id ORDER BY v.seq LIMIT 1) AS html
+        SELECT p.id, (SELECT v.html FROM versions v WHERE v.project_id=p.id AND COALESCE(v.thread_id,v.project_id)=p.id
+                      AND v.label='导入源码' ORDER BY v.seq LIMIT 1) AS html
           FROM projects p WHERE p.creation_request_id = ? AND p.owner_id IN (${accessibleOwners})
          ORDER BY p.seq`)
         .bind(requestId, visitor.tokenHash, now).all<{ id: string; html: string | null }>();
@@ -33,8 +35,8 @@ export async function POST(request: Request) {
       const timestamp = new Date(now).toISOString();
       await tx.prepare("INSERT INTO projects (id, owner_id, creation_request_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(projectId, owner, requestId, title.trim(), timestamp, timestamp).run();
-      await tx.prepare("INSERT INTO versions (id, project_id, label, html, created_at) VALUES (?, ?, '导入源码', ?, ?)")
-        .bind(crypto.randomUUID(), projectId, html, timestamp).run();
+      const thread = await readThread(tx, projectId, projectId, true);
+      await appendVersion(tx, thread, {id: crypto.randomUUID(), label: "导入源码", html, at: timestamp});
       return projectId;
     });
     return reply({ id }, 201, visitor.cookie);

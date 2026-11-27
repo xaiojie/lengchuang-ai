@@ -1,68 +1,91 @@
-import { queueStart } from "@/lib/runner/eligibility";
-import { requireProject } from "@/lib/platform/access";
+import type { PlatformDatabase } from "@/db";
+import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
+import { appendVersion, checkSource, type ProjectThread } from "@/lib/platform/threads";
 
-type Context = { params: Promise<{ id: string }> };
+type Context = {params: Promise<{id: string}>};
+type Publication = {versionId: string; publishedAt: string};
 export const dynamic = "force-dynamic";
 
-export function GET(request: Request, { params }: Context) {
-  return withApi(request, async (db) => {
-    const { id } = await requireProject(db, request, (await params).id);
-    const selected = new URL(request.url).searchParams.get("version");
-    const entries = await db
-      .prepare("SELECT id, label, created_at AS createdAt FROM versions WHERE project_id = ? ORDER BY seq DESC")
-      .bind(id).all<{ id: string; label: string; createdAt: string }>();
-    const versionId = selected || entries.results[0]?.id;
-    const source = versionId
-      ? await db.prepare("SELECT html FROM versions WHERE id = ? AND project_id = ?").bind(versionId, id).first<string>("html")
-      : null;
-    if (selected && source === null) throw new ApiError(404, "找不到这个版本。");
-    const publication = await db.prepare(
-      "SELECT version_id AS versionId, published_at AS publishedAt FROM publications WHERE project_id = ?",
-    ).bind(id).first();
-    return reply({ versions: entries.results, source, publication });
+function publication(db: PlatformDatabase, projectId: string) {
+  return db.prepare("SELECT version_id AS versionId,published_at AS publishedAt FROM publications WHERE project_id=?")
+    .bind(projectId).first<Publication>();
+}
+
+async function versionSource(db: PlatformDatabase, thread: ProjectThread, version: string, publicId: string | null) {
+  const source = await db.prepare(`SELECT html FROM versions WHERE project_id=? AND id=?
+    AND (COALESCE(thread_id,project_id)=? OR id=? OR id=?)`)
+    .bind(thread.projectId, version, thread.id, thread.baseVersionId, publicId).first<string>("html");
+  if (source === null) throw new ApiError(404, "找不到这个对话中的版本。");
+  return source;
+}
+
+export function GET(request: Request, {params}: Context) {
+  return withApi(request, async db => {
+    const {thread} = await requireThread(db, request, (await params).id);
+    const current = await publication(db, thread.projectId);
+    const versions = await db.prepare(`SELECT id,label,COALESCE(thread_id,project_id) AS threadId,detached,created_at AS createdAt
+      FROM versions WHERE project_id=? AND (COALESCE(thread_id,project_id)=? OR id=?) ORDER BY seq DESC`)
+      .bind(thread.projectId, thread.id, thread.baseVersionId)
+      .all<{id: string; label: string; threadId: string; detached: number; createdAt: string}>();
+    const selected = new URL(request.url).searchParams.get("version") ?? thread.headVersionId;
+    const source = selected === null ? null : await versionSource(db, thread, selected, current?.versionId ?? null);
+    return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached})), source, publication: current});
   });
 }
 
-export function POST(request: Request, { params }: Context) {
-  return withApi(request, async (db) => {
-    const { id } = await params;
+function publicationConflict(thread: ProjectThread, current: string | null) {
+  return reply({
+    code: "publication_conflict", error: "公开版本已更新。请查看当前公开版本，确认后可将本对话草稿重新应用到公开地址。",
+    currentPublishedVersionId: current, draftVersionId: thread.headVersionId, publishedBaseVersionId: thread.publishedBaseVersionId,
+  }, 409);
+}
+
+async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record<string, unknown>, at: string) {
+  if (typeof data.version !== "string") throw new ApiError(400, "请选择要发布的版本。");
+  const found = await tx.prepare(`SELECT id FROM versions WHERE project_id=? AND id=?
+    AND (COALESCE(thread_id,project_id)=? OR id=?)`).bind(thread.projectId, data.version, thread.id, thread.baseVersionId).first();
+  if (!found) throw new ApiError(404, "找不到这个对话中的发布版本。");
+  if (data.version !== thread.headVersionId)
+    return reply({code: "draft_conflict", error: "对话草稿已更新。要发布历史内容，请先恢复为新的草稿版本。", draftVersionId: thread.headVersionId}, 409);
+  const current = (await publication(tx, thread.projectId))?.versionId ?? null;
+  // A repeated publish of the same immutable version changes no data.
+  if (current === data.version) return reply({url: "/p/" + thread.projectId});
+  const seen = data.basePublishedVersionId;
+  if (seen !== undefined && seen !== null && (typeof seen !== "string" || !seen || seen.length > 128))
+    throw new ApiError(400, "公开版本标识无效，请重新打开发布面板。");
+  // Old tabs only get first-publication or idempotent semantics. Even an explicit reapply must
+  // compare the public version the user reviewed, under the same project write lock as the update.
+  if ((seen === undefined ? current !== null || data.reapply === true : seen !== current) ||
+      (thread.publishedBaseVersionId !== current && data.reapply !== true)) return publicationConflict(thread, current);
+  await tx.prepare(`INSERT INTO publications (project_id,version_id,published_at) VALUES (?,?,?)
+    ON DUPLICATE KEY UPDATE version_id=?,published_at=?`).bind(thread.projectId, data.version, at, data.version, at).run();
+  await tx.prepare("UPDATE project_threads SET published_base_version_id=? WHERE id=? AND project_id=?")
+    .bind(data.version, thread.id, thread.projectId).run();
+  return reply({url: "/p/" + thread.projectId});
+}
+
+export function POST(request: Request, {params}: Context) {
+  return withApi(request, async db => {
+    const {id} = await params;
     const data = await readObject(request, 1_080_000);
-    const result = await db.transaction(async (tx) => {
-      await requireProject(tx, request, id, true);
-      const now = new Date().toISOString();
-      if (data.action === "publish") {
-        if (typeof data.version !== "string") throw new ApiError(400, "请选择要发布的版本。");
-        const found = await tx.prepare("SELECT id FROM versions WHERE id = ? AND project_id = ?")
-          .bind(data.version, id).first();
-        if (!found) throw new ApiError(404, "没有可发布的版本。");
-        await tx.prepare(`
-          INSERT INTO publications (project_id, version_id, published_at) VALUES (?, ?, ?)
-          ON DUPLICATE KEY UPDATE version_id = ?, published_at = ?`)
-          .bind(id, data.version, now, data.version, now).run();
-        return { url: "/p/" + id };
-      }
+    return db.transaction(async tx => {
+      const {thread} = await requireThread(tx, request, id, undefined, true);
+      const at = new Date().toISOString();
+      if (data.action === "publish") return publish(tx, thread, data, at);
       if (data.action !== "save" && data.action !== "restore") throw new ApiError(400, "未知的版本操作。");
-      if (typeof data.base !== "string") throw new ApiError(400, "请刷新后再保存。");
+      if (typeof data.base !== "string" && data.base !== null) throw new ApiError(400, "请刷新后再保存。");
+      if ((data.base || null) !== thread.headVersionId)
+        return reply({code: "draft_conflict", error: "这个对话已有新的草稿版本，请核对改动后再保存。", draftVersionId: thread.headVersionId}, 409);
       let source = data.html;
       if (data.action === "restore") {
         if (typeof data.version !== "string") throw new ApiError(400, "请选择要恢复的版本。");
-        source = await tx.prepare("SELECT html FROM versions WHERE project_id = ? AND id = ?")
-          .bind(id, data.version).first<string>("html");
-        if (source === null) throw new ApiError(404, "找不到这个版本。");
+        source = await versionSource(tx, thread, data.version, null);
       }
-      if (typeof source !== "string" || !source.trim() || new TextEncoder().encode(source).length > 512 * 1024)
-        throw new ApiError(400, "网页源码需为有效文本，最多 512 KB。");
-      const latest = await tx.prepare("SELECT id FROM versions WHERE project_id = ? ORDER BY seq DESC LIMIT 1")
-        .bind(id).first<string>("id");
-      const pending = await tx.prepare("SELECT id FROM jobs WHERE project_id = ? AND created_at>=? AND status IN ('running', 'queued') LIMIT 1")
-        .bind(id, queueStart()).first();
-      if ((latest ?? "") !== data.base || pending) throw new ApiError(409, "项目正在生成或版本已经更新，请刷新后重试。");
+      checkSource(source);
       const version = crypto.randomUUID();
-      await tx.prepare("INSERT INTO versions (id, project_id, label, html, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(version, id, data.action === "restore" ? "恢复历史版本" : "手动编辑", source, now).run();
-      return { version };
+      await appendVersion(tx, thread, {id: version, label: data.action === "restore" ? "恢复历史版本" : "手动编辑", html: source, at});
+      return reply({version});
     });
-    return reply(result);
   });
 }

@@ -15,13 +15,13 @@ const built = await build({ absWorkingDir: root, entryPoints: ["tests/platform/a
   platform: "node", target: "node24", format: "cjs", bundle: true, external: ["mysql2/promise"] });
 const bundle = { exports: {} };
 new Function("require","module","exports",built.outputFiles[0].text)(createRequire(import.meta.url),bundle,bundle.exports);
-const { PlatformDatabase, default: site } = bundle.exports;
+const { PlatformDatabase, synchronizeJobs, wakeQueue, default: site } = bundle.exports;
 const pool = mysql.createPool({ uri: testUrl, flags:["-FOUND_ROWS"], decimalNumbers:true });
 const db = new PlatformDatabase(pool);
 globalThis.lengchuangPlatformDb = db;
 const [[connected]] = await pool.query("SELECT DATABASE() AS db");
 assert.equal(connected.db, new URL(testUrl).pathname.slice(1));
-const tables = ["model_usage","publications","versions","jobs","messages","projects","sessions","model_keys","owners","auth_limits","accounts"];
+const tables = ["model_usage","queue_tenants","publications","versions","jobs","messages","projects","sessions","model_keys","owners","auth_limits","accounts"];
 const clear = () => db.batch(tables.map(table => db.prepare("DELETE FROM " + table)));
 after(async () => { try { await clear(); } finally { await pool.end(); } });
 
@@ -93,7 +93,8 @@ test("private projects, session transitions and concurrent retries on MySQL", as
   })));
   for (const { data } of replies) {
     assert.deepEqual(data.messages.map((message) => message.content), [turn.prompt, followup.prompt]);
-    assert.deepEqual(data.task, { status: "queued" });
+    assert.equal(data.task.status,"queued");
+    assert.ok(data.task.id);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id = ?").bind(id).first("n"), 2);
   await call(path + "/messages", { cookie: guest, body: { ...followup, prompt: "另一条消息" }, status: 409 });
@@ -148,6 +149,40 @@ test("private projects, session transitions and concurrent retries on MySQL", as
   const denied = { email: "limits@example.org", password: "incorrect-attempt" };
   for (let i = 0; i < 12; i++) await call("/api/auth/login", { body: denied, status: 401 });
   await call("/api/auth/login", { body: denied, status: 429 });
+});
+
+test("native editor sessions follow visitor ownership, account switching and logout", async t => {
+  const {call} = await fixture(t);
+  const { data: { id }, cookie: guest } = await call("/api/projects/import", {
+    body: { title:"隔离测试", html:"<main>编辑</main>", requestId:crypto.randomUUID() }, status:201,
+  });
+  const { data: { thread } } = await call("/api/projects/"+id+"/threads", {
+    cookie:guest, body:{title:"第二条对话",requestId:crypto.randomUUID()},status:201,
+  });
+  const check = async (cookie,status,runtime) => {
+    const response=await site.fetch(new Request("https://lingchuang.example/api/runtime-access/"+runtime, {
+      headers:cookie ? {Cookie:cookie} : {},
+    }));
+    assert.equal(response.status,status);
+    assert.match(response.headers.get("Cache-Control"),/no-store/);
+    assert.equal(await response.text(),"");
+  };
+  const credentials={email:"editor-owner@example.invalid",password:"editor-test-account"};
+  for(const runtime of [id,thread.id]) await check(guest,204,runtime);
+  const owner=(await call("/api/auth/register",{cookie:guest,body:credentials,status:201})).cookie;
+  await check(guest,403,thread.id);
+  await check(owner,204,thread.id);
+  await check(null,403,id);
+  await check(owner,403,crypto.randomUUID());
+  const other=(await call("/api/auth/register",{
+    cookie:owner,body:{...credentials,email:"second-editor@example.invalid"},status:201,
+  })).cookie;
+  await check(owner,403,id);
+  await check(other,403,thread.id);
+  const relogin=(await call("/api/auth/login",{cookie:other,body:credentials})).cookie;
+  await check(relogin,204,thread.id);
+  await call("/api/auth/logout",{cookie:relogin,body:{}});
+  await check(relogin,403,thread.id);
 });
 
 test("a saved turn reaches the configured runner without a browser visiting the workspace", async (t) => {
@@ -211,7 +246,7 @@ test("import and edit private drafts, publish a snapshot, restore without changi
   const second=edits.data.version;
   await call(path,{cookie:guest,body:{action:"save",base:first,html:"过期编辑"},status:409});
   assert.equal((await call(path,{cookie:guest})).data.publication.versionId,first);
-  assert.equal((await call(path,{cookie:guest,body:{action:"publish",version:second}})).data.url,published);
+  assert.equal((await call(path,{cookie:guest,body:{action:"publish",version:second,basePublishedVersionId:first}})).data.url,published);
   await call(path,{cookie:guest,body:{action:"restore",base:second,version:first}});
   const final=(await call(path,{cookie:guest})).data;
   assert.equal(final.publication.versionId,second);
@@ -322,4 +357,252 @@ test("multiple provider keys are independent; usage and project filters are rest
   assert.equal((await call("/api/account/usage",{cookie:outsider})).data.usage.length,0);
   await call("/api/account/usage?projectId="+id,{cookie:outsider,status:404});
   await call("/api/account/usage",{status:401});
+});
+
+test("a blocked turn keeps its place, resumes once, and can be cancelled during admission", async t => {
+  const blockedReply=Promise.withResolvers();
+  const entered=new Set(),cancelled=new Set();
+  const {call,db}=await fixture(t,{
+    bindings:{DSH_PROJECT_SECRET:"only-this-fixture".repeat(4),DSH_LOCAL_BROKER:"http://127.0.0.1:18664"},
+    outboundService:async request=>{
+      if(request.url==="https://api.deepseek.com/models") return Response.json({data:[]});
+      const op=new URL(request.url).pathname.split("/").at(-1);
+      const msg=await request.json();
+      if(op==="managed-handoff"){
+        assert.ok(!entered.has(msg.messageId)); entered.add(msg.messageId);
+        if(msg.prompt==="第一项") await blockedReply.promise;
+        return Response.json({status:"accepted",sessionId:msg.projectId,progress:true});
+      }
+      if(op==="cancel"){
+        cancelled.add(msg.messageId);
+        return Response.json({state:"cancelled",accepted:true});
+      }
+      if(op==="progress") return Response.json({state:"running",accepted:true});
+      throw Error("Unexpected fixture operation "+op);
+    },
+  });
+  t.after(()=>blockedReply.resolve());
+  const account=(await call("/api/auth/register",{body:{email:"queue-key@example.invalid",password:"private-fixture-account"},status:201})).cookie;
+  const imported=await call("/api/projects/import",{cookie:account,body:{title:"测试",html:"<main>0</main>",requestId:crypto.randomUUID()},status:201});
+  const root="/api/projects/"+imported.data.id;
+  const submit=body=>call(root+"/messages",{cookie:account,body});
+  const change=(jobId,action,status=200)=>call(root+"/tasks",{cookie:account,body:{jobId,action},status});
+  async function waitJob(id,status){
+    const end=Date.now()+45_000;
+    do {
+      wakeQueue(db);await synchronizeJobs(db);
+      const job=await db.prepare("SELECT status,detail,message_id AS messageId FROM jobs WHERE id=?").bind(id).first();
+      if(job?.status===status) return job;
+      await delay(120);
+    }while(Date.now()<end);
+    assert.fail("Task did not reach "+status);
+  }
+  const request={prompt:"第一项",requestId:crypto.randomUUID()};
+  const first=(await submit(request)).data.submittedTaskId;
+  await waitJob(first,"waiting_key");
+  const second=(await submit({prompt:"第二项",requestId:crypto.randomUUID()})).data.submittedTaskId;
+  assert.ok(first && second && first!==second);
+  const replay=(await submit(request)).data;
+  assert.equal(replay.submittedTaskId,first);
+  assert.equal(replay.task.id,second);
+  assert.deepEqual(replay.tasks.map(t=>t.status),["waiting_key","queued"]);
+  await change(first,"resume",409);
+  await call("/api/account/model",{cookie:account,body:{provider:"deepseek",key:"separate-fixture-credentials"}});
+  await Promise.all([change(first,"resume"),change(first,"resume")]);
+  const firstJob=await waitJob(first,"running");
+  const until=Date.now()+20_000;
+  while(!entered.has(firstJob.messageId) && Date.now()<until) await delay(100);
+  assert.deepEqual([...entered],[firstJob.messageId]);
+  await change(first,"cancel");
+  await waitJob(first,"cancelled");
+  blockedReply.resolve();
+  const secondJob=await waitJob(second,"running");
+  assert.ok(cancelled.has(firstJob.messageId));
+  // Force the deadline of this fixture job, independently of the platform clock.
+  await db.prepare("UPDATE jobs SET started_at=? WHERE id=?").bind("2000-01-01T00:00:00.000Z",second).run();
+  const timedOut=await waitJob(second,"failed");
+  assert.match(timedOut.detail,/超时/);
+  assert.ok(cancelled.has(secondJob.messageId));
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE project_id=?").bind(imported.data.id).first("n"),2);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role='assistant' AND project_id=?").bind(imported.data.id).first("n"),2);
+});
+
+test("two branches of one project run together while successive turns on one branch keep their base", async t => {
+  const starts=[],done=new Set(),secret="fixture-two-branches-model-gateway".repeat(2);
+  let apiCall;
+  const {call,db}=await fixture(t,{bindings:{DSH_PROJECT_SECRET:secret,DEEPSEEK_API_KEY:"fixture-only"},
+    outboundService:async req=>{
+      if(req.url==="https://api.deepseek.com/anthropic/v1/messages")
+        return Response.json({error:"fixture provider is busy"},{status:429});
+      const op=new URL(req.url).pathname.split("/").at(-1), msg=await req.json();
+      if(op==="managed-handoff"){
+        starts.push(msg);
+        if(msg.prompt==="备选设计") {
+          const signing=createHmac("sha256",secret).update("lingchuang-harness:"+msg.projectId).digest("hex");
+          const auth=createHmac("sha256",signing).update("lingchuang-inference/v1").digest("hex");
+          await apiCall("/api/inference/"+msg.projectId+"/v1/messages",{status:429,headers:{Authorization:"Bearer "+auth},
+            body:{model:msg.model,lingchuang_turn:msg.messageId,messages:[]}});
+        }
+        return Response.json({status:"accepted",sessionId:msg.projectId,progress:true});
+      }
+      const original=starts.find(turn=>turn.messageId===msg.messageId);
+      if(!original || !done.has(msg.messageId)) return Response.json({accepted:true,state:"running"});
+      return Response.json(original.prompt==="备选设计" ? {state:"failed",text:"生成失败"} :
+        {state:"ready",html:"<h1>"+original.prompt+"</h1>",text:"已生成"});
+    }});
+  apiCall=call;
+  const account=(await call("/api/auth/register",{body:{email:"parallel-branches@example.invalid",password:"same-project-fixture"},status:201})).cookie;
+  const project=(await call("/api/projects/import",{cookie:account,body:{title:"一个项目",html:"<h1>初稿</h1>",requestId:crypto.randomUUID()},status:201})).data.id;
+  const root="/api/projects/"+project;
+  const base=(await call(root+"/versions",{cookie:account})).data.thread.headVersionId;
+  const branch=(await call(root+"/threads",{cookie:account,body:{title:"备选",baseVersionId:base,requestId:crypto.randomUUID()},status:201})).data.thread.id;
+  for(const [id,prompt] of [[project,"第一步"],[project,"第二步"],[branch,"备选设计"]])
+    await call(root+"/messages?thread="+id,{cookie:account,body:{prompt,requestId:crypto.randomUUID()}});
+  Object.assign(process.env,{DSH_LOCAL_BROKER:"http://127.0.0.1:18664",LC_QUEUE_SLOTS:"2",LC_QUEUE_USER_SLOTS:"2"});
+  t.after(()=>{delete process.env.LC_QUEUE_SLOTS;delete process.env.LC_QUEUE_USER_SLOTS;});
+  async function wait(check) {
+    const deadline=Date.now()+60_000;
+    while(Date.now()<deadline) {wakeQueue(db);await synchronizeJobs(db);if(await check())return;await delay(150);}
+    assert.fail("Parallel branch check did not converge");
+  }
+  await wait(()=>starts.length===2);
+  assert.deepEqual(new Set(starts.map(m=>m.prompt)),new Set(["第一步","备选设计"]));
+  assert.ok(starts.every(m=>m.base.id===base));
+  starts.forEach(msg=>done.add(msg.messageId));
+  await wait(()=>starts.length===3);
+  assert.equal(starts[2].prompt,"第二步");
+  assert.equal(starts[2].base.html,"<h1>第一步</h1>");
+  done.add(starts[2].messageId);
+  await wait(async()=>await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status='ready'").first("n")===2);
+  const restricted=(await call(root+"?thread="+branch,{cookie:account})).data.task;
+  assert.equal(restricted.status,"failed");assert.match(restricted.detail,/限流/);
+  const failedUsage=(await call("/api/account/usage?projectId="+project+"&thread="+branch,{cookie:account})).data.usage;
+  assert.equal(failedUsage.length,1);assert.equal(failedUsage[0].failureKind,"rate_limit");
+  assert.equal(failedUsage[0].jobId,restricted.id);
+});
+
+test("two owners develop eight isolated conversations with two fair slots, durable receipts and separate publication", async t => {
+  const secret="independent-qa-signing-secret-for-fixtures-only";
+  const planned=new Map(),admissions=new Map(),active=new Set(),starts=[];
+  let peak=0,releaseTasks=false,lostAck,receiptChecks=0;
+  let call;
+  const harness=async req=>{
+    if(req.url==="https://api.deepseek.com/models") return Response.json({data:[]});
+    const payload=await req.json();
+    if(req.url==="https://api.deepseek.com/anthropic/v1/messages"){
+      const plan=planned.get(payload.messages[0].content);
+      assert.ok(plan,"inference must refer to this exact test branch");
+      assert.equal(req.headers.get("Authorization"),"Bearer fixture-personal-"+plan.account);
+      return Response.json({type:"message",usage:{input_tokens:12,output_tokens:4}});
+    }
+    const thread=payload.projectId, plan=planned.get(thread);
+    assert.ok(plan,"only a test thread can reach the runner");
+    const signed=createHmac("sha256",secret).update("lingchuang-harness:"+thread).digest("hex");
+    assert.equal(req.headers.get("Authorization"),"Bearer "+signed);
+    const op=new URL(req.url).pathname.split("/").at(-1);
+    const output={state:"ready",accepted:true,text:"测试生成完成",html:"<h1>结果 "+thread+"</h1>"};
+    if(op==="managed-handoff"){
+      assert.equal(payload.prompt,plan.prompt);
+      assert.equal(payload.base.html,"<main>"+plan.projectLabel+"</main>");
+      assert.equal(admissions.has(thread),false,"an accepted message must never be submitted twice");
+      admissions.set(thread,payload.messageId);
+      starts.push(thread);active.add(thread);peak=Math.max(peak,active.size);
+      const token=createHmac("sha256",signed).update("lingchuang-inference/v1").digest("hex");
+      await call("/api/inference/"+thread+"/v1/messages",{headers:{Authorization:"Bearer "+token},
+        body:{model:"deepseek-flash",lingchuang_turn:payload.messageId,messages:[{role:"user",content:thread}]}});
+      if(!lostAck){lostAck=thread;throw Error("simulate lost reply after durable acceptance");}
+      return Response.json({status:"accepted",sessionId:thread,progress:true});
+    }
+    if(op==="receipt"){receiptChecks++;return Response.json({state:"running",accepted:true});}
+    if(op==="progress"){
+      if(!releaseTasks)return Response.json({state:"running",accepted:true});
+      active.delete(thread);return Response.json(output);
+    }
+    throw Error("Unexpected fixture request: "+op);
+  };
+  const fixtureData=await fixture(t,{bindings:{DSH_PROJECT_SECRET:secret},outboundService:harness});
+  call=fixtureData.call;
+  const users=await Promise.all([0,1].map(async account=>(await call("/api/auth/register",{
+    body:{email:"isolation-"+account+"@example.invalid",password:"two-test-accounts-only"},status:201})).cookie));
+  for(const [account,cookie] of users.entries()){
+    await call("/api/account/model",{cookie,body:{provider:"deepseek",key:"fixture-personal-"+account}});
+    for(let index=0;index<2;index++){
+      const projectLabel="项目 "+account+" / "+index;
+      const {data:{id}}=await call("/api/projects/import",{cookie,status:201,body:{title:projectLabel,html:"<main>"+projectLabel+"</main>",requestId:crypto.randomUUID()}});
+      const path="/api/projects/"+id;
+      const initial=(await call(path+"/versions",{cookie})).data;
+      const base=initial.versions[0].id;
+      const before=(await call(path+"/threads",{cookie})).data.threads;
+      assert.deepEqual(before.map(thread=>thread.id),[id]);
+      const fork={title:"独立修改",baseVersionId:base,requestId:crypto.randomUUID()};
+      const {data:{thread}}=await call(path+"/threads",{cookie,body:fork,status:201});
+      assert.equal((await call(path+"/threads",{cookie,body:fork,status:201})).data.thread.id,thread.id);
+      for(const tid of [id,thread.id]) planned.set(tid,{
+        account,cookie,project:id,thread:tid,base,projectLabel,prompt:"修改 "+tid,
+      });
+    }
+  }
+  // Queue all eight before starting the service. Two duplicate browser submits
+  // per branch intentionally use the same client request ID.
+  await Promise.all([...planned.values()].map(async plan=>{
+    const path="/api/projects/"+plan.project+"/messages?thread="+plan.thread;
+    const body={prompt:plan.prompt,requestId:crypto.randomUUID()};
+    const [a,b]=await Promise.all([call(path,{cookie:plan.cookie,body}),call(path,{cookie:plan.cookie,body})]);
+    assert.equal(a.data.task.id,b.data.task.id);assert.equal(a.data.messages.length,1);
+    assert.equal(a.data.task.status,"queued");assert.ok(a.data.task.queuePosition>=1);
+    plan.job=a.data.task.id;
+  }));
+  const sample=[...planned.values()][1],own=sample.cookie,other=users[1-sample.account];
+  const path="/api/projects/"+sample.project;
+  const runner="/api/runner/"+sample.project, query="?thread="+sample.thread;
+  for(const [endpoint,body] of [[path+query],[path+"/versions"+query],[runner+"/preview"+query],
+    [runner+"/launch"+query,{}],[path+"/tasks"+query,{action:"cancel",jobId:sample.job}],
+    ["/api/account/usage?projectId="+sample.project+"&thread="+sample.thread],
+    [path+"/versions"+query,{action:"publish",version:sample.base,basePublishedVersionId:null}]]){
+    await call(endpoint,{cookie:other,body,status:404});
+  }
+  const unrelated=[...planned.values()].find(plan=>plan.project!==sample.project);
+  await call(path+"?thread="+unrelated.thread,{cookie:own,status:404});
+  Object.assign(process.env,{DSH_LOCAL_BROKER:"http://127.0.0.1:18664",LC_QUEUE_SLOTS:"2",LC_QUEUE_USER_SLOTS:"2"});
+  t.after(()=>{delete process.env.LC_QUEUE_SLOTS;delete process.env.LC_QUEUE_USER_SLOTS;});
+  async function until(ready) {
+    const deadline=Date.now()+150000;
+    const otherProcess=new PlatformDatabase(pool);
+    while(Date.now()<deadline){
+      wakeQueue(db);
+      wakeQueue(otherProcess);
+      await synchronizeJobs(db);
+      if(await ready())return;
+      await delay(180);
+    }
+    const rows=(await db.prepare("SELECT status,detail,COUNT(*) AS n FROM jobs GROUP BY status,detail").all()).results;
+    throw Error("Queue did not converge: "+JSON.stringify({rows,starts:starts.length,receiptChecks}));
+  }
+  await until(()=>starts.length>=2);
+  assert.notEqual(planned.get(starts[0]).account,planned.get(starts[1]).account);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status='queued'").first("n")),6);
+  releaseTasks=true;
+  await until(async()=>Number(await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status='ready'").first("n"))===8);
+  assert.equal(peak,2);assert.equal(starts.length,8);assert.ok(receiptChecks>0);
+  for(const plan of planned.values()){
+    const prefix="/api/projects/"+plan.project,q="?thread="+plan.thread;
+    const detail=(await call(prefix+q,{cookie:plan.cookie})).data;
+    assert.deepEqual(detail.messages.map(m=>m.content),[plan.prompt,"测试生成完成"]);
+    const v=(await call(prefix+"/versions"+q,{cookie:plan.cookie})).data;
+    assert.equal(v.source,"<h1>结果 "+plan.thread+"</h1>");
+    plan.head=v.thread.headVersionId;
+    const report=(await call("/api/account/usage?projectId="+plan.project+"&thread="+plan.thread,{cookie:plan.cookie})).data;
+    assert.equal(report.usage.length,1);
+    assert.equal(report.usage[0].jobId,plan.job);
+    assert.deepEqual([report.usage[0].threadId,report.usage[0].keySource,report.usage[0].inputTokens],
+      [plan.thread,"personal",12]);
+  }
+  const first=planned.get(sample.project),second=sample;
+  const publish=(plan,base,reapply=false,status=200)=>call(path+"/versions?thread="+plan.thread,{cookie:own,status,
+    body:{action:"publish",version:plan.head,basePublishedVersionId:base,reapply}});
+  await publish(first,null);await publish(second,null,false,409);
+  const conflict=(await call(path+"/versions"+query,{cookie:own})).data;
+  assert.equal(conflict.thread.headVersionId,second.head);assert.equal(conflict.publication.versionId,first.head);
+  await publish(second,first.head,true);
+  assert.equal((await call(path+"/versions"+query,{cookie:own})).data.publication.versionId,second.head);
 });
