@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import Link from "next/link";
 import { Eye, EyeOff, ExternalLink } from "lucide-react";
 import { api, errorText, validDestination } from "@/lib/browser-api";
 import { Brand } from "./Brand";
@@ -44,7 +43,7 @@ export function AccountScreen({ mode }: { mode: "login" | "register" }) {
   }
   const other = registering ? "login" : "register";
   return <main className="account-page">
-    <header className="studio-nav"><Brand /><Link className="quiet-link" href="/">返回首页 <ExternalLink size={15} /></Link></header>
+    <header className="studio-nav"><Brand /><a className="quiet-link" href="/">返回首页 <ExternalLink size={15} /></a></header>
     <div className="account-grid">
       <aside className="account-art" aria-hidden="true" />
       <section className="account-panel">

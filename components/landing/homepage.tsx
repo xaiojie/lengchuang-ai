@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { ArrowRight, ArrowUp, ArrowUpRight, Cloud, Layers, LoaderCircle, Menu, Sparkles, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { clearSubmittedDraft, emptyDraft, readDraft, requestIdFor, saveDraft, subscribeToDraft } from "./draft";
@@ -11,10 +10,10 @@ type Session = { user: SessionUser | null };
 
 function Brand() {
   return (
-    <Link href="/" className="lc-brand" aria-label="棱创AI 首页">
+    <a href="/" className="lc-brand" aria-label="棱创AI 首页">
       <span className="lc-brand-mark" aria-hidden="true" />
       <span>棱创<span className="lc-brand-ai">AI</span></span>
-    </Link>
+    </a>
   );
 }
 
@@ -49,15 +48,15 @@ function Header({ user, hasDraft }: { user: SessionUser | null; hasDraft: boolea
         <nav className="lc-nav" id="lc-main-nav" data-open={open} aria-label="主导航">
           <a href="#inspiration" onClick={() => setOpen(false)}>灵感示例</a>
           <a href="#how" onClick={() => setOpen(false)}>创作流程</a>
-          {!user && <Link href="/workspace" prefetch={false} onClick={() => setOpen(false)}>工作台</Link>}
+          {!user && <a href="/workspace" onClick={() => setOpen(false)}>工作台</a>}
         </nav>
         <div className="lc-account">
           {user ? (
-            <Link href="/workspace" prefetch={false} className="lc-register">我的工作台 <ArrowUpRight size={15} aria-hidden="true" /></Link>
+            <a href="/workspace" className="lc-register">我的工作台 <ArrowUpRight size={15} aria-hidden="true" /></a>
           ) : (
             <>
-              <Link href={hasDraft ? "/login?next=%2F" : "/login"} prefetch={false} className="lc-login">登录</Link>
-              <Link href={hasDraft ? "/register?next=%2F" : "/register"} prefetch={false} className="lc-register">注册</Link>
+              <a href={hasDraft ? "/login?next=%2F" : "/login"} className="lc-login">登录</a>
+              <a href={hasDraft ? "/register?next=%2F" : "/register"} className="lc-register">注册</a>
             </>
           )}
           <button type="button" className="lc-menu" onClick={() => setOpen(!open)} ref={menu}
@@ -265,7 +264,7 @@ export function LandingPage() {
       <footer className="lc-footer">
         <div className="lc-container lc-footer-inner">
           <Brand />
-          <div><Link href="/workspace" prefetch={false}>工作台</Link><a href="#top">回到顶部 <ArrowUp size={14} aria-hidden="true" /></a></div>
+          <div><a href="/workspace">工作台</a><a href="#top">回到顶部 <ArrowUp size={14} aria-hidden="true" /></a></div>
         </div>
       </footer>
     </div>

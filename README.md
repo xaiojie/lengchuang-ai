@@ -27,6 +27,8 @@ npm test
 npm run build
 ```
 
+浏览器回归检查使用生产构建。运行 `npm start` 后，在另一终端执行 `npx playwright-core install chromium` 和 `npm run test:browser`。已有 Chrome 时可用 `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`。自定义服务地址通过 `APP_BASE_URL` 设置。
+
 生产构建在 `dist`。托管主站需要 Cloudflare Workers 和绑定为 `DB` 的 D1 数据库。仓库的 `.openai/hosting.json` 和 `drizzle/` 用于部署此站点及应用迁移。
 
 ## 连接 DeepSeek Harness

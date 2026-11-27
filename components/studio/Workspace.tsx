@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import Link from "next/link";
 import { ChevronLeft, ExternalLink, Folder, Globe, Layers, LogOut, MessageSquare, Monitor, Plus, Send } from "lucide-react";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { Brand } from "./Brand";
@@ -171,29 +170,29 @@ export function Workspace({ projectId }: { projectId?: string }) {
   }
   return <main className="studio">
     <header className="studio-nav">
-      <div className="studio-breadcrumb"><Brand /><i aria-hidden="true" /><Link prefetch={false} href="/workspace">工作台</Link></div>
+      <div className="studio-breadcrumb"><Brand /><i aria-hidden="true" /><a href="/workspace">工作台</a></div>
       <div className="studio-user">
         {sessionReady && (user ? <>
           <span className="user-email" title={user.email}>{user.email}</span>
           <button type="button" className="quiet-link" onClick={logOut}><LogOut size={16} />退出</button>
-        </> : <><Link prefetch={false} className="quiet-link" href={"/login" + next}>登录</Link><Link prefetch={false} className="small-primary" href={"/register" + next}>注册账号</Link></>)}
+        </> : <><a className="quiet-link" href={"/login" + next}>登录</a><a className="small-primary" href={"/register" + next}>注册账号</a></>)}
       </div>
     </header>
 
     {loading ? <section className="studio-message" role="status">正在打开工作台…</section>
-    : notice ? <section className="studio-message"><h1>打开工作台</h1><p role="alert">{notice}</p><div className="row-actions"><button className="standard-button" onClick={() => setRetry(v => v + 1)}>重新加载</button><Link prefetch={false} className="standard-link" href={"/login" + next}>登录账号</Link></div></section>
+    : notice ? <section className="studio-message"><h1>打开工作台</h1><p role="alert">{notice}</p><div className="row-actions"><button className="standard-button" onClick={() => setRetry(v => v + 1)}>重新加载</button><a className="standard-link" href={"/login" + next}>登录账号</a></div></section>
     : !projectId ? <section className="projects">
-      <div className="projects-heading"><div><Link prefetch={false} className="overlink" href="/"><ChevronLeft size={16} />官网首页</Link><h1>我的项目</h1></div><Link prefetch={false} className="primary-button" href="/#create"><Plus size={18} />创建项目</Link></div>
-      {!user && projects.length > 0 && <div className="guest-note"><Folder size={18} /><span>这些项目保存在当前访客身份下。<Link prefetch={false} href={"/register" + next}>注册账号</Link>后可在其他设备继续。</span></div>}
-      {projects.length === 0 ? <div className="empty-projects"><Layers size={36} strokeWidth={1.4} /><h2>从一个网页想法开始</h2><p>在首页描述你的需求，创建的项目就会出现在这里。</p><Link prefetch={false} className="standard-link" href="/#create">去写第一句话</Link></div> :
-      <div className="project-grid">{projects.map((project, index) => <Link prefetch={false} key={project.id} className="project-card" href={"/workspace/" + encodeURIComponent(project.id)}>
+      <div className="projects-heading"><div><a className="overlink" href="/"><ChevronLeft size={16} />官网首页</a><h1>我的项目</h1></div><a className="primary-button" href="/#create"><Plus size={18} />创建项目</a></div>
+      {!user && projects.length > 0 && <div className="guest-note"><Folder size={18} /><span>这些项目保存在当前访客身份下。<a href={"/register" + next}>注册账号</a>后可在其他设备继续。</span></div>}
+      {projects.length === 0 ? <div className="empty-projects"><Layers size={36} strokeWidth={1.4} /><h2>从一个网页想法开始</h2><p>在首页描述你的需求，创建的项目就会出现在这里。</p><a className="standard-link" href="/#create">去写第一句话</a></div> :
+      <div className="project-grid">{projects.map((project, index) => <a key={project.id} className="project-card" href={"/workspace/" + encodeURIComponent(project.id)}>
         <span className={"project-tile tint-" + (index % 3)}><Layers size={23} strokeWidth={1.6} /></span>
         <div><h2>{project.title}</h2><p>更新于 {formatDate(project.updatedAt)}</p></div>
-      </Link>)}</div>}
+      </a>)}</div>}
     </section>
     : detail && <div className="work">
-      <div className="work-heading"><Link prefetch={false} className="overlink" href="/workspace"><ChevronLeft size={16} />我的项目</Link><h1 title={detail.project.title}>{detail.project.title}</h1>
-        {!user && <Link prefetch={false} className="save-account" href={"/register" + next}>保存到账号</Link>}
+      <div className="work-heading"><a className="overlink" href="/workspace"><ChevronLeft size={16} />我的项目</a><h1 title={detail.project.title}>{detail.project.title}</h1>
+        {!user && <a className="save-account" href={"/register" + next}>保存到账号</a>}
       </div>
       <div className="mobile-tabs" aria-label="工作区域">
         <button aria-pressed={tab === "chat"} onClick={() => setTab("chat")}><MessageSquare size={16} />项目对话</button>

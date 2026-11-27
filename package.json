@@ -14,7 +14,8 @@
     "db:generate": "drizzle-kit generate",
     "db:local": "node scripts/local-db.mjs",
     "check": "tsc --noEmit --incremental false",
-    "test": "node --test tests/platform/*.test.mjs"
+    "test": "node --test tests/platform/*.test.mjs",
+    "test:browser": "node --test tests/browser/account-navigation.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
@@ -36,6 +37,7 @@
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.4",
     "miniflare": "4.20260515.0",
+    "playwright-core": "1.65.1",
     "react-server-dom-webpack": "19.2.6",
     "typescript": "5.9.3",
     "vinext": "1.0.0-beta.5",
