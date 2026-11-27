@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { reportFailure, withMaintenanceConnection } from "./mysql-maintenance.mjs";
-import { backfillLegacyThreads } from "../db/legacy-threads.mjs";
+import { backfillLegacyThreads, backfillRecordedParents } from "../db/legacy-threads.mjs";
 
 const folder = new URL("../db/mysql/", import.meta.url);
 const ledger = "_lc_schema_migrations";
@@ -70,6 +70,7 @@ async function migrate(connection) {
     console.log(name + (start === statements.length ? " 已应用。" : " 迁移完成。"));
   }
   await backfillLegacyThreads(connection);
+  await backfillRecordedParents(connection);
 }
 
 await withMaintenanceConnection(migrate).catch(reportFailure);

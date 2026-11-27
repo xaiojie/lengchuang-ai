@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, boolean, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
+  bigint, boolean, char, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
 } from "drizzle-orm/mysql-core";
 
 const id = (name: string) => varchar(name, { length: 128 });
@@ -114,6 +114,10 @@ export const versions = mysqlTable("versions", {
   projectId: id("project_id").notNull().references(() => projects.id),
   threadId: id("thread_id"),
   publishedBaseVersionId: id("published_base_version_id"),
+  parentVersionId: id("parent_version_id"),
+  parentKnown: boolean("parent_known").notNull().default(false),
+  restoredFromVersionId: id("restored_from_version_id"),
+  editHash: char("edit_hash", {length: 64}),
   detached: boolean("detached").notNull().default(false),
   label: varchar("label", { length: 191 }).notNull(),
   html: longtext("html").notNull(),
@@ -121,6 +125,7 @@ export const versions = mysqlTable("versions", {
 }, (table) => [
   index("versions_project_idx").on(table.projectId, table.seq),
   index("versions_thread_idx").on(table.projectId, table.threadId, table.seq),
+  uniqueIndex("versions_thread_edit_idx").on(table.threadId, table.editHash),
 ]);
 
 export const publications = mysqlTable("publications", {

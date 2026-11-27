@@ -70,3 +70,26 @@ export async function backfillLegacyThreads(connection, { inTransaction = false 
     cursor = rows.at(-1).seq;
   }
 }
+
+// The preceding release already stored the actual generator input on claimed jobs. Other old
+// versions have no reliable parent: sequence order does not establish which snapshot was edited.
+export async function backfillRecordedParents(connection) {
+  let cursor = null;
+  for (;;) {
+    const [rows] = await connection.execute(`
+      SELECT v.id,v.seq FROM versions v JOIN jobs j ON j.id=v.id AND j.project_id=v.project_id
+        AND COALESCE(j.thread_id,j.project_id)=COALESCE(v.thread_id,v.project_id)
+      JOIN project_threads t ON t.id=COALESCE(v.thread_id,v.project_id) AND t.project_id=v.project_id
+      LEFT JOIN versions parent ON parent.id=j.base_version_id AND parent.project_id=v.project_id
+       WHERE v.parent_known=0 AND (? IS NULL OR v.seq>?) AND v.label IN ('对话生成','生成草稿（待应用）')
+         AND (j.started_at IS NOT NULL OR j.base_version_id IS NOT NULL)
+         AND (j.base_version_id IS NULL OR COALESCE(parent.thread_id,parent.project_id)=t.id OR parent.id=t.base_version_id)
+       ORDER BY v.seq LIMIT 250`, [cursor,cursor]);
+    if (!rows.length) return;
+    const ids = rows.map(row => row.id);
+    await connection.execute(`UPDATE versions v JOIN jobs j ON j.id=v.id AND j.project_id=v.project_id
+      SET v.parent_version_id=j.base_version_id,v.parent_known=1
+      WHERE v.parent_known=0 AND v.id IN (${ids.map(() => "?").join(",")})`, ids);
+    cursor = rows.at(-1).seq;
+  }
+}

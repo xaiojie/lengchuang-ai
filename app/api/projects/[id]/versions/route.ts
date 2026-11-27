@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import type { PlatformDatabase } from "@/db";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
-import { appendVersion, checkSource, type ProjectThread } from "@/lib/platform/threads";
+import { appendVersion, checkSource, draftPublicationBase, type ProjectThread } from "@/lib/platform/threads";
 
 type Context = {params: Promise<{id: string}>};
 type Publication = {versionId: string; publishedAt: string};
@@ -24,13 +25,15 @@ export function GET(request: Request, {params}: Context) {
   return withApi(request, async db => {
     const {thread} = await requireThread(db, request, (await params).id);
     const current = await publication(db, thread.projectId);
-    const versions = await db.prepare(`SELECT id,label,COALESCE(thread_id,project_id) AS threadId,detached,created_at AS createdAt
+    const versions = await db.prepare(`SELECT id,label,COALESCE(thread_id,project_id) AS threadId,detached,
+      parent_version_id AS parentVersionId,parent_known AS parentKnown,restored_from_version_id AS restoredFromVersionId,created_at AS createdAt
       FROM versions WHERE project_id=? AND (COALESCE(thread_id,project_id)=? OR id=?) ORDER BY seq DESC`)
       .bind(thread.projectId, thread.id, thread.baseVersionId)
-      .all<{id: string; label: string; threadId: string; detached: number; createdAt: string}>();
+      .all<{id: string; label: string; threadId: string; detached: number; parentVersionId: string | null;
+        parentKnown: number; restoredFromVersionId: string | null; createdAt: string}>();
     const selected = new URL(request.url).searchParams.get("version") ?? thread.headVersionId;
     const source = selected === null ? null : await versionSource(db, thread, selected, current?.versionId ?? null);
-    return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached})), source, publication: current});
+    return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached, parentKnown: !!row.parentKnown})), source, publication: current});
   });
 }
 
@@ -65,6 +68,11 @@ async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record
   return reply({url: "/p/" + thread.projectId});
 }
 
+function retainedDraft(thread: ProjectThread, retainedVersionId: string) {
+  return reply({code: "draft_conflict", error: "这个对话已有更新。你的改动已保存在版本历史中，可以比较后重新应用。",
+    draftVersionId: thread.headVersionId, retainedVersionId}, 409);
+}
+
 export function POST(request: Request, {params}: Context) {
   return withApi(request, async db => {
     const {id} = await params;
@@ -74,18 +82,32 @@ export function POST(request: Request, {params}: Context) {
       const at = new Date().toISOString();
       if (data.action === "publish") return publish(tx, thread, data, at);
       if (data.action !== "save" && data.action !== "restore") throw new ApiError(400, "未知的版本操作。");
-      if (typeof data.base !== "string" && data.base !== null) throw new ApiError(400, "请刷新后再保存。");
-      if ((data.base || null) !== thread.headVersionId)
-        return reply({code: "draft_conflict", error: "这个对话已有新的草稿版本，请核对改动后再保存。", draftVersionId: thread.headVersionId}, 409);
+      if (data.base !== null && (typeof data.base !== "string" || data.base.length > 128))
+        throw new ApiError(400, "请刷新后再保存。");
+      const base = data.base || null;
+      const anchor = await draftPublicationBase(tx, thread, base);
       let source = data.html;
+      let restoredFrom: string | undefined;
       if (data.action === "restore") {
         if (typeof data.version !== "string") throw new ApiError(400, "请选择要恢复的版本。");
-        source = await versionSource(tx, thread, data.version, null);
+        restoredFrom = data.version;
+        source = await versionSource(tx, thread, restoredFrom, null);
       }
       checkSource(source);
+      // The same edit can be delivered by two tabs or retried after a lost response. The unique
+      // per-thread digest covers its input, action and exact source bytes, including trailing spaces.
+      const editHash = createHash("sha256").update(JSON.stringify([data.action,base,restoredFrom ?? null]))
+        .update("\0").update(source).digest("hex");
+      const replay = await tx.prepare("SELECT id FROM versions WHERE project_id=? AND thread_id=? AND edit_hash=?")
+        .bind(thread.projectId,thread.id,editHash).first<string>("id");
+      if (replay) return replay === thread.headVersionId ? reply({version: replay}) : retainedDraft(thread, replay);
       const version = crypto.randomUUID();
-      await appendVersion(tx, thread, {id: version, label: data.action === "restore" ? "恢复历史版本" : "手动编辑", html: source, at});
-      return reply({version});
+      const detached = base !== thread.headVersionId;
+      const actionLabel = data.action === "restore" ? "恢复历史版本" : "手动编辑";
+      await appendVersion(tx, thread, {id: version, label: detached ? actionLabel + "（待应用）" : actionLabel,
+        html: source, at, detached, parentVersionId: base, restoredFromVersionId: restoredFrom,
+        publishedBaseVersionId: anchor, editHash});
+      return detached ? retainedDraft(thread, version) : reply({version});
     });
   });
 }

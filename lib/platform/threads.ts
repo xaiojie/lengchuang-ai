@@ -80,6 +80,18 @@ async function branchSource(tx: PlatformDatabase, projectId: string, versionId: 
   return source;
 }
 
+/** The current head, the fork point and this conversation's own historical versions are admissible inputs. */
+export async function draftPublicationBase(tx: PlatformDatabase, thread: ProjectThread, base: string | null) {
+  if (base === thread.headVersionId) return thread.publishedBaseVersionId;
+  if (base === null) {
+    if (thread.baseVersionId === null) return null;
+  } else {
+    const source = await branchSource(tx, thread.projectId, base);
+    if (source.threadId === thread.id || base === thread.baseVersionId) return source.anchor;
+  }
+  throw new ApiError(404, "找不到这个对话中的修改起始版本。");
+}
+
 export async function createThread(tx: PlatformDatabase, projectId: string, data: Record<string, unknown>) {
   const title = typeof data.title === "string" ? data.title.trim() : "";
   if (!title || title.length > 96) throw new ApiError(400, "请填写 96 个字符以内的对话标题。");
@@ -126,10 +138,13 @@ export function checkSource(source: unknown): asserts source is string {
 /** The transaction must already hold this thread's write lock. */
 export async function appendVersion(tx: PlatformDatabase, thread: ProjectThread, version: {
   id: string; label: string; html: string; at: string; detached?: boolean; publishedBaseVersionId?: string | null;
+  parentVersionId: string | null | undefined; restoredFromVersionId?: string; editHash?: string;
 }) {
   const { id, label, html, at, detached = false, publishedBaseVersionId = thread.publishedBaseVersionId } = version;
-  await tx.prepare(`INSERT INTO versions (id,project_id,thread_id,label,html,created_at,published_base_version_id,detached)
-    VALUES (?,?,?,?,?,?,?,?)`).bind(id, thread.projectId, thread.id, label, html, at, publishedBaseVersionId, detached).run();
+  await tx.prepare(`INSERT INTO versions (id,project_id,thread_id,label,html,created_at,published_base_version_id,detached,
+      parent_version_id,parent_known,restored_from_version_id,edit_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id, thread.projectId, thread.id, label, html, at, publishedBaseVersionId, detached,
+      version.parentVersionId ?? null, version.parentVersionId !== undefined, version.restoredFromVersionId ?? null, version.editHash ?? null).run();
   await tx.prepare(`UPDATE project_threads SET updated_at=GREATEST(updated_at,?),
       head_version_id=IF(?,head_version_id,?) WHERE project_id=? AND id=?`)
     .bind(at, detached, id, thread.projectId, thread.id).run();
@@ -143,9 +158,9 @@ export async function writeGeneratedVersion(tx: PlatformDatabase, data: {
   checkSource(data.html);
   const { projectId, threadId, jobId } = data;
   const thread = await readThread(tx, projectId, threadId, true);
-  const job = await tx.prepare(`SELECT base_version_id AS baseVersionId FROM jobs
+  const job = await tx.prepare(`SELECT base_version_id AS baseVersionId,started_at AS startedAt FROM jobs
     WHERE id=? AND project_id=? AND COALESCE(thread_id,project_id)=?`).bind(jobId, projectId, threadId)
-    .first<{baseVersionId: string | null}>();
+    .first<{baseVersionId: string | null; startedAt: string | null}>();
   if (!job || job.baseVersionId !== data.baseVersionId) throw new ApiError(409, "任务的对话或版本基线已经变化。");
   const replay = await tx.prepare(`SELECT detached FROM versions WHERE id=? AND project_id=?
     AND COALESCE(thread_id,project_id)=?`).bind(jobId, projectId, threadId).first<{detached: number}>();
@@ -156,11 +171,12 @@ export async function writeGeneratedVersion(tx: PlatformDatabase, data: {
   const detached = thread.headVersionId !== data.baseVersionId;
   // A fork from a late result inherits the input version's publication baseline. The current
   // thread might already have published a different manual edit while this result was running.
-  let anchor = thread.publishedBaseVersionId;
-  if (detached) anchor = data.baseVersionId && (await branchSource(tx, projectId, data.baseVersionId)).anchor;
+  // An already-running pre-upgrade task can have no recorded input. Keep its result recoverable.
+  const parent = job.startedAt !== null || job.baseVersionId !== null ? job.baseVersionId : undefined;
+  const anchor = parent === undefined ? null : await draftPublicationBase(tx, thread, parent);
   await appendVersion(tx, thread, {
     id: jobId, label: detached ? "生成草稿（待应用）" : "对话生成", html: data.html, at: data.at,
-    detached, publishedBaseVersionId: anchor,
+    detached, publishedBaseVersionId: anchor, parentVersionId: parent,
   });
   return detached ? "conflict" : "saved";
 }

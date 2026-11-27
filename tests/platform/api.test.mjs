@@ -244,14 +244,21 @@ test("import and edit private drafts, publish a snapshot, restore without changi
   const published=(await call(path,{cookie:guest,body:{action:"publish",version:first}})).data.url;
   const edits=await call(path,{cookie:guest,body:{action:"save",base:first,html:"<!doctype html><h1>第二版</h1>"}});
   const second=edits.data.version;
-  await call(path,{cookie:guest,body:{action:"save",base:first,html:"过期编辑"},status:409});
+  const stale={action:"save",base:first,html:"<h1>第二个标签页保留的草稿</h1>"};
+  const conflict=(await call(path,{cookie:guest,body:stale,status:409})).data;
+  assert.ok(conflict.retainedVersionId);
+  const repeated=(await call(path,{cookie:guest,body:stale,status:409})).data;
+  assert.equal(repeated.retainedVersionId,conflict.retainedVersionId);
+  const retained=(await call(path+"?version="+conflict.retainedVersionId,{cookie:guest})).data;
+  assert.equal(retained.source,stale.html);
+  assert.equal(retained.versions.find(v=>v.id===conflict.retainedVersionId).parentVersionId,first);
   assert.equal((await call(path,{cookie:guest})).data.publication.versionId,first);
   assert.equal((await call(path,{cookie:guest,body:{action:"publish",version:second,basePublishedVersionId:first}})).data.url,published);
   await call(path,{cookie:guest,body:{action:"restore",base:second,version:first}});
   const final=(await call(path,{cookie:guest})).data;
   assert.equal(final.publication.versionId,second);
   assert.equal(final.source,importBody.html);
-  assert.equal(final.versions.length,3);
+  assert.equal(final.versions.length,4);
 });
 
 test("personal provider key is validated, encrypted, and only visible as a configured flag",async t=>{

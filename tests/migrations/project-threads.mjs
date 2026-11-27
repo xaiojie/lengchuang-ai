@@ -30,7 +30,8 @@ async function loadThreadAccess() {
     absWorkingDir: root, stdin: {contents:`
       export {PlatformDatabase} from "@/db";
       export {readThread,writeGeneratedVersion} from "@/lib/platform/threads";
-      export {POST as versionAction} from "@/app/api/projects/[id]/versions/route";
+      export {POST as versionAction,GET as versionList} from "@/app/api/projects/[id]/versions/route";
+      export {POST as importProject} from "@/app/api/projects/import/route";
       export {POST as newThread} from "@/app/api/projects/[id]/threads/route";`,
       loader:"ts", resolveDir:root}, bundle:true, write:false, format:"cjs", platform:"node", external:["mysql2/promise"],
   });
@@ -98,28 +99,32 @@ async function verifyD1Import() {
   assert.deepEqual(await legacySnapshot(),first);
   const [[thread]] = await connection.query("SELECT id,head_version_id AS head,published_base_version_id AS anchor FROM project_threads WHERE project_id='d1'");
   assert.deepEqual(thread,{id:"d1",head:"d1v",anchor:"d1v"});
-  const [[version]] = await connection.query("SELECT seq,html,thread_id FROM versions WHERE id='d1v'");
-  assert.deepEqual(version,{seq:90001,html:"<p>旧源码</p>\0末尾",thread_id:"d1"});
+  const [[version]] = await connection.query("SELECT seq,html,thread_id,parent_known,parent_version_id FROM versions WHERE id='d1v'");
+  assert.deepEqual(version,{seq:90001,html:"<p>旧源码</p>\0末尾",thread_id:"d1",parent_known:0,parent_version_id:null});
   const [[usage]] = await connection.query("SELECT thread_id,input_tokens,output_tokens FROM model_usage WHERE id='d1u'");
   assert.deepEqual(usage,{thread_id:"d1",input_tokens:0,output_tokens:null});
+}
+
+async function openWorkspace() {
+  const token = randomBytes(32).toString("hex");
+  const hash = createHash("sha256").update(token).digest("hex");
+  await connection.execute("INSERT INTO sessions (token_hash,owner_id,expires_at) VALUES (?,'owner',?)", [hash,Date.now()+600_000]);
+  const origin = "http://127.0.0.1";
+  return async (handler, path, body, status=200) => {
+    const request = new Request(origin+(path.startsWith("/") ? path : "/api/projects/p1/"+path),{
+      method:body===undefined ? "GET" : "POST",headers:{Origin:origin,"Content-Type":"application/json",Cookie:"lengchuang="+token},body:JSON.stringify(body),
+    });
+    const response = await handler(request,{params:Promise.resolve({id:"p1"})});
+    const result = await response.json();
+    assert.ok([status].flat().includes(response.status),response.status+" "+JSON.stringify(result));
+    return result;
+  };
 }
 
 // A user can fork an imported public version, edit/publish while a generator is running,
 // and fork the late output again. The second fork must still see the older input baseline.
 async function verifyLateFork(db, {newThread,versionAction,writeGeneratedVersion,readThread}) {
-  const token = randomBytes(32).toString("hex");
-  const hash = createHash("sha256").update(token).digest("hex");
-  await connection.execute("INSERT INTO sessions (token_hash,owner_id,expires_at) VALUES (?,'owner',?)", [hash,Date.now()+60_000]);
-  const origin = "http://127.0.0.1";
-  const post = async (handler, path, body, status=200) => {
-    const request = new Request(origin+"/api/projects/p1/"+path,{
-      method:"POST",headers:{Origin:origin,"Content-Type":"application/json",Cookie:"lengchuang="+token},body:JSON.stringify(body),
-    });
-    const response = await handler(request,{params:Promise.resolve({id:"p1"})});
-    const result = await response.json();
-    assert.equal(response.status,status,JSON.stringify(result));
-    return result;
-  };
+  const post = await openWorkspace();
   const fork = (baseVersionId,title) => post(newThread,"threads",{baseVersionId,title,requestId:title},201);
   const {thread} = await fork("vrollback","first-fork");
   const endpoint = "versions?thread="+thread.id;
@@ -133,6 +138,8 @@ async function verifyLateFork(db, {newThread,versionAction,writeGeneratedVersion
   const generated = {projectId:"p1",threadId:thread.id,jobId:"late-job",baseVersionId:"vrollback",at,html:"<p>迟到的生成版本</p>"};
   for(let retry=0;retry<2;retry++)
     assert.equal(await db.transaction(tx=>writeGeneratedVersion(tx,generated)),"conflict");
+  const [[lineage]] = await connection.query("SELECT parent_known,parent_version_id FROM versions WHERE id='late-job'");
+  assert.deepEqual(lineage,{parent_known:1,parent_version_id:"vrollback"});
   assert.equal((await readThread(db,"p1",thread.id)).headVersionId,saved.version);
   const {thread:second} = await fork("late-job","second-fork");
   const next = "versions?thread="+second.id;
@@ -141,6 +148,57 @@ async function verifyLateFork(db, {newThread,versionAction,writeGeneratedVersion
   await post(versionAction,next,{...publish,reapply:true,basePublishedVersionId:"vrollback"},409);
   await post(versionAction,next,{...publish,reapply:true});
   assert.equal((await readThread(db,"p1",thread.id)).headVersionId,saved.version);
+}
+
+async function verifyCompetingEditors({newThread,versionAction,versionList,importProject}) {
+  const first = await openWorkspace();
+  const otherDevice = await openWorkspace();
+  const {id:imported} = await first(importProject,"/api/projects/import",{
+    title:"导入",html:"<p>文件</p>",requestId:crypto.randomUUID(),
+  },201);
+  const [[rootVersion]] = await connection.execute("SELECT parent_known,parent_version_id FROM versions WHERE project_id=?",[imported]);
+  assert.deepEqual(rootVersion,{parent_known:1,parent_version_id:null});
+  const fork = async (name) => (await first(newThread,"threads",{title:name,requestId:name,baseVersionId:"vrollback"},201)).thread.id;
+  const endpoint = "versions?thread="+await fork("editor");
+  const sibling = "versions?thread="+await fork("sibling");
+  const drafts = ["<p>甲\0末尾</p>\n  ","<p>乙</p>\n"];
+  const changes = drafts.map(html=>({action:"save",base:"vrollback",html}));
+  const responses = await Promise.all([first(versionAction,endpoint,changes[0],[200,409]),otherDevice(versionAction,endpoint,changes[1],[200,409])]);
+  const losers = responses.map((r,i) => r.retainedVersionId ? i : -1).filter(i => i>=0);
+  assert.equal(losers.length,1);
+  const losing = losers[0], winning = 1-losing;
+  const kept = responses[losing].retainedVersionId, head = responses[winning].version;
+  assert.equal(responses[losing].draftVersionId,head);
+  const freshDevice = await openWorkspace();
+  const recover = await freshDevice(versionList,endpoint+"&version="+kept);
+  assert.equal(recover.source,drafts[losing]);
+  assert.equal(recover.thread.headVersionId,head);
+  const entry = recover.versions.find(v=>v.id===kept);
+  assert.equal(entry.detached,true);
+  assert.equal(entry.parentVersionId,"vrollback");
+  assert.equal(entry.parentKnown,true);
+  for (const send of [first,otherDevice]) assert.equal((await send(versionAction,endpoint,changes[losing],409)).retainedVersionId,kept);
+  assert.equal((await first(versionAction,endpoint,changes[winning])).version,head);
+  // A published version from a sibling is readable for comparison, but cannot be used as this conversation's edit base.
+  for (const badBase of ["late-job","vfresh",null])
+    await first(versionAction,endpoint,{action:"save",base:badBase,html:"伪造"},404);
+  await first(versionList,sibling+"&version="+kept,undefined,404);
+  const prior = await first(versionList,endpoint);
+  assert.equal(prior.versions.length,3);
+  const variant = await first(versionAction,endpoint,{...changes[losing],html:changes[losing].html+" "},409);
+  assert.notEqual(variant.retainedVersionId,kept);
+  const restore = {action:"restore",version:kept,base:"vrollback"};
+  const staleRestore = (await first(versionAction,endpoint,restore,409)).retainedVersionId;
+  assert.equal((await otherDevice(versionAction,endpoint,restore,409)).retainedVersionId,staleRestore);
+  const applied = (await freshDevice(versionAction,endpoint,{...restore,base:head})).version;
+  const final = await freshDevice(versionList,endpoint);
+  assert.equal(final.source,drafts[losing]);
+  assert.equal(final.thread.headVersionId,applied);
+  for (const [id,parent,detached] of [[staleRestore,"vrollback",true],[applied,head,false]]) {
+    const v = final.versions.find(item=>item.id===id);
+    assert.deepEqual([v.parentKnown,v.parentVersionId,v.restoredFromVersionId,v.detached],[true,parent,kept,detached]);
+  }
+  assert.equal((await first(versionAction,endpoint,changes[winning],409)).retainedVersionId,head);
 }
 
 try {
@@ -186,6 +244,11 @@ try {
   // Simulate receipt loss between MySQL's final atomic ALTER and its migration checkpoint.
   await connection.query("UPDATE _lc_schema_migrations SET steps=steps-1 WHERE name='0001_project_threads.sql'");
   await connection.query("UPDATE _lc_schema_migrations SET steps=0 WHERE name='0002_inference_failures.sql'");
+  await connection.query("UPDATE _lc_schema_migrations SET steps=1 WHERE name='0003_version_parents.sql'");
+  // A pre-lineage generator recorded its actual input on its job, while neighboring manual/legacy snapshots did not.
+  await connection.execute(`UPDATE jobs SET base_version_id='vfresh',started_at=? WHERE id='jfresh'`,[at]);
+  await connection.execute(`INSERT INTO versions (id,project_id,thread_id,label,html,created_at)
+    VALUES ('jfresh','p2','p2','对话生成','旧生成',?)`,[at]);
   const afterRollback = await legacySnapshot();
   await migrate();
   await migrate();
@@ -194,9 +257,12 @@ try {
     const [[{n}]] = await connection.query("SELECT COUNT(*) AS n FROM "+table+" WHERE thread_id IS NULL OR thread_id<>project_id");
     assert.equal(Number(n),0);
   }
+  const [oldParents] = await connection.query("SELECT id,parent_known,parent_version_id FROM versions WHERE id IN ('jfresh','vfresh') ORDER BY id");
+  assert.deepEqual(oldParents,[{id:"jfresh",parent_known:1,parent_version_id:"vfresh"},{id:"vfresh",parent_known:0,parent_version_id:null}]);
   await verifyLateFork(dbClient,access);
+  await verifyCompetingEditors(access);
   await verifyD1Import();
-  console.log("旧表逐字段保留、回滚写入即时读取、重启迁移、迟到生成分支发布保护、D1 导入及重复导入均通过。");
+  console.log("迁移、回滚写入、D1 重复导入、版本来源、迟到生成、双标签冲突幂等保存与跨会话恢复均通过。");
 } finally {
   delete globalThis.lengchuangPlatformDb;
   connection.release();

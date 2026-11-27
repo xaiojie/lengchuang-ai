@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       await tx.prepare("INSERT INTO projects (id, owner_id, creation_request_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(projectId, owner, requestId, title.trim(), timestamp, timestamp).run();
       const thread = await readThread(tx, projectId, projectId, true);
-      await appendVersion(tx, thread, {id: crypto.randomUUID(), label: "导入源码", html, at: timestamp});
+      await appendVersion(tx, thread, {id: crypto.randomUUID(), label: "导入源码", html, at: timestamp, parentVersionId: null});
       return projectId;
     });
     return reply({ id }, 201, visitor.cookie);
