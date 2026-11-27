@@ -1,5 +1,6 @@
+import { sql } from "drizzle-orm";
 import {
-  bigint, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
+  bigint, boolean, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
 } from "drizzle-orm/mysql-core";
 
 const id = (name: string) => varchar(name, { length: 128 });
@@ -50,16 +51,37 @@ export const projects = mysqlTable("projects", {
   index("projects_owner_updated_idx").on(table.ownerId, table.updatedAt, table.seq),
 ]);
 
+export const projectThreads = mysqlTable("project_threads", {
+  id: id("id").primaryKey(),
+  projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  creationRequestId: id("creation_request_id"),
+  baseMode: varchar("base_mode", { length: 16 }).notNull().default("empty"),
+  title: varchar("title", { length: 255 }).notNull(),
+  provider: provider(),
+  model: model(),
+  baseVersionId: id("base_version_id"),
+  headVersionId: id("head_version_id"),
+  publishedBaseVersionId: id("published_base_version_id"),
+  createdAt: time("created_at").notNull(),
+  updatedAt: time("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("threads_project_request_idx").on(table.projectId, table.creationRequestId),
+  index("threads_project_updated_idx").on(table.projectId, table.updatedAt),
+]);
+
 export const messages = mysqlTable("messages", {
   seq: sequence(),
   id: id("id").notNull().unique(),
   projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  threadId: id("thread_id"),
+  requestThreadId: id("request_thread_id").generatedAlwaysAs(sql`coalesce(\`thread_id\`, \`project_id\`)`, { mode: "virtual" }),
   role: varchar("role", { length: 16, enum: ["user", "assistant"] }).notNull(),
   content: longtext("content").notNull(),
   requestId: id("request_id"),
   createdAt: time("created_at").notNull(),
 }, (table) => [
-  uniqueIndex("messages_project_request_idx").on(table.projectId, table.requestId),
+  uniqueIndex("messages_thread_request_idx").on(table.requestThreadId, table.requestId),
+  index("messages_thread_idx").on(table.projectId, table.threadId, table.seq),
   index("messages_project_idx").on(table.projectId, table.seq),
 ]);
 
@@ -67,8 +89,12 @@ export const jobs = mysqlTable("jobs", {
   seq: sequence(),
   id: id("id").notNull().unique(),
   projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  threadId: id("thread_id"),
+  baseVersionId: id("base_version_id"),
+  startedAt: time("started_at"),
+  cancelRequestedAt: time("cancel_requested_at"),
   messageId: id("message_id").notNull().unique().references(() => messages.id, { onDelete: "cascade" }),
-  status: varchar("status", { length: 16, enum: ["queued", "running", "ready", "failed"] }).notNull().default("queued"),
+  status: varchar("status", { length: 16, enum: ["queued", "running", "waiting_key", "cancelling", "cancelled", "ready", "failed"] }).notNull().default("queued"),
   detail: text("detail"),
   previewUrl: text("preview_url"),
   workspaceUrl: text("workspace_url"),
@@ -76,16 +102,26 @@ export const jobs = mysqlTable("jobs", {
   model: model().default("deepseek-flash"),
   createdAt: time("created_at").notNull(),
   updatedAt: time("updated_at").notNull(),
-}, (table) => [index("jobs_project_idx").on(table.projectId, table.seq)]);
+}, (table) => [
+  index("jobs_project_idx").on(table.projectId, table.seq),
+  index("jobs_thread_idx").on(table.projectId, table.threadId, table.seq),
+  index("jobs_queue_idx").on(table.status, table.createdAt, table.seq),
+]);
 
 export const versions = mysqlTable("versions", {
   seq: sequence(),
   id: id("id").notNull().unique(),
   projectId: id("project_id").notNull().references(() => projects.id),
+  threadId: id("thread_id"),
+  publishedBaseVersionId: id("published_base_version_id"),
+  detached: boolean("detached").notNull().default(false),
   label: varchar("label", { length: 191 }).notNull(),
   html: longtext("html").notNull(),
   createdAt: time("created_at").notNull(),
-}, (table) => [index("versions_project_idx").on(table.projectId, table.seq)]);
+}, (table) => [
+  index("versions_project_idx").on(table.projectId, table.seq),
+  index("versions_thread_idx").on(table.projectId, table.threadId, table.seq),
+]);
 
 export const publications = mysqlTable("publications", {
   projectId: id("project_id").primaryKey().references(() => projects.id),
@@ -102,11 +138,14 @@ export const modelKeys = mysqlTable("model_keys", {
 export const modelUsage = mysqlTable("model_usage", {
   id: id("id").primaryKey(),
   projectId: id("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  threadId: id("thread_id"),
   jobId: id("job_id").references(() => jobs.id, { onDelete: "set null" }),
   provider: provider(),
   model: model(),
   keySource: varchar("key_source", { length: 16, enum: ["personal", "platform"] }).notNull(),
   status: varchar("status", { length: 16, enum: ["success", "failure"] }).notNull(),
+  upstreamStatus: int("upstream_status", { unsigned: true }),
+  failureKind: varchar("failure_kind", { length: 32 }),
   inputTokens: counter("input_tokens"),
   outputTokens: counter("output_tokens"),
   cacheReadTokens: counter("cache_read_tokens"),
@@ -114,6 +153,16 @@ export const modelUsage = mysqlTable("model_usage", {
   createdAt: time("created_at").notNull(),
 }, (table) => [
   index("model_usage_project_idx").on(table.projectId),
+  index("model_usage_thread_idx").on(table.projectId, table.threadId, table.createdAt),
   index("model_usage_job_idx").on(table.jobId),
   index("model_usage_created_idx").on(table.createdAt),
 ]);
+
+export const queueLock = mysqlTable("queue_lock", {
+  id: int("id").primaryKey(),
+});
+
+export const queueTenants = mysqlTable("queue_tenants", {
+  tenantKey: id("tenant_key").primaryKey(),
+  lastStartedAt: time("last_started_at").notNull(),
+});

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { reportFailure, withMaintenanceConnection } from "./mysql-maintenance.mjs";
+import { backfillLegacyThreads } from "../db/legacy-threads.mjs";
 
 // Foreign-key parents precede their children. Only recorded legacy schema changes have a fallback.
 const tables = [
@@ -144,7 +145,9 @@ async function copyBatch(connection, table, columns, batch, ordinal) {
   const keySql = keys.length === 1 ? quoted(keys[0]) : "(" + keys.map(quoted).join(",") + ")";
   const marker = keys.length === 1 ? "?" : "(" + keys.map(() => "?").join(",") + ")";
   const fields = columns.map(quoted).join(",");
-  const lookup = "SELECT " + fields + " FROM " + quoted(table.name) + " WHERE " + keySql + " IN (" +
+  const scoped = ["messages", "jobs", "versions", "model_usage"].includes(table.name);
+  const scope = scoped ? ",COALESCE(thread_id,project_id) AS threadId" : "";
+  const lookup = "SELECT " + fields + scope + " FROM " + quoted(table.name) + " WHERE " + keySql + " IN (" +
     batch.map(() => marker).join(",") + ") FOR UPDATE";
   const ids = batch.flatMap((row) => keys.map((key) => param(row[key])));
   const read = async () => {
@@ -152,6 +155,8 @@ async function copyBatch(connection, table, columns, batch, ordinal) {
     return new Map(records.map((row) => [identity(keys, row), row]));
   };
   const confirm = (row, found, offset) => {
+    if (scoped && found.threadId !== row.project_id)
+      throw new Error("D1 源记录与其他对话冲突：" + table.name + " 第 " + (ordinal + offset + 1) + " 条。");
     const mismatch = columns.find((name) => typeof row[name] === "bigint"
       ? String(found[name]) !== row[name].toString()
       : found[name] !== row[name]);
@@ -185,7 +190,8 @@ async function migrateData(connection, plans) {
   const [installed] = await connection.query(
     "SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_COLLATION AS collationName FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()",
   );
-  if (tables.some((table) => !installed.some((row) => row.name === table.name && row.engine === "InnoDB" && row.collationName === "utf8mb4_bin"))) {
+  if ([...tables.map(t => t.name), "project_threads"].some((name) => !installed.some(
+    (row) => row.name === name && row.engine === "InnoDB" && row.collationName === "utf8mb4_bin"))) {
     throw new Error("目标 MySQL 表尚未准备好。请先执行 npm run db:migrate。");
   }
   const [[{ packet }]] = await connection.query("SELECT @@max_allowed_packet AS packet");
@@ -221,6 +227,7 @@ async function migrateData(connection, plans) {
       if (table.expected !== verified || await count() !== before + BigInt(inserted)) throw new Error("记录数校验失败：" + table.name);
       summary.push({ table: table.name, source: verified, inserted, matched: verified - inserted });
     }
+    await backfillLegacyThreads(connection, { inTransaction: true });
     await connection.commit();
   } catch (error) {
     await connection.rollback();
