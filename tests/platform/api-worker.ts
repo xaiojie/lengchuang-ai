@@ -1,3 +1,7 @@
+import * as versions from "@/app/api/projects/[id]/versions/route";
+import * as sourceImport from "@/app/api/projects/import/route";
+import * as profile from "@/app/api/account/model/route";
+import * as inference from "@/app/api/inference/[id]/v1/messages/route";
 import * as session from "@/app/api/session/route";
 import * as login from "@/app/api/auth/login/route";
 import * as register from "@/app/api/auth/register/route";
@@ -12,6 +16,9 @@ const routes: Record<string, (request: Request) => Promise<Response>> = {
   "POST /api/auth/login": login.POST,
   "POST /api/auth/register": register.POST,
   "POST /api/auth/logout": logout.POST,
+  "POST /api/projects/import": sourceImport.POST,
+  "GET /api/account/model": profile.GET,
+  "POST /api/account/model": profile.POST,
   "GET /api/projects": projects.GET,
   "POST /api/projects": projects.POST,
 };
@@ -21,14 +28,18 @@ const worker = {
     const path = new URL(request.url).pathname;
     const route = routes[`${request.method} ${path}`];
     if (route) return route(request);
+    const model = /^\/api\/inference\/([^/]+)\/v1\/messages$/.exec(path);
+    if (model && request.method === "POST")
+      return inference.POST(request, { params: Promise.resolve({ id: model[1] }) });
     const runner = /^\/api\/runner\/([^/]+)\/dispatch$/.exec(path);
     if (runner && request.method === "POST") {
       return dispatch.POST(request, { params: Promise.resolve({ id: runner[1] }) });
     }
-    const match = /^\/api\/projects\/([^/]+)(\/messages)?$/.exec(path);
+    const match = /^\/api\/projects\/([^/]+)(\/(?:messages|versions))?$/.exec(path);
     if (match) {
       const context = { params: Promise.resolve({ id: match[1] }) };
       if (!match[2] && request.method === "GET") return project.GET(request, context);
+      if (match[2] === "/versions") return request.method === "GET" ? versions.GET(request,context) : versions.POST(request,context);
       if (match[2] && request.method === "POST") return messages.POST(request, context);
     }
     return new Response(null, { status: 404 });

@@ -1,8 +1,8 @@
-import Image from "next/image";
+import { BrandMark } from "@/components/BrandMark";
 
 export function Brand() {
   return <a className="studio-brand" href="/" aria-label="棱创AI 首页">
-    <Image unoptimized src="/brand-mark.svg" width="32" height="32" alt="" />
+    <BrandMark />
     <span>棱创<span className="brand-ai">AI</span></span>
   </a>;
 }

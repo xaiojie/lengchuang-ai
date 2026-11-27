@@ -8,6 +8,7 @@ export default defineConfig(async () => {
   configureToolEnvironment(process.cwd());
   const { cloudflare } = await import("@cloudflare/vite-plugin");
   return {
+    server: { fs: { deny: [".env", ".env.*", "**/*.env", "**/.dev.vars*", "**/*.{crt,pem}", "**/.git/**", "**/.wrangler/**", "**/.sites-runtime/**"] } },
     plugins: [
       vinext(),
       sites({ mockAuth: false }),

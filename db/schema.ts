@@ -3,6 +3,7 @@ import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqli
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
   email: text("email").notNull().unique(),
+  displayName: text("display_name"),
   passwordHash: text("password_hash").notNull(),
   createdAt: text("created_at").notNull(),
 });
@@ -60,3 +61,22 @@ export const jobs = sqliteTable("jobs", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [index("jobs_project_idx").on(table.projectId)]);
+
+export const versions = sqliteTable("versions", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id),
+  label: text("label").notNull(),
+  html: text("html").notNull(),
+  createdAt: text("created_at").notNull(),
+}, table => [index("versions_project_idx").on(table.projectId)]);
+
+export const publications = sqliteTable("publications", {
+  projectId: text("project_id").primaryKey().references(() => projects.id),
+  versionId: text("version_id").notNull().references(() => versions.id),
+  publishedAt: text("published_at").notNull(),
+});
+
+export const modelKeys = sqliteTable("model_keys", {
+  identity: text("identity").primaryKey(),
+  encrypted: text("encrypted").notNull(),
+});

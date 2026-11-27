@@ -1,10 +1,26 @@
 * { box-sizing: border-box; }
 :root {
   color-scheme: light;
-  --ink: #211e33;
-  --muted: #656175;
-  --violet: #6042d5;
-  --line: #e4e1eb;
+  --brand-indigo: #493bd6;
+  --brand-indigo-hover: #392bb5;
+  --brand-orchid: #754cc5;
+  --brand-mint: #65e5ce;
+  --brand-canvas: light-dark(#f5f7ff, #101327);
+  --brand-surface: light-dark(#fff, #1a2038);
+  --brand-tint: light-dark(#eef0fd, #242a46);
+  --brand-ink: light-dark(#171b36, #eff2ff);
+  --brand-muted: light-dark(#545f7a, #b6c0dc);
+  --brand-line: light-dark(#d9dfef, #37405d);
+  --brand-action: light-dark(var(--brand-indigo), #b7b2ff);
+  --brand-on-action: light-dark(#fff, #191436);
+  --brand-selected: light-dark(#6943ad, #d7baff);
+  --brand-selected-bg: light-dark(#efe9fc, #34284d);
+  --brand-success: light-dark(#08665d, #83ead3);
+  --brand-success-bg: light-dark(#dcf8f1, #173a37);
+  --ink: var(--brand-ink);
+  --muted: var(--brand-muted);
+  --violet: var(--brand-action);
+  --line: var(--brand-line);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   color: var(--ink);
   background: #fff;
@@ -18,8 +34,8 @@ button { cursor: pointer; }
 button:disabled { cursor: default; }
 a { color: inherit; text-decoration: none; }
 img { max-width: 100%; }
-:focus-visible { outline: 3px solid #795ee5; outline-offset: 4px; }
-::selection { background: #e2d9ff; color: #2c204f; }
+:focus-visible { outline: 3px solid var(--brand-selected); outline-offset: 4px; }
+::selection { background: #ded7ff; color: #27214d; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

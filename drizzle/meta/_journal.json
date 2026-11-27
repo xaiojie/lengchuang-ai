@@ -8,6 +8,20 @@
       "when": 1795756704614,
       "tag": "0000_platform",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795761767427,
+      "tag": "0001_long_tyger_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795761822459,
+      "tag": "0002_closed_apocalypse",
+      "breakpoints": true
     }
   ]
 }

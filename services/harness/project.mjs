@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, writeFile, rename } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { accessPolicy, browserRoute, guardTool } from "./access.mjs";
@@ -32,12 +32,12 @@ function json(res, status, value, extra) {
 }
 async function body(req) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") reject(415, "invalid_type");
-  if (Number(req.headers["content-length"]) > 128 * 1024) reject(413, "too_large");
+  if (Number(req.headers["content-length"]) > 1100 * 1024) reject(413, "too_large");
   let bytes = 0;
   const chunks = [];
   for await (const chunk of req) {
     bytes += Buffer.byteLength(chunk);
-    if (bytes > 128 * 1024) reject(413, "too_large");
+    if (bytes > 1100 * 1024) reject(413, "too_large");
     chunks.push(chunk);
   }
   let value;
@@ -61,13 +61,13 @@ export class ProjectInbox {
     }
   }
   accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
-  enqueue(messageId, prompt) {
+  enqueue(messageId, prompt, base) {
     if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
-    const op = this.tail.then(() => this.deliver(messageId, prompt));
+    const op = this.tail.then(() => this.deliver(messageId, prompt, base));
     this.tail = op.catch(() => {});
     return op;
   }
-  async deliver(messageId, prompt) {
+  async deliver(messageId, prompt, base) {
     const hash = digest(prompt);
     const previous = this.db.prepare("SELECT hash, accepted FROM handoffs WHERE id=?").get(messageId);
     if (previous && previous.hash !== hash) reject(409, "message_conflict");
@@ -78,6 +78,12 @@ export class ProjectInbox {
     if (!catalog.groups.some((group) => group.id === catalog.default.provider &&
       group.models.some((model) => model.id === catalog.default.model))) reject(503, "unavailable");
     this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash) VALUES(?, ?)").run(messageId, hash);
+    if (base && !previous) {
+      if (!uuid.test(base.id || "") || typeof base.html!=="string" || Buffer.byteLength(base.html)>512*1024) reject(400,"invalid_source");
+      const temp=join(this.config.workspace,".base-"+secret()+".tmp");
+      await writeFile(temp,base.html,{mode:0o600,flag:"wx"});
+      await rename(temp,join(this.config.workspace,"index.html"));
+    }
     const records = await this.ctx.sessionQuery.listSessions();
     const stored = records.find((record) => record.header.id === this.sessionId);
     if (!stored) {
@@ -98,6 +104,21 @@ export class ProjectInbox {
     return receipt;
   }
   async close() { await this.tail; this.db.close(); }
+}
+
+async function progress(ctx, inbox, messageId) {
+  if (!inbox.accepted()) return {state:"pending"};
+  const {events} = await ctx.sessionQuery.readSession(inbox.sessionId);
+  const start = events.findIndex(event => event.type === "user/message" && event.data.source?.rpcId === messageId);
+  if (start < 0) return {state:"pending"};
+  const remaining = events.slice(start + 1);
+  const end = remaining.findIndex(event => event.type === "turn/end");
+  if (end < 0) return {state:"running"};
+  const messages = remaining.slice(0,end).filter(event => event.type === "assistant/message").map(event => event.data.message);
+  const text = messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "";
+  const failed = remaining[end].data.reason.kind !== "completed";
+  return {state:failed ? "failed" : "ready", text:failed ? "这一轮生成未完成，请检查模型额度或稍后重试。" : text,
+    html:failed ? null : await previewHtml(inbox.config.workspace)};
 }
 
 export async function previewHtml(root) {
@@ -136,7 +157,7 @@ fetch("redeem", {method:"POST", headers:{"Content-Type":"application/json"}, bod
 const scriptHash = createHash("sha256").update(launchPage.split("<script>")[1].split("</script>")[0]).digest("base64");
 
 export const name = "lingchuang-private-project";
-export const inject = ["webServer", "connection", "connection.authentication", "remoteAccess", "tools",
+export const inject = ["webServer", "connection", "connection.authentication", "remoteAccess", "tools", "agents",
   "sessionController", "sessionQuery", "sessions", "workspaceRegistry"];
 
 export async function apply(ctx) {
@@ -189,7 +210,7 @@ export async function apply(ctx) {
     await next();
   }, { prepend: true });
 
-  for (const action of ["handoff", "preview", "launch", "redeem"]) {
+  for (const action of ["handoff", "managed-handoff", "preview", "progress", "launch", "managed-launch", "redeem"]) {
     ctx.effect(() => ctx.webServer.register({ kind: "exact", path: prefix + action, auth: "anonymous",
       async handler(req, res) {
         try {
@@ -201,9 +222,20 @@ export async function apply(ctx) {
           }
           const input = await body(req);
           if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
-          if (action === "handoff") return json(res, 200, await inbox.enqueue(input.messageId, input.prompt));
+          if (action.startsWith("managed-") && !process.env.LC_PLATFORM_ORIGIN) reject(503, "unconfigured_gateway");
+          if (action === "handoff" || action === "managed-handoff") {
+            const receipt = await inbox.enqueue(input.messageId,input.prompt,input.base);
+            return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
+          }
           if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
-          if (action === "launch") {
+          if (action === "progress") {
+            if (!input.messageId) {
+              const active = ctx.agents.get(inbox.sessionId)?.status === "running" || editors.size > 0;
+              return json(res, 200, { state: active ? "running" : "idle" });
+            }
+            return json(res, 200, await progress(ctx, inbox, input.messageId));
+          }
+          if (action === "launch" || action === "managed-launch") {
             if (!inbox.accepted()) reject(503, "unavailable");
             const now = Date.now();
             for (const [key, until] of tickets) if (until <= now) tickets.delete(key);

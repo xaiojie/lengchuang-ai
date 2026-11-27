@@ -1,0 +1,1 @@
+ALTER TABLE `accounts` ADD `display_name` text;

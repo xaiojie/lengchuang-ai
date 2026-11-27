@@ -15,8 +15,11 @@
 | `LC_PROJECT_ID` | 项目表中的 UUID |
 | `LC_PROJECT_TOKEN` | 主站用 `DSH_PROJECT_SECRET` 作 UTF-8 密钥，对 UTF-8 字符串 `lingchuang-harness:<项目 UUID>` 计算 HMAC-SHA256 所得的 64 位小写十六进制值。每个实例只收到自己的派生值 |
 | `LC_PUBLIC_ORIGIN` | 将模板中的占位符替换成该 UUID，得到此项目的 HTTPS 源地址。外部地址使用域名根路径 |
-| `DEEPSEEK_API_KEY` | 此实例的模型密钥。缺少可用模型时，交接返回 503，主站保留待处理消息 |
+| `LC_PLATFORM_ORIGIN` | 棱创主站的 HTTPS 源地址，例如 `https://studio.example.com`。实例使用按项目派生的内部凭据向主站请求生成，正式的模型密钥保存在主站 |
+| `DEEPSEEK_API_KEY` | 仅独立运行官方模型适配器时使用。启用主站模型网关后，实例自动改用项目凭据 |
 | `DEEPSEEK_BASE_URL` | 可选。官方适配器兼容的 Messages API 地址。省略时使用 DeepSeek 官方服务 |
+
+主站配置 `DSH_MODEL_GATEWAY=1`、`DSH_PROJECT_SECRET` 和平台密钥 `DEEPSEEK_API_KEY`。个人密钥由主站在每个模型请求上重新选择，账号未配置个人密钥时使用平台配置。网关或服务商返回错误时会结束本次请求。原生 Web 会话也经过同一条路径。
 
 从本目录构建镜像。以下为单个实例的部署例子，部署时为每个项目替换卷名、容器名、入口端口和环境文件。环境文件仅交给运行方保管。镜像默认以普通用户运行，内部端口 3080，`/workspace` 保存生成的文件，`/state` 保存 Harness 历史和持久化交接记录。
 
@@ -39,6 +42,9 @@ docker run -d --name lc-example \
 | 路径 | 请求字段 | 成功响应 |
 | --- | --- | --- |
 | `POST /__lingchuang/handoff` | `projectId, messageId, prompt`，消息 ID 为稳定的 UUID | `{status:"accepted",sessionId}`。表示官方会话已持久接收；模型执行的结果在工作台内可见 |
+| `POST /__lingchuang/managed-handoff` | 同 handoff。支持 `wantProgress: true` 和可选的 `base: {id,html}` | 要求实例已设置主站模型网关。工作台可将导入、编辑或恢复的源码交给本轮生成 |
+| `POST /__lingchuang/progress` | `projectId, messageId` | 返回 pending、running、ready 或 failed。完成后返回助手文本和可用的 HTML 快照。只发送 projectId 时返回实例是否繁忙 |
+| `POST /__lingchuang/managed-launch` | `projectId` | 生成经过主站模型网关的原生工作台入口 |
 | `POST /__lingchuang/preview` | `projectId` | `{html}`，读取根目录 `index.html` 的 UTF-8 内容，最多 512 KiB。尚未生成、链接或超限文件返回 `{html:null}` |
 | `POST /__lingchuang/launch` | `projectId` | `{url,expiresAt}`。一次性入口 60 秒内可用，浏览器打开后兑换为 30 分钟的项目编辑凭据 |
 

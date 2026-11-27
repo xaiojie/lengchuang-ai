@@ -1,9 +1,29 @@
 "use client";
 
-import { ArrowRight, ArrowUp, ArrowUpRight, Cloud, Layers, LoaderCircle, Menu, Sparkles, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { clearSubmittedDraft, emptyDraft, readDraft, requestIdFor, saveDraft, subscribeToDraft } from "./draft";
-import { ExampleGallery, PromptSuggestions } from "./examples";
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sun, X } from "lucide-react";
+import {
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  clearSubmittedDraft,
+  emptyDraft,
+  readDraft,
+  requestIdFor,
+  saveDraft,
+  subscribeToDraft,
+} from "./draft";
+import { useBrandTheme } from "@/lib/local-preference";
+import { BrandMark } from "@/components/BrandMark";
+import { ShowcaseGallery } from "./gallery";
+import { OrbitBackdrop, ReadingRail } from "./orbit";
+import { WorkbenchTour } from "./workbench-tour";
+import { HowItWorks, MarketingDetails, marketingLinks } from "./sections";
 
 type SessionUser = { email: string };
 type Session = { user: SessionUser | null };
@@ -11,16 +31,41 @@ type Session = { user: SessionUser | null };
 function Brand() {
   return (
     <a href="/" className="lc-brand" aria-label="棱创AI 首页">
-      <span className="lc-brand-mark" aria-hidden="true" />
-      <span>棱创<span className="lc-brand-ai">AI</span></span>
+      <BrandMark className="lc-brand-mark" />
+      <span>
+        棱创<span className="lc-brand-ai">AI</span>
+      </span>
     </a>
   );
 }
 
-function Header({ user, hasDraft }: { user: SessionUser | null; hasDraft: boolean }) {
+function Header({
+  user,
+  hasDraft,
+  dark,
+  toggleTheme,
+}: {
+  user: SessionUser | null;
+  hasDraft: boolean;
+  dark: boolean;
+  toggleTheme: () => void;
+}) {
   const [open, setOpen] = useState(false);
+  const [section, setSection] = useState<string>("#top");
   const header = useRef<HTMLElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.find(entry => entry.isIntersecting);
+      if (visible) setSection(visible.target.id ? "#" + visible.target.id : "#top");
+    }, { rootMargin: "-14% 0px -69% 0px" });
+    for (const [, anchor] of marketingLinks) {
+      const target = document.querySelector(anchor === "#top" ? ".mk-hero" : anchor);
+      if (target) observer.observe(target);
+    }
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -42,26 +87,56 @@ function Header({ user, hasDraft }: { user: SessionUser | null; hasDraft: boolea
   }, [open]);
 
   return (
-    <header className="lc-header" ref={header}>
-      <div className="lc-container lc-header-inner">
+    <header className="mk-header" ref={header}>
+      <a href="#workbench" className="mk-announcement">
+        <span>产品演示</span>
+        <strong>看棱创AI给咖啡店做网页</strong>
+        <i>试一试边看边改</i>
+        <ArrowRight size={14} />
+      </a>
+      <div className="mk-navline">
         <Brand />
-        <nav className="lc-nav" id="lc-main-nav" data-open={open} aria-label="主导航">
-          <a href="#inspiration" onClick={() => setOpen(false)}>灵感示例</a>
-          <a href="#how" onClick={() => setOpen(false)}>创作流程</a>
-          {!user && <a href="/workspace" onClick={() => setOpen(false)}>工作台</a>}
+        <nav id="lc-main-nav" data-open={open} aria-label="主导航">
+          {marketingLinks.map(([title, anchor]) => (
+            <a key={anchor} href={anchor} aria-current={section === anchor ? "location" : undefined}
+              onClick={() => { setSection(anchor); setOpen(false); }}>
+              {title}
+            </a>
+          ))}
         </nav>
-        <div className="lc-account">
+        <div className="mk-actions">
+          <button
+            type="button"
+            className="mk-icon-button"
+            aria-label={dark ? "切换浅色模式" : "切换深色模式"}
+            onClick={toggleTheme}
+          >
+            {dark ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
           {user ? (
-            <a href="/workspace" className="lc-register">我的工作台 <ArrowUpRight size={15} aria-hidden="true" /></a>
+            <a href="/workspace" className="mk-join">
+              我的工作台 <ArrowUpRight size={15} />
+            </a>
           ) : (
             <>
-              <a href={hasDraft ? "/login?next=%2F" : "/login"} className="lc-login">登录</a>
-              <a href={hasDraft ? "/register?next=%2F" : "/register"} className="lc-register">注册</a>
+              <a className="mk-login" href={hasDraft ? "/login?next=%2F" : "/login"}>
+                登录
+              </a>
+              <a className="mk-join" href={hasDraft ? "/register?next=%2F" : "/register"}>
+                注册 <ArrowUpRight size={14} />
+              </a>
             </>
           )}
-          <button type="button" className="lc-menu" onClick={() => setOpen(!open)} ref={menu}
-            aria-expanded={open} aria-controls="lc-main-nav" aria-label={open ? "收起导航" : "打开导航"}>
-            {open ? <X size={21} /> : <Menu size={21} />}
+          <button
+            type="button"
+            className="mk-menu"
+            onClick={() => setOpen(!open)}
+            ref={menu}
+            aria-expanded={open}
+            aria-controls="lc-main-nav"
+            aria-label={open ? "收起导航" : "打开导航"}
+          >
+            {open ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
       </div>
@@ -69,42 +144,19 @@ function Header({ user, hasDraft }: { user: SessionUser | null; hasDraft: boolea
   );
 }
 
-const steps = [
-  { title: "写下想法", description: "说说网页给谁用，以及你想展示的内容或功能。" },
-  { title: "创建项目", description: "点击「开始创作」，带着这份需求进入云端工作台。" },
-  { title: "继续对话", description: "把修改意见写进项目，等网页生成后打开预览。" },
-];
-
-function ProcessSection() {
-  return (
-    <section className="lc-process" id="how" aria-labelledby="lc-process-title">
-      <div className="lc-container lc-process-inner">
-        <div className="lc-process-intro">
-          <span className="lc-process-icon" aria-hidden="true"><Layers size={25} strokeWidth={1.6} /></span>
-          <h2 id="lc-process-title">创作流程</h2>
-          <p>从一句描述，到可以预览的网页。</p>
-          <a className="lc-text-link" href="#create">开始一个项目 <ArrowRight size={15} aria-hidden="true" /></a>
-        </div>
-        <ol className="lc-steps">
-          {steps.map(({ title, description }, index) => (
-            <li key={title}>
-              <span className="lc-step-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
-              <div><h3>{title}</h3><p>{description}</p></div>
-            </li>
-          ))}
-        </ol>
-      </div>
-    </section>
-  );
-}
-
 class CreationError extends Error {}
 
 export function LandingPage({ formId, initialError }: { formId: string; initialError: string }) {
+  const { dark, setTheme } = useBrandTheme();
+  function toggleTheme() {
+    setTheme(dark ? "light" : "dark");
+  }
   const draft = useSyncExternalStore(subscribeToDraft, readDraft, emptyDraft);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<{ message: string; invalid?: boolean } | null>(initialError ? {message: initialError} : null);
+  const [error, setError] = useState<{ message: string; invalid?: boolean } | null>(
+    initialError ? { message: initialError } : null,
+  );
   const input = useRef<HTMLTextAreaElement>(null);
   const ime = useRef({ active: false, endedAt: Number.NEGATIVE_INFINITY });
   const touchInput = useRef(false);
@@ -113,11 +165,12 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
 
   const ensureSession = useCallback(() => {
     if (sessionRequest.current) return sessionRequest.current;
-    const request = fetch("/api/session", { credentials: "same-origin", cache: "no-store" })
-      .then(async (response) => {
+    const request = fetch("/api/session", { credentials: "same-origin", cache: "no-store" }).then(
+      async (response) => {
         if (!response.ok) throw new CreationError("暂时无法连接工作台，请稍后重试。");
-        return await response.json() as Session;
-      });
+        return (await response.json()) as Session;
+      },
+    );
     sessionRequest.current = request;
     void request.catch(() => {
       if (sessionRequest.current === request) sessionRequest.current = null;
@@ -128,9 +181,11 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
   useEffect(() => {
     let active = true;
     const refreshUser = () => {
-      void ensureSession().then(({ user: currentUser }) => {
-        if (active) setUser(currentUser);
-      }).catch(() => {});
+      void ensureSession()
+        .then(({ user: currentUser }) => {
+          if (active) setUser(currentUser);
+        })
+        .catch(() => {});
     };
     const restore = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
@@ -172,10 +227,12 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
   function handleComposerKey(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     const native = event.nativeEvent;
     if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-    if (ime.current.active || native.isComposing || native.key === "Process" || native.keyCode === 229) return;
+    if (ime.current.active || native.isComposing || native.key === "Process" || native.keyCode === 229)
+      return;
     // Some IMEs finish composition immediately before reporting the same Enter key.
     if (event.timeStamp - ime.current.endedAt < 32) return;
-    const desktopKeyboard = !touchInput.current && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const desktopKeyboard =
+      !touchInput.current && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
     if (!desktopKeyboard && !event.metaKey && !event.ctrlKey) return;
     event.preventDefault();
     event.currentTarget.form?.requestSubmit();
@@ -201,7 +258,10 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt, requestId: requestIdFor(prompt) }),
       });
-      const data = await response.json().catch(() => null) as { project?: { id?: string }; error?: string } | null;
+      const data = (await response.json().catch(() => null)) as {
+        project?: { id?: string };
+        error?: string;
+      } | null;
       const projectId = data?.project?.id;
       if (!response.ok || !projectId) {
         throw new CreationError(data?.error || "项目暂时未能创建，请重试。");
@@ -211,63 +271,160 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(`/workspace/${encodeURIComponent(projectId)}`);
     } catch (reason) {
-      setError({ message: reason instanceof CreationError ? reason.message : "暂时无法连接工作台，你的需求已保留，请重试。" });
+      setError({
+        message:
+          reason instanceof CreationError ? reason.message : "暂时无法连接工作台，你的需求已保留，请重试。",
+      });
       submitting.current = false;
       setCreating(false);
     }
   }
 
   return (
-    <div className="lc-landing" id="top">
-      <a href="#create" className="lc-skip">跳到项目输入框</a>
-      <Header user={user} hasDraft={Boolean(draft.trim())} />
+    <div className="mk-landing" data-theme={dark ? "dark" : "light"} id="top">
+      <a href="#create" className="lc-skip">
+        跳到项目输入框
+      </a>
+      <Header user={user} hasDraft={Boolean(draft.trim())} dark={dark} toggleTheme={toggleTheme} />
       <main>
-        <section className="lc-hero" aria-labelledby="lc-hero-title">
-          <div className="lc-hero-art" aria-hidden="true" />
-          <div className="lc-container lc-hero-inner">
-            <div className="lc-hero-copy">
-              <span className="lc-eyebrow"><Sparkles size={15} strokeWidth={1.8} aria-hidden="true" /> AI 云端开发工作台</span>
-              <h1 id="lc-hero-title">把想法，<br /><em>变成网页。</em></h1>
-              <p><span>用中文描述你想做的网页或工具，</span><span>在工作台里继续和 AI 对话。</span></p>
+        <section className="mk-hero" aria-labelledby="lc-hero-title">
+          <OrbitBackdrop />
+          <div className="mk-hero-content">
+            <a className="mk-edition" href="#workbench">
+              <b>WEB</b> 浏览器创作工作台 <ArrowUpRight size={13} />
+            </a>
+            <div className="mk-wordmark" aria-hidden="true">
+              <BrandMark className="mk-hero-mark" />
+              <strong>棱创<span>AI</span></strong>
             </div>
-            <div className="lc-prompt-area">
-              <form id="create" method="post" action="/start" className="lc-composer" onSubmit={startProject} noValidate aria-busy={creating}>
-                <label htmlFor="lc-prompt" className="lc-sr-only">描述你想创建的网页</label>
-                <span id="lc-keyboard-hint" className="lc-sr-only">桌面键盘按 Enter 开始创作，按 Shift + Enter 换行。</span>
+            <h1 id="lc-hero-title">
+              把想法，<em>做成网页。</em>
+            </h1>
+            <p className="mk-lead">
+              用中文说说你想做什么。
+              <br />
+              一起把想法做成能打开、能用的网页。
+            </p>
+            <div className="mk-prompt-area">
+              <form
+                id="create"
+                method="post"
+                action="/start"
+                className="lc-composer"
+                onSubmit={startProject}
+                noValidate
+                aria-busy={creating}
+              >
+                <label htmlFor="lc-prompt" className="lc-sr-only">
+                  描述你想创建的网页
+                </label>
+                <span id="lc-keyboard-hint" className="lc-sr-only">
+                  桌面键盘按 Enter 开始创作，按 Shift + Enter 换行。
+                </span>
                 <input type="hidden" name="requestId" value={formId} />
-                <textarea name="prompt" id="lc-prompt" ref={input} value={draft} maxLength={8000} rows={2} readOnly={creating}
-                  placeholder="例如，给我的咖啡馆做一个网页，展示本周菜单和门店位置…"
+                <textarea
+                  name="prompt"
+                  id="lc-prompt"
+                  ref={input}
+                  value={draft}
+                  maxLength={8000}
+                  rows={2}
+                  readOnly={creating}
+                  placeholder="说说你想做个什么网页……"
                   aria-invalid={error?.invalid || undefined}
                   aria-describedby={error ? "lc-keyboard-hint lc-create-error" : "lc-keyboard-hint"}
-                  onChange={(event) => { saveDraft(event.target.value); if (error) setError(null); }}
-                  onPointerDown={(event) => { touchInput.current = event.pointerType === "touch" || event.pointerType === "pen"; }}
-                  onBlur={() => { touchInput.current = false; ime.current.active = false; }}
-                  onCompositionStart={() => { ime.current.active = true; }}
-                  onCompositionEnd={(event) => { ime.current.active = false; ime.current.endedAt = event.timeStamp; }}
-                  onKeyDown={handleComposerKey} />
+                  onChange={(event) => {
+                    saveDraft(event.target.value);
+                    if (error) setError(null);
+                  }}
+                  onPointerDown={(event) => {
+                    touchInput.current = event.pointerType === "touch" || event.pointerType === "pen";
+                  }}
+                  onBlur={() => {
+                    touchInput.current = false;
+                    ime.current.active = false;
+                  }}
+                  onCompositionStart={() => {
+                    ime.current.active = true;
+                  }}
+                  onCompositionEnd={(event) => {
+                    ime.current.active = false;
+                    ime.current.endedAt = event.timeStamp;
+                  }}
+                  onKeyDown={handleComposerKey}
+                />
                 <div className="lc-composer-tools">
-                  <span className="lc-cloud-note"><Cloud size={17} strokeWidth={1.65} aria-hidden="true" />{user ? "云端项目" : "无需登录即可开始"}</span>
+                  <span className="lc-cloud-note">
+                    {user ? "接着你的想法，开始一个新项目" : "无需登录，用自己的话说就行"}
+                  </span>
                   {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
                   <button type="submit" className="lc-start" disabled={creating}>
                     {creating ? "正在创建" : "开始创作"}
-                    {creating ? <LoaderCircle className="lc-spin" aria-hidden="true" size={17} /> : <ArrowRight aria-hidden="true" size={18} />}
+                    {creating ? (
+                      <LoaderCircle className="lc-spin" aria-hidden="true" size={17} />
+                    ) : (
+                      <ArrowUp aria-hidden="true" size={16} />
+                    )}
                   </button>
                 </div>
               </form>
-              {error && <p className="lc-error" id="lc-create-error" role="alert">{error.message}</p>}
-              <PromptSuggestions onChoose={chooseExample} disabled={creating} />
+              {error && (
+                <p className="lc-error" id="lc-create-error" role="alert">
+                  {error.message}
+                </p>
+              )}
+              <div className="mk-hero-links">
+                <a href="#cases">
+                  找点灵感 <ArrowDown size={13} />
+                </a>
+                <i />
+                <a href="/workspace">
+                  打开工作台 <ArrowUpRight size={13} />
+                </a>
+              </div>
             </div>
           </div>
+          <div className="mk-hero-baseline">
+            <span>
+              <i /> 每一张卡片，都是一个网页创意
+            </span>
+            <a href="#how">
+              向下探索 <ArrowDown size={14} />
+            </a>
+          </div>
         </section>
-        <ExampleGallery onChoose={chooseExample} disabled={creating} />
-        <ProcessSection />
+        <HowItWorks />
+        <ShowcaseGallery onChoose={(prompt) => chooseExample(prompt, true)} disabled={creating} />
+        <WorkbenchTour />
+        <MarketingDetails onChoose={(prompt) => chooseExample(prompt, true)} />
       </main>
-      <footer className="lc-footer">
-        <div className="lc-container lc-footer-inner">
-          <Brand />
-          <div><a href="/workspace">工作台</a><a href="#top">回到顶部 <ArrowUp size={14} aria-hidden="true" /></a></div>
+      <footer className="mk-footer">
+        <div className="mk-container">
+          <div className="mk-footer-main">
+            <div>
+              <Brand />
+              <p>用对话制作 Web 应用。</p>
+            </div>
+            <a className="mk-end-link" href="#create">
+              开始做网页 <ArrowUpRight size={22} />
+            </a>
+          </div>
+          <div className="mk-footer-bottom">
+            <small>© 2026 棱创AI</small>
+            <nav aria-label="页脚导航">
+              {marketingLinks.slice(1).map(([name, href]) => (
+                <a key={href} href={href}>
+                  {name}
+                </a>
+              ))}
+            </nav>
+            <a href="#top">
+              回到顶部 <ArrowUp size={13} />
+            </a>
+          </div>
         </div>
       </footer>
+      <ReadingRail />
     </div>
   );
 }

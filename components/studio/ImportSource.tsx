@@ -1,0 +1,140 @@
+"use client";
+import { FileArchive, GitFork, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api } from "@/lib/browser-api";
+
+export function ImportSource({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [tab, setTab] = useState<"file" | "git">("file"),
+    [file, setFile] = useState<File | null>(null),
+    [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const pending = useRef<{ source: string; id: string } | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  async function start(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      let name: string, data: ArrayBuffer;
+      if (tab === "file" && file) {
+        if (file.size > 20 * 1024 * 1024) throw Error("压缩包最多 20 MB。");
+        name = file.name;
+        data = await file.arrayBuffer();
+      } else if (tab === "git") {
+        const response = await fetch("/api/import/github", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        if (!response.ok) {
+          const info = (await response.json().catch(() => ({}))) as { error?: string };
+          throw Error(info.error || "无法读取这个仓库。");
+        }
+        name = (url.replace(/\/$/, "").split("/").pop() || "网页") + ".zip";
+        data = await response.arrayBuffer();
+      } else return;
+      const { unpackPage } = await import("./source-archive");
+      const html = unpackPage(data, name);
+      if (pending.current?.source !== html) pending.current = { source: html, id: crypto.randomUUID() };
+      const title =
+        new DOMParser().parseFromString(html, "text/html").title ||
+        name.replace(/(\.tar\.gz|\.tgz|\.zip|\.html?)$/i, "");
+      const result = await api<{ id: string }>("/api/projects/import", {
+        title: title.slice(0, 96),
+        html,
+        requestId: pending.current.id,
+      });
+      // Load the new project using the session cookie returned by the import.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/workspace/" + encodeURIComponent(result.id));
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : "导入失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog
+      ref={ref}
+      className="ws-dialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+      aria-labelledby="ws-import-title"
+    >
+      <div>
+        <button className="ws-dialog-x" aria-label="关闭" disabled={busy} onClick={onClose}>
+          <X size={18} />
+        </button>
+        <h2 id="ws-import-title">从已有源代码开始</h2>
+        <p>导入一个静态网页，接着预览、修改和发布。</p>
+        <div className="ws-tabs" aria-label="源码来源">
+          {(["file", "git"] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => {
+                setTab(t);
+                setError("");
+              }}
+              aria-pressed={tab === t}
+              disabled={busy}
+            >
+              {t === "file" ? "上传压缩包" : "Git 仓库"}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={start}>
+          {tab === "file" ? (
+            <label className="ws-file">
+              <FileArchive size={18} />
+              {file?.name || "选择网页或压缩包"}
+              <input
+                type="file"
+                accept=".zip,.tar.gz,.tgz,.html,.htm"
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+              />
+            </label>
+          ) : (
+            <label className="ws-field">
+              <span>
+                <GitFork size={16} />
+                公开 GitHub 仓库
+              </span>
+              <input
+                type="url"
+                placeholder="https://github.com/作者/项目"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                required
+              />
+            </label>
+          )}
+          <ul>
+            <li>支持单个 HTML、ZIP 和 tar.gz 压缩包。</li>
+            <li>压缩包最多 20 MB，合并后的静态网页最多 512 KB。</li>
+            <li>需要编译的项目请先导出静态单页。工作台下载的源码包可以直接导入。</li>
+          </ul>
+          {error && (
+            <p role="alert" className="ws-error">
+              {error}
+            </p>
+          )}
+          <button className="ws-primary ws-wide" disabled={busy || (tab === "file" ? !file : !url.trim())}>
+            {busy ? "正在导入…" : "开始"}
+          </button>
+        </form>
+      </div>
+    </dialog>
+  );
+}

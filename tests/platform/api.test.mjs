@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -190,4 +191,84 @@ test("a saved turn reaches the configured runner without a browser visiting the 
     cookie: initial.cookie, body: { prompt: prompts[1], requestId: "background-next" },
   });
   await checkDelivery(prompts[1]);
+});
+
+test("import and edit private drafts, publish a snapshot, restore without changing the public version", async t => {
+  const {call}=await fixture(t);
+  const guest=(await call("/api/session")).cookie;
+  const importBody={html:"<!doctype html><h1>第一版</h1>",title:"网页",requestId:crypto.randomUUID()};
+  const {data:{id}}=await call("/api/projects/import",{cookie:guest,body:importBody,status:201});
+  assert.equal((await call("/api/projects/import",{cookie:guest,body:importBody,status:201})).data.id,id);
+  const path="/api/projects/"+id+"/versions";
+  const initial=(await call(path,{cookie:guest})).data;
+  const first=initial.versions[0].id;
+  const intruder=(await call("/api/session")).cookie;
+  await call(path,{cookie:intruder,status:404});
+  await call(path,{cookie:intruder,body:{action:"publish",version:first},status:404});
+  assert.equal(initial.publication,null);
+  const published=(await call(path,{cookie:guest,body:{action:"publish",version:first}})).data.url;
+  const edits=await call(path,{cookie:guest,body:{action:"save",base:first,html:"<!doctype html><h1>第二版</h1>"}});
+  const second=edits.data.version;
+  await call(path,{cookie:guest,body:{action:"save",base:first,html:"过期编辑"},status:409});
+  assert.equal((await call(path,{cookie:guest})).data.publication.versionId,first);
+  assert.equal((await call(path,{cookie:guest,body:{action:"publish",version:second}})).data.url,published);
+  await call(path,{cookie:guest,body:{action:"restore",base:second,version:first}});
+  const final=(await call(path,{cookie:guest})).data;
+  assert.equal(final.publication.versionId,second);
+  assert.equal(final.source,importBody.html);
+  assert.equal(final.versions.length,3);
+});
+
+test("personal provider key is validated, encrypted, and only visible as a configured flag",async t=>{
+  const {call,db}=await fixture(t,{bindings:{DSH_PROJECT_SECRET:"fake-storage-secret-for-platform-tests".repeat(2)},outboundService:async req=>{
+    assert.equal(req.url,"https://api.deepseek.com/models");
+    return Response.json({data:[{id:"deepseek-flash"}]});
+  }});
+  const viewer=(await call("/api/session")).cookie;
+  const key="sk-"+"unitTestCredential".repeat(2);
+  await call("/api/account/model",{cookie:viewer,body:{key},status:401});
+  const account=(await call("/api/auth/register",{cookie:viewer,body:{email:"model@example.org",password:"only-for-test-1234"},status:201})).cookie;
+  await call("/api/account/model",{cookie:account,body:{key}});
+  const profile=(await call("/api/account/model",{cookie:account})).data;
+  assert.equal(profile.account.hasKey,true);
+  assert.ok(!JSON.stringify(profile).includes(key));
+  const cipher=await db.prepare("SELECT encrypted FROM model_keys").first("encrypted");
+  assert.ok(typeof cipher==="string"&&!cipher.includes(key));
+  await call("/api/account/model",{cookie:account,body:{remove:true}});
+  assert.equal((await call("/api/account/model",{cookie:account})).data.account.hasKey,false);
+});
+
+test("each inference request uses the current owner's key, then returns to the platform after removal", async t => {
+  const secret = "test-service-secret".repeat(3);
+  const platform = "sk-" + "platformFixture".repeat(2);
+  const personal = "sk-" + "personalFixture".repeat(2);
+  const seen = [];
+  const { call } = await fixture(t, {
+    bindings: { DSH_PROJECT_SECRET: secret, DEEPSEEK_API_KEY: platform },
+    outboundService: async request => {
+      if (request.url === "https://api.deepseek.com/models") return Response.json({ data: [] });
+      assert.equal(request.url, "https://api.deepseek.com/anthropic/v1/messages");
+      seen.push(request.headers.get("Authorization"));
+      return Response.json({ type: "message" });
+    },
+  });
+  const account = (await call("/api/auth/register", {
+    body: { email: "routing@example.org", password: "testing-provider-123" }, status: 201,
+  })).cookie;
+  const { data: { id } } = await call("/api/projects/import", {
+    cookie: account, body: { title: "测试", html: "<h1>测试</h1>", requestId: crypto.randomUUID() }, status: 201,
+  });
+  const token = createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex");
+  const inferenceToken = createHmac("sha256", token).update("lingchuang-inference/v1").digest("hex");
+  const headers = { Authorization: "Bearer " + inferenceToken };
+  const path = "/api/inference/" + id + "/v1/messages";
+  const body = { messages: [{ role: "user", content: "你好" }] };
+  await call(path, { cookie: account, body, status: 403 });
+  await call("/api/inference/" + crypto.randomUUID() + "/v1/messages", { headers, body, status: 403 });
+  await call(path, { headers, body });
+  await call("/api/account/model", { cookie: account, body: { key: personal } });
+  await call(path, { headers, body });
+  await call("/api/account/model", { cookie: account, body: { remove: true } });
+  await call(path, { headers, body });
+  assert.deepEqual(seen, [platform, personal, platform].map(value => "Bearer " + value));
 });

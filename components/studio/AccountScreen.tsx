@@ -4,6 +4,7 @@ import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Eye, EyeOff, ExternalLink } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
 import { validDestination } from "@/lib/destination";
+import { useBrandTheme } from "@/lib/local-preference";
 import { Brand } from "./Brand";
 import "./studio.css";
 
@@ -21,6 +22,7 @@ function listenNavigation(change: () => void) {
 
 export function AccountScreen({ mode, initialNext, initialError }: { mode: "login" | "register"; initialNext: string; initialError: string }) {
   const registering = mode === "register";
+  const { dark } = useBrandTheme();
   const next = useSyncExternalStore(listenNavigation, destination, () => initialNext);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,7 +45,7 @@ export function AccountScreen({ mode, initialNext, initialError }: { mode: "logi
     }
   }
   const other = registering ? "login" : "register";
-  return <main className="account-page">
+  return <main className="account-page" data-theme={dark ? "dark" : "light"}>
     <header className="studio-nav"><Brand /><a className="quiet-link" href="/">返回首页 <ExternalLink size={15} /></a></header>
     <div className="account-grid">
       <aside className="account-art" aria-hidden="true" />
