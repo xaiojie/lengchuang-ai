@@ -34,6 +34,10 @@ fi
 dest="$base/releases/$tag/$service"
 ssh -o BatchMode=yes "$target" "set -eu; if docker image inspect 'lengchuang-$service:$tag' >/dev/null 2>&1; then echo 'Choose a new release tag or activate the existing image.' >&2; exit 1; fi; install -d -m 700 '$base/deploy' '$base/releases/$tag'; mkdir -m 700 '$dest'"
 rsync -a deploy/ "$target:$base/releases/$tag/deploy/"
+if [[ $service == web ]]; then
+  ssh -o BatchMode=yes "$target" "install -d -m 700 '$base/releases/$tag/services/app-runtime'"
+  rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' services/app-runtime/ "$target:$base/releases/$tag/services/app-runtime/"
+fi
 rsync -az "$tmp/" "$target:$dest/"
 ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=850m --cpu-period=100000 --cpu-quota=150000 -t 'lengchuang-$service:$tag' '$dest' >'$base/releases/$tag/$service-build.log' 2>&1 || { tail -20 '$base/releases/$tag/$service-build.log'; exit 1; }"
 if [[ $service == runner ]]; then

@@ -16,6 +16,7 @@ healthy() {
 }
 guard_web() {
   local image=$1 contract
+  guard_apps "$image" || return 1
   [[ -e $base/config/threads-live ]] || return 0
   contract=$(docker image inspect --format '{{index .Config.Labels "io.lengchuang.threads"}}' "$image" 2>/dev/null) || contract=
   if [[ $contract != mysql-v1 ]]; then
@@ -25,9 +26,17 @@ guard_web() {
 }
 guard_runner() {
   local contract
+  guard_apps "$1" || return 1
   contract=$(docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$1" 2>/dev/null) || contract=
   if [[ $contract != unix-v1 ]]; then
     echo 'This runner lacks per-runtime container isolation. Keep the read-only public window until a verified isolated release is available.' >&2
+    return 1
+  fi
+}
+guard_apps() {
+  [[ -e $base/config/web-apps-live ]] || return 0
+  if [[ $(docker image inspect --format '{{index .Config.Labels "io.lengchuang.web-apps"}}' "$1") != v1 ]]; then
+    echo 'Active projects use full-stack source. Select a release that preserves their code and API.' >&2
     return 1
   fi
 }

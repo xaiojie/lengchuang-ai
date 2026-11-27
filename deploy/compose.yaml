@@ -11,6 +11,12 @@ services:
       HOSTNAME: 127.0.0.1
       PORT: "18753"
       LC_REQUIRE_JOB_INFERENCE: "1"
+      LC_APP_EXECUTOR_SOCKET: /run/lc-app-runtime/executor.sock
+    volumes:
+      - type: bind
+        source: /srv/lengchuang-ai/app-runtime/socket
+        target: /run/lc-app-runtime
+        read_only: true
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=48m,mode=1777

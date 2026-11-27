@@ -40,7 +40,9 @@ if [[ -f "$base/config/units.json" ]]; then
   fi
   paths+=(config/units.json)
 fi
-for extra in broker-state unit-store/disks; do [[ ! -e "$base/$extra" ]] || paths+=("$extra"); done
+for extra in broker-state unit-store/disks config/public-apps.env config/web-apps-live; do
+  [[ ! -e "$base/$extra" ]] || paths+=("$extra")
+done
 tar --sparse -C "$base" -czf "$snapshot/runtime.tar.gz" "${paths[@]}"
 mkdir -m 700 "$snapshot/restore"
 tar --sparse -C "$snapshot/restore" -xzf "$snapshot/runtime.tar.gz"

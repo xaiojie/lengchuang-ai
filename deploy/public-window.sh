@@ -7,6 +7,12 @@ mysql_container=xiaoshitanji-admin-mysql
 reader=$base/config/standby.env
 name=lc-public-standby
 cmd=${1:-}
+port=18756
+route=routes-public-window.conf
+if [[ -e $base/config/web-apps-live && $cmd != prepare ]]; then
+  port=18757
+  route=routes-app-window.conf
+fi
 sql() {
   docker exec -i "$mysql_container" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --protocol=socket -uroot -NB "$@"' sh "$@"
 }
@@ -17,7 +23,7 @@ verify() {
   while IFS= read -r id; do
     [[ -n $id ]] || continue
     [[ $id =~ ^[a-zA-Z0-9_-]+$ ]]
-    previous=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:18756/p/$id" | sha256sum)
+    previous=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$port/p/$id" | sha256sum)
     if [[ ${1:-} == compare ]]; then
       current=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:18753/p/$id" | sha256sum)
       [[ $current == "$previous" ]] || { echo 'Published renderers returned different documents.' >&2; return 1; }
@@ -25,7 +31,7 @@ verify() {
     count=$((count+1))
   done <<<"$ids"
   local absent
-  absent=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:18756/p/unpublished-standby-probe")
+  absent=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 4 ""http://127.0.0.1:$port/p/unpublished-standby-probe"")
   [[ $absent == 404 ]]
   echo "Standby verified for $count existing public links."
 }
@@ -62,11 +68,15 @@ SQL
   enter)
     exec 9>"$base/config/deploy.lock"; flock 9
     cd "$base/deploy"
+    if [[ $port == 18757 ]]; then
+      curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:18757/lc-app-frame-v1.js >/dev/null
+      [[ -S $base/app-runtime/socket/executor.sock ]]
+    fi
     verify
     previous=$(readlink routes.enabled)
     next=$(mktemp -d .window.XXXXXXXX)
     trap 'rmdir "$next"' EXIT
-    ln -s routes-public-window.conf "$next/routes.enabled"
+    ln -s "$route" "$next/routes.enabled"
     mv -Tf "$next/routes.enabled" routes.enabled
     if ! nginx -t || ! nginx -s reload; then
       ln -s "$previous" "$next/routes.enabled"; mv -Tf "$next/routes.enabled" routes.enabled

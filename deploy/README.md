@@ -68,3 +68,13 @@ deploy/release.sh runner 20261127-02
 单元停止时，宿主管理器将内核内存峰值、CPU 累计用时、PID 高水位（内核支持时）、采样观察到的 CPU 和 PID 峰值、停止原因、OOM 状态和磁盘占用写入 `unit-store/usage.jsonl`。记录仅含经过哈希的 runtime 标识，单个文件 2 MiB，最多保留 3 个归档。内核计数器在异常退出后已消失时，记录使用最近一次观测，可用字段随内核版本变化。
 
 首次启用域名时，证书就绪后会先显示维护状态。验证两个后端和历史发布页后，在服务器执行 `bash /srv/lengchuang-ai/deploy/activate.sh publish` 接通公网流量。
+
+## 生成作品的 Node.js 与 Python 后端
+
+主站通过 `LC_APP_EXECUTOR_SOCKET` 请求独立执行器。每次请求仅携带已选版本的文件、请求和这一数据空间的状态。工作台凭据、生成器的推理令牌和 MySQL 凭据均留在各自的服务内。可执行镜像和 Linux 客体的构建与烟测方法见[执行器说明](../services/app-runtime/README.md)。
+
+正式环境的执行器目录是 `/srv/lengchuang-ai/app-runtime`，容器名为 `lc-app-runtime-live`。在私有站验证过镜像后，将相同的镜像用于正式站，用 `LC_RUNTIME_IMAGE`、`LC_RUNTIME_DIR` 和 `LC_RUNTIME_NAME` 指定这三项，执行候选发布目录中的 `deploy/app-runtime.sh start` 和 `smoke`。主站只读挂载 socket 目录。公开地址始终根据数据库的发布记录选择后端源码，运行服务不可用时，动态接口会返回错误。
+
+MySQL 迁移 0004 和 0005 增加作品源码、业务数据、重复写入回执和项目写入锁。原有 HTML 继续单独保存在 `versions.html`。写入回执保留 24 小时，同一访客以相同请求标识重试时能取回原结果。默认每项目最多 2048 个数据空间及 16 MiB 状态，另有最多 4096 条、合计 16 MiB 的当天回执。前端只收到作品自己选择返回的 JSON。预览、版本历史和公开作品各自选取数据空间。
+
+首次升级前可用原来的只读服务保持静态作品在线。全栈版启用后，运行 `deploy/app-standby.sh <已经验证的主站标签>` 准备 18757 上的备用服务，再建立 `config/web-apps-live` 标记。备用账号可以读取执行所需的源码，写入权限集中在成品自己的数据、回执和锁表。更新期间，`public-window.sh enter` 继续转发公开网页、网页运行脚本和已发布作品的后端接口。先确认到达平台的生成任务已经收尾，再切换生成器和主站。恢复服务时运行 `public-window.sh leave`。主站和生成器的兼容镜像都带有 `io.lengchuang.web-apps=v1` 标记。
