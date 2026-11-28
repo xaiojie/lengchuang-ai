@@ -2,6 +2,45 @@
 
 工作目录为 `/Volumes/OS/Work/个人开发/棱创AI`，分支为 `main`。官网、工作台、生成服务与项目数据运行在自有服务器。站点入口是 [lengchuang.papaclaoud.top](https://lengchuang.papaclaoud.top)。
 
+## 生成 Agent VM 隔离（分支 feat/vm-isolated-generation）
+
+本轮在 `feat/vm-isolated-generation` 分支上新增了对话级 VM 隔离框架，当前**仅在分支上，尚未在正式站验收**。
+
+**已实现的内容：**
+- `services/runner-vm/`：新镜像 `lengchuang-runner-vm`，标注 `io.lengchuang.isolation=vm-v1`。每条对话的 Docker 容器内启动一台 QEMU microVM（linux-virt 内核），DSH 生成服务在 VM 独立内核里运行，不再与 CentOS 7 宿主共享内核。工作盘从 loop-mount bind 改为 virtio-blk 直传，控制和推理流量通过 virtio-serial 单端口帧复用。
+- `deploy/unit-manager.py`：`reconcile` 和 `start` 均支持 vm-v1，unix-v1 路径保持不变向后兼容。
+- `deploy/release.sh`、`activate.sh`、`configure-units.sh`、`compose.yaml`：均扩展支持 `runner-vm` 服务类型和 `lengchuang-runner-vm` 镜像名。
+- `deploy/verify-vm-isolation.sh`：host 侧结构验收（容器配置、KVM、control.sock 信号、mux 探针、idle 回收、usage 日志）。
+- `deploy/verify-vm-permissions.sh`：权限边界验收（跨单元推理凭据拒绝、channel 目录独立、磁盘挂载隔离）。
+
+**如何在私有测试站验收：**
+
+```sh
+# 1. 构建（服务器上执行，需要 KVM 可用）
+LC_BUILD_ONLY=1 deploy/release.sh runner-vm <新tag>
+
+# 2. Host 侧结构检查
+bash deploy/verify-vm-isolation.sh lengchuang-runner-vm:<新tag>
+
+# 3. 权限边界检查
+bash deploy/verify-vm-permissions.sh lengchuang-runner-vm:<新tag>
+
+# 4. 切换到私有测试站
+bash /srv/lengchuang-ai/releases/<新tag>/deploy/activate.sh runner-vm <新tag>
+
+# 5. 跑现有多用户整机验收（验证 vm-v1 下的八任务并发和中断恢复）
+PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs
+```
+
+验收3、4（八任务并发、已发布作品容量）直接复用 `multiuser.mjs` 和 `fullstack.mjs`，不需要另写脚本。测试时把测试站的 `max_units` 设为 2，`LC_QUEUE_USER_SLOTS=1`，观察两个账号各得一个名额、六项排队的输出。
+
+**仍待解决的安全边界：**
+- CentOS 7 宿主内核（3.10）不支持 vhost-vsock，virtio-serial 通信方案已绕过此限制。迁移到获得安全更新的 Linux 主机后，可切换 vsock 以减少 host 侧 socket 转发代码。
+- 生成 Agent VM 目前不支持第三方 npm/pip 包（待锁定依赖镜像）。
+- 作品后端（已用 microVM）不受本轮影响。
+
+**合并方式：** 私有站验收通过后按正常发布流程激活。
+
 ## 2026 年 11 月 28 日工作台界面更新
 
 本次主站镜像为 `20261128-studio-ui-01`。进入项目时右侧只显示工具图标，点图标展开，再点收起。桌面项目导航和工具面板之间的两条分隔线可以鼠标拖动，也支持方向键。浏览器记住各自的宽度。手机用“预览与工具”和“返回项目对话”切换。首页和工作台共用模型选择器，首页在脚本载入前仍可选择模型并提交需求。
