@@ -15,6 +15,8 @@ const tokenPattern = /^Bearer fixture-(a|b)-([a-f0-9-]+)$/;
 const webExamples = process.env.LC_STAGE_WEB_EXAMPLES === "1" ? await import("./web-examples/fixture.mjs") : null;
 const crmFixture = process.env.LC_STAGE_BROWSER_CRM === "1" ? await import("./crm-browser/fixture.mjs") : null;
 
+const vmFixture = process.env.LC_STAGE_VM_CONVERSATIONS === "1" ? await import("./vm-conversations/fixture.mjs") : null;
+
 function notePage(marker) {
   return (
     '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>' +
@@ -52,10 +54,20 @@ globalThis.fetch = async function stagedFetch(input, init) {
   if (!providers.has(url.hostname)) return network(input, init);
   const request = new Request(input, init);
   const identity = tokenPattern.exec(request.headers.get("Authorization") || "");
+  if (vmFixture && process.env.LC_STAGE_VM_REAL === "1" && !identity &&
+      url.hostname === "api.deepseek.com" && ["/models", "/anthropic/v1/messages"].includes(url.pathname)) return network(request);
   if (url.hostname !== "api.deepseek.com" || !identity) return new Response(null, { status: 403 });
   if (url.pathname === "/models") return Response.json({ data: [{ id: "deepseek-flash" }] });
   if (url.pathname !== "/anthropic/v1/messages") return new Response(null, { status: 404 });
   const body = await request.json();
+  if (vmFixture) {
+    const result = await vmFixture.vmTurn(body, identity[1], identity[2], request.signal);
+    if (result) return streamBlock(result);
+    if (JSON.stringify(body.messages).includes("VM-PROOF")) {
+      console.warn("Unmatched VM fixture prompt", identity[1], body.messages.length);
+      return new Response(null, {status: 422});
+    }
+  }
   const example = webExamples?.exampleTurn(body, identity[1], identity[2]);
   if (example) return streamBlock(example, { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
   const crm = crmFixture?.crmBrowserTurn(body, identity[1], identity[2]);

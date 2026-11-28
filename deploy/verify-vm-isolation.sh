@@ -1,190 +1,148 @@
 #!/usr/bin/env bash
-# deploy/verify-vm-isolation.sh — smoke isolation checks for vm-v1 runner units.
-#
-# What it verifies (without entering the VM directly):
-#   1. Docker container config: network=none, read-only rootfs, cap-drop ALL,
-#      no-new-privileges, expected mounts (disk + 2 channel dirs + 2 tmpfs).
-#   2. KVM device present in the container.
-#   3. Memory cgroup reflects memory_mb + 192 MiB budget.
-#   4. The control.sock appears only AFTER the VM sends READY (host side logic).
-#   5. VM sends a valid HTTP response through the mux (probe /__lingchuang/progress).
-#   6. Idle expiry: container is removed and disk remains on disk.
-#   7. usage.jsonl records a stop event (with hashed id, not raw uuid).
-#
-# Usage: bash deploy/verify-vm-isolation.sh <lengchuang-runner-vm:tag>
-# Requires: running unit-manager (lengchuang-units.service) with vm-v1 image,
-#           Python 3 on the host, docker on PATH.
+# Boots disposable units with the real manager and broker on a Linux KVM host.
+# Usage: bash deploy/verify-vm-isolation.sh lengchuang-runner-vm:<tag> [--permissions]
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
-image=${1:?usage: verify-vm-isolation.sh lengchuang-runner-vm:<tag>}
-[[ $image =~ ^lengchuang-runner-vm:[a-zA-Z0-9._-]+$ ]]
-isolation=$(docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$image")
-[[ $isolation == vm-v1 ]] || { echo "Image missing vm-v1 label" >&2; exit 1; }
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+die() { echo "$*" >&2; exit 1; }
 
-stage=$(mktemp -d /var/tmp/lc-vm-check.XXXXXXXX)
-scope=vmqa$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+image=${1:-}
+mode=${2:-isolation}
+[[ $# -le 2 && $image =~ ^lengchuang-runner-vm:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || die 'Supply a tagged lengchuang-runner-vm candidate image.'
+case "$mode" in isolation) count=1 ;; --permissions) count=2 ;; *) die 'Unrecognized verification mode.' ;; esac
+[[ $(uname -s) == Linux && $EUID == 0 && -c /dev/kvm ]] || die 'Run on the Linux KVM staging host as root.'
+[[ ${LC_VM_ACCEL:-kvm} == kvm ]] || die 'Managed VM verification requires KVM.'
+export DOCKER_HOST=${DOCKER_HOST:-unix:///var/run/docker.sock}
+[[ $DOCKER_HOST == unix:///* ]] || die 'Use the staging host local Docker socket.'
+unset DOCKER_CONTEXT
+for utility in mountpoint debugfs; do command -v "$utility" >/dev/null || die "Missing host utility: $utility"; done
+memory_mb=${LC_VM_MEMORY_MB:-512}
+[[ $memory_mb =~ ^[1-9][0-9]{2,3}$ ]] && ((memory_mb >= 128 && memory_mb <= 2048)) || die 'LC_VM_MEMORY_MB must be 128–2048.'
+base=${LC_VM_VERIFY_DIR:-/var/tmp}
+[[ $base == /* && $base != *,* && $base != *$'\n'* && $base != *$'\r'* && -d $base ]] || die 'LC_VM_VERIFY_DIR must be an existing absolute staging or temporary directory.'
+base=$(cd "$base" && pwd -P)
+case "$base/" in
+    /srv/lengchuang-ai/staging/*) ;;
+    /srv/lengchuang-ai/*) die 'The live deployment and release directories cannot host verification fixtures.' ;;
+    /var/tmp/*|/tmp/*|*/stage/*|*/staging/*) ;;
+    *) die 'Place LC_VM_VERIFY_DIR under a temporary, stage, or staging directory.' ;;
+esac
+python=
+for candidate in python3 python2.7 python2 python; do
+    if command -v "$candidate" >/dev/null && "$candidate" -E -c 'import sys; sys.exit(int(sys.version_info < (2, 7)))'; then
+        python=$(command -v "$candidate")
+        break
+    fi
+done
+[[ -n $python ]] || die 'Python 3 or Python 2.7 is required for the host manager.'
+image_id=$(docker image inspect --format '{{.Id}}' "$image")
+[[ $(docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$image_id") == vm-v1 ]] || die 'The candidate image lacks the vm-v1 label.'
+
+scope=vmqa$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')
+existing=$(docker ps -aq --filter "label=io.lengchuang.runtime.scope=$scope")
+[[ -z $existing ]] || die 'Fixture scope already in use.'
+stage=$(mktemp -d "$base/lc-vm.XXXXXXXX")
+fixture="$stage/fixture"
 manager_pid=
-uid_a=$(cat /proc/sys/kernel/random/uuid)
-name_a=lc-unit-$scope-$uid_a
-tok_a=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-
+driver_pid=
+driver_name=lc-check-$scope
+log_pids=()
 cleanup() {
-  local status=$?; trap - EXIT; set +e
-  [[ -n $manager_pid ]] && kill "$manager_pid" 2>/dev/null; wait "$manager_pid" 2>/dev/null || true
-  local ids; ids=$(docker ps -aq --filter "label=io.lengchuang.runtime.scope=$scope")
-  [[ -n $ids ]] && docker rm -f $ids >/dev/null
-  for mp in "$stage"/store/mounted/*; do
-    mountpoint -q "$mp" && umount "$mp" || true
-  done
-  ((status)) && { tail -20 "$stage/manager.log" 2>/dev/null || true; }
-  rm -rf -- "$stage"
-  exit "$status"
+    local status=$? remaining check_ok=1
+    trap - EXIT INT TERM HUP
+    set +e
+    if [[ -n $driver_pid ]]; then
+        remaining=$(docker ps -aq --filter "label=io.lengchuang.fixture.scope=$scope") || check_ok=0
+        if [[ -n $remaining ]]; then docker rm -f $remaining >/dev/null || check_ok=0; fi
+        wait "$driver_pid" 2>/dev/null
+    fi
+    if [[ -n $manager_pid ]]; then kill "$manager_pid" 2>/dev/null; wait "$manager_pid" 2>/dev/null; fi
+    for pid in ${log_pids[@]+"${log_pids[@]}"}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
+    remaining=$(docker ps -aq --filter "label=io.lengchuang.runtime.scope=$scope") || check_ok=0
+    if [[ -n $remaining ]]; then docker rm -f $remaining >/dev/null || check_ok=0; fi
+    for path in "$stage"/store/mounted/*; do
+        [[ -d $path ]] || continue
+        if mountpoint -q "$path"; then umount "$path" || check_ok=0; fi
+    done
+    if (( status )); then
+        tail -n 20 "$stage/manager.log" 2>/dev/null
+        tail -n 30 "$stage/fixture.log" 2>/dev/null
+        for path in "$stage"/guest-*.log; do
+            [[ -f $path ]] && tail -n 12 "$path" | sed -r 's/[[:xdigit:]]{64}/[fixture-key]/g'
+        done
+    fi
+    if (( !check_ok )); then echo "Fixture cleanup incomplete. Retained $stage" >&2; exit 1; fi
+    rm -rf -- "$stage" || exit 1
+    exit "$status"
 }
 trap cleanup EXIT
-
-# --- set up a minimal manager config ----------------------------------------
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 install -d -m 700 "$stage/legacy" "$stage/channels"
-cat > "$stage/settings.json" <<JSON
-{
-  "scope":"$scope","image":"$image",
-  "store":"$stage/store","legacy":"$stage/legacy","channels":"$stage/channels",
-  "max_units":1,"cpus":1,"memory_mb":512,"pids":60,"disk_mb":64,
-  "reserve_mb":2048,"lifetime_seconds":120,"turn_seconds":30,"secure":false
-}
-JSON
-
-start_manager() {
-  /usr/bin/python "$here/unit-manager.py" "$stage/settings.json" >>"$stage/manager.log" 2>&1 &
-  manager_pid=$!
-  for _ in $(seq 1 120); do
-    kill -0 "$manager_pid" 2>/dev/null || return 1
-    [[ -S "$stage/channels/manager.sock" ]] && return 0
-    sleep 0.1
-  done
-  echo "Manager socket not ready" >&2; return 1
-}
-
-mgr_call() {
-  /usr/bin/python - "$stage/channels/manager.sock" "$1" <<'PY'
-import json,socket,sys
-sock,payload=sys.argv[1:]
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(10)
-s.connect(sock)
-s.sendall((payload+"\n").encode())
-result=json.loads(s.makefile('rb').readline())
-s.close()
-if not result.get('ok'): raise SystemExit("manager error: "+str(result))
-print(json.dumps(result))
-PY
-}
-
-start_manager
-echo "Manager ready."
-
-# --- ask manager to start unit_a ---------------------------------------------
-mgr_call '{"action":"start","id":"'"$uid_a"'","token":"'"$tok_a"'"}'
-echo "Unit start accepted."
-
-# --- wait for container to appear -------------------------------------------
-for _ in $(seq 1 60); do
-  docker inspect "$name_a" >/dev/null 2>&1 && break
-  sleep 0.5
+install -d -m 700 -o 1000 -g 1000 "$fixture"
+install -m 0444 "$here/verify-vm-control.mjs" "$stage/verify.mjs"
+ids=()
+for ((i=0; i<count; i++)); do
+    id=$(cat /proc/sys/kernel/random/uuid)
+    ids+=("$id")
+    install -d -m 700 "$stage/legacy/$id/workspace" "$stage/legacy/$id/state"
+    printf '%s' "$id" > "$stage/legacy/$id/workspace/.lingchuang-project"
+    printf '%s' "$id" > "$stage/legacy/$id/state/.lingchuang-project"
+    printf '<h1>boot fixture %s</h1>' "$id" > "$stage/legacy/$id/workspace/index.html"
 done
-docker inspect "$name_a" >/dev/null 2>&1 || { echo "Container $name_a not found" >&2; exit 1; }
-
-# --- inspect Docker configuration -------------------------------------------
-read -r network rootfs secopt <<< "$(docker inspect --format \
-  '{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{json .HostConfig.SecurityOpt}}' \
-  "$name_a")"
-[[ $network == none ]]   || { echo "FAIL: network not none ($network)" >&2; exit 1; }
-[[ $rootfs == true ]]    || { echo "FAIL: rootfs not read-only" >&2; exit 1; }
-[[ $secopt == *no-new-privileges* ]] || { echo "FAIL: no-new-privileges missing" >&2; exit 1; }
-
-cap_add=$(docker inspect --format '{{.HostConfig.CapAdd}}' "$name_a")
-cap_drop=$(docker inspect --format '{{.HostConfig.CapDrop}}' "$name_a")
-[[ $cap_add == "[]" && $cap_drop == *ALL* ]] || { echo "FAIL: unexpected capabilities" >&2; exit 1; }
-
-mount_count=$(docker inspect --format '{{len .Mounts}}' "$name_a")
-# Expected: work disk (1) + gate dir (1) + unit dir (1) = 3 binds; 2 tmpfs (not in Mounts)
-[[ $mount_count -ge 3 ]] || { echo "FAIL: unexpected mount count ($mount_count)" >&2; exit 1; }
-echo "Container config OK (network=none, read-only, cap-drop ALL, $mount_count bind mounts)."
-
-# --- check KVM device --------------------------------------------------------
-kvm_devices=$(docker inspect --format '{{len .HostConfig.Devices}}' "$name_a")
-[[ $kvm_devices -ge 1 ]] || { echo "FAIL: no devices passed (expected /dev/kvm)" >&2; exit 1; }
-echo "KVM device present."
-
-# --- memory cgroup -----------------------------------------------------------
-pid=$(docker inspect --format '{{.State.Pid}}' "$name_a")
-if [[ -f /proc/$pid/cgroup ]]; then
-  mem_path=$(awk -F: '$2=="memory"{print $3}' "/proc/$pid/cgroup")
-  if [[ -n $mem_path ]]; then
-    actual_mem=$(cat "/sys/fs/cgroup/memory$mem_path/memory.limit_in_bytes" 2>/dev/null || echo 0)
-    expected_mem=$(( (512 + 192) * 1048576 ))
-    [[ $actual_mem -eq $expected_mem ]] || echo "WARN: mem cgroup=$actual_mem expected=$expected_mem (cgroup v2 path may differ)"
-    echo "Memory cgroup: $((actual_mem/1048576)) MiB."
-  fi
-fi
-
-# --- wait for control.sock (VM READY signal) ---------------------------------
-ctrl_sock="$stage/channels/$uid_a/unit/control.sock"
-echo "Waiting for VM READY (control.sock)..."
-for _ in $(seq 1 240); do
-  [[ -S "$ctrl_sock" ]] && break
-  docker inspect "$name_a" --format '{{.State.Running}}' | grep -q true || {
-    echo "FAIL: container exited before control.sock appeared" >&2; exit 1
-  }
-  sleep 0.5
-done
-[[ -S "$ctrl_sock" ]] || { echo "FAIL: control.sock not created within timeout" >&2; exit 1; }
-echo "VM READY: control.sock appeared."
-
-# --- probe DSH through the mux (any HTTP status proves the serial bridge) ----
-probe_result=$(/usr/bin/python - "$ctrl_sock" <<'PY'
-import socket,sys
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(10)
-s.connect(sys.argv[1])
-s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-resp=b""
-while True:
-    chunk=s.recv(4096)
-    if not chunk: break
-    resp+=chunk
-    if len(resp)>8192: break
-s.close()
-print(int(resp.split(b" ")[1]))
+# JSON encoding also supports quoted characters in a private directory name.
+"$python" -E - "$stage" "$scope" "$image" "$count" "$memory_mb" <<'PY'
+import json, os, sys
+stage, scope, image, count, memory = sys.argv[1:]
+if sys.version_info[0] == 2:
+    stage = stage.decode('utf-8')
+if len(os.path.join(stage, 'channels/manager.sock').encode('utf-8')) >= 108:
+    sys.exit('The private manager socket needs a shorter staging path.')
+config = dict(scope=scope, image=image, max_units=int(count), cpus=1, memory_mb=int(memory),
+              pids=60, disk_mb=64, reserve_mb=2048, lifetime_seconds=600, turn_seconds=150, secure=False)
+config.update((name, os.path.join(stage, name)) for name in ('store', 'legacy', 'channels'))
+with open(os.path.join(stage, 'settings.json'), 'w') as stream:
+    json.dump(config, stream)
 PY
-)
-[[ $probe_result =~ ^[0-9]{3}$ ]] || { echo "FAIL: no HTTP response through mux (got '$probe_result')" >&2; exit 1; }
-echo "Mux probe response: HTTP $probe_result — DSH reachable through VM serial mux."
-
-# --- wait for idle expiry ----------------------------------------------------
-echo "Waiting for idle expiry (up to 180 s)..."
-for _ in $(seq 1 360); do
-  docker inspect "$name_a" >/dev/null 2>&1 || break
-  sleep 0.5
+"$python" -E "$here/unit-manager.py" "$stage/settings.json" >"$stage/manager.log" 2>&1 &
+manager_pid=$!
+deadline=$((SECONDS + 30))
+until [[ -S $stage/channels/manager.sock ]]; do
+    kill -0 "$manager_pid" 2>/dev/null && (( SECONDS < deadline )) || die 'Private unit manager did not start.'
+    sleep 0.2
 done
-docker inspect "$name_a" >/dev/null 2>&1 && { echo "FAIL: container still running after lifetime" >&2; exit 1; }
-echo "Container reaped after expiry."
 
-# --- disk persists -----------------------------------------------------------
-[[ -s "$stage/store/disks/$uid_a.ext4" ]] || { echo "FAIL: work disk missing after stop" >&2; exit 1; }
-echo "Work disk preserved."
-
-# --- usage.jsonl -------------------------------------------------------------
-usage="$stage/store/usage.jsonl"
-[[ -s $usage ]] || { echo "FAIL: usage.jsonl empty" >&2; exit 1; }
-/usr/bin/python - "$usage" "$uid_a" <<'PY'
-import json,re,sys
-path,uid=sys.argv[1:]
-with open(path) as f: events=[json.loads(l) for l in f if l.strip()]
-assert uid not in str(events), "raw UUID found in usage log"
-stops=[e for e in events if 'stop_reason' in e]
-assert stops, "no stop event recorded"
-assert all(re.fullmatch(r'[0-9a-f]{16}',e.get('runtime_hash','')) for e in stops), "runtime_hash not 16-hex"
-print("usage.jsonl: stop recorded with hashed id, raw UUID absent.")
-PY
-
-echo ""
-echo "vm-v1 isolation checks passed: container config, KVM device, memory cgroup,"
-echo "VM READY signal, mux probe, idle expiry, disk persistence, and usage log."
+# This coordinator can reach only its own loopback model and the new manager's sockets.
+docker run --rm --init --name "$driver_name" --label "io.lengchuang.fixture.scope=$scope" \
+    --network none --read-only --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+    --pids-limit 64 --cpus 1 --memory 256m --memory-swap 256m \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m \
+    --mount "type=bind,src=$stage/channels,dst=/channels" \
+    --mount "type=bind,src=$fixture,dst=/fixture" \
+    --mount "type=bind,src=$stage/verify.mjs,dst=/verify.mjs,readonly" \
+    "$image_id" node /verify.mjs "${ids[@]}" >"$stage/fixture.log" 2>&1 &
+driver_pid=$!
+# A failed boot can be collected before the broker times out. Keep only this
+# fixture's boot output so the failed stage remains visible in that case.
+for id in "${ids[@]}"; do
+    (
+        while kill -0 "$driver_pid" 2>/dev/null; do
+            found=$(docker ps -aq --filter "label=io.lengchuang.runtime.scope=$scope" --filter "label=io.lengchuang.runtime.id=$id")
+            if [[ -n $found ]]; then exec docker logs --follow "$found"; fi
+            sleep 0.5
+        done
+    ) >"$stage/guest-$id.log" 2>&1 &
+    log_pids+=("$!")
+done
+deadline=$((SECONDS + 240))
+until [[ -f $fixture/ready ]]; do
+    kill -0 "$manager_pid" 2>/dev/null && kill -0 "$driver_pid" 2>/dev/null && (( SECONDS < deadline )) || die 'VM control or admission failed before host inspection.'
+    sleep 0.25
+done
+"$python" -E "$here/verify-vm-host.py" live "$stage" "$image_id" "${ids[@]}"
+touch "$fixture/measured"
+wait "$driver_pid" || die 'VM control, isolation, or idle verification failed.'
+driver_pid=
+"$python" -E "$here/verify-vm-host.py" stopped "$stage" "$image_id" "${ids[@]}"
+cat "$stage/fixture.log"
+echo "Verified $count KVM guest(s) with managed DSH, idle collection, persistent disks and measured cgroup usage."

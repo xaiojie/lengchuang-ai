@@ -66,44 +66,22 @@
 
 真实模型对照使用同一条首轮需求「帮我做一个客户管理系统，能录入客户信息、记录跟进、按月统计新增客户和成交情况」。先保留首版结果，用不同月份的虚构数据核对当月新增人数和成交额，再发送修改意见。这样可以分别衡量首次交付和多轮修复的效果。
 
-## 可选的生成 Agent VM 隔离
+## 2026 年 11 月 28 日私有站生成 Agent 双 VM 验收
 
-源自 `feat/vm-isolated-generation` 的对话级 VM 生成器已合入 `main`。正式站生成器采用经过整机验收的 `unix-v1`。下列步骤用于在私有环境验证可选的 `vm-v1` 生成器。
+`sub2api-US` 的私有工作台用两个不同账号、两个名额，跑通了每条开发对话独占一台 KVM 虚拟机。候选镜像为 `lengchuang-runner-vm:20261128-vm-proof04`，内核为 `6.12.119-0-virt`。正式站生成服务仍运行 `lengchuang-runner:20261128-workspace-live01`（`unix-v1`）。[实测记录](tests/staging/vm-conversations/result-2026-11-28.json) · [复验步骤](tests/staging/README.md#vm-隔离生成器)
 
-**已实现的内容：**
-- `services/runner-vm/`：新镜像 `lengchuang-runner-vm`，标注 `io.lengchuang.isolation=vm-v1`。每条对话的 Docker 容器内启动一台 QEMU microVM（linux-virt 内核），DSH 生成服务在 VM 独立内核里运行，不再与 CentOS 7 宿主共享内核。工作盘从 loop-mount bind 改为 virtio-blk 直传，控制和推理流量通过 virtio-serial 单端口帧复用。
-- `deploy/unit-manager.py`：`reconcile` 和 `start` 均支持 vm-v1，unix-v1 路径保持不变向后兼容。
-- `deploy/release.sh`、`activate.sh`、`configure-units.sh`、`compose.yaml`：均扩展支持 `runner-vm` 服务类型和 `lengchuang-runner-vm` 镜像名。
-- `deploy/verify-vm-isolation.sh`：host 侧结构验收（容器配置、KVM、control.sock 信号、mux 探针、idle 回收、usage 日志）。
-- `deploy/verify-vm-permissions.sh`：权限边界验收（跨单元推理凭据拒绝、channel 目录独立、磁盘挂载隔离）。
+| 私有工作台测试 | A 轮次耗时 | B 轮次耗时 | 同时运行 | A / B 实测内存峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 受控模型，生成 Node.js 与 Python 项目并核对文件 | 63.17 秒 | 65.37 秒 | 63.17 秒 | 643.0 / 561.3 MiB |
+| 个人密钥，DeepSeek 生成温度换算和阅读计划 | 73.23 秒 | 78.25 秒 | 73.23 秒 | 592.6 / 594.3 MiB |
 
-**如何在私有测试站验收：**
+耗时从工作台任务开始到终态，包含相应 VM 的冷启动。内存为宿主为每个运行单元记录的最高值，涵盖各自整组测试。每台 guest 分配 512 MiB，包含 QEMU 和控制进程的容器限额为 704 MiB，每个工作盘为 64 MiB。两组均实际释放了运行名额。
 
-```sh
-# 1. 构建（服务器上执行，需要 KVM 可用）
-LC_BUILD_ONLY=1 deploy/release.sh runner-vm <新tag>
-
-# 2. Host 侧结构检查
-bash deploy/verify-vm-isolation.sh lengchuang-runner-vm:<新tag>
-
-# 3. 权限边界检查
-bash deploy/verify-vm-permissions.sh lengchuang-runner-vm:<新tag>
-
-# 4. 在独立测试管理器和私有 broker 启用该镜像，使用测试站回环端口。
-# 具体设置见 tests/staging/README.md 的 VM 隔离生成器一节。
-
-# 5. 跑现有多用户整机验收（验证 vm-v1 下的八任务并发和中断恢复）
-PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs
-```
-
-验收3、4（八任务并发、已发布作品容量）直接复用 `multiuser.mjs` 和 `fullstack.mjs`，不需要另写脚本。测试时把测试站的 `max_units` 设为 2，`LC_QUEUE_USER_SLOTS=1`，观察两个账号各得一个名额、六项排队的输出。
-
-**仍待解决的安全边界：**
-- CentOS 7 宿主内核（3.10）不支持 vhost-vsock，virtio-serial 通信方案已绕过此限制。迁移到获得安全更新的 Linux 主机后，可切换 vsock 以减少 host 侧 socket 转发代码。
-- 生成 Agent VM 目前不支持第三方 npm/pip 包（待锁定依赖镜像）。
-- 作品后端（已用 microVM）不受本轮影响。
-
-**合并方式：** 私有站验收通过后按正常发布流程激活。
+- **文件与身份。** 两个账号只能打开各自的项目。两个官方 Harness 均以 UID 1000 运行，分别在自己的盘上写入专属文件和同名文件。双方都读到了自己的标记，各自在工作区内读取另一方文件名都得到文件不存在。盘卸载后从 ext4 再次读回实际内容，文件属主为 1000:1000、权限为 0600。
+- **中断与续改。** 第二轮两个项目均已用工具写入并读回尚未形成平台版本的新内容。仅重启 A，65.32 秒后核对完新的内核启动标识、同一工作盘和重启后预览的原文摘要。A 原轮记录为中断。A 的下一条普通工作台消息在原文件中找到并改写了这段内容，6.04 秒完成。B 保持同一进程和内核启动标识，原轮历时 70.80 秒并正常保存。
+- **恢复规则。** 若启动日志显示最后一个已接收任务因服务关闭而中断，且下一条请求仍基于同一版本和同一份源码，Harness 会保留盘上的未提交修改。切换基础版本、用户取消和已完成任务继续遵循原有版本恢复流程。针对继续原草稿、改用另一基础版本和显式取消分别做了回归。
+- **真实生成。** `deepseek-flash` 对两个任务分别返回 6 次和 7 次成功响应，合计输入 62,926、输出 6,378 个 token，均计入临时账号的个人密钥用量。实际在工作台浏览器预览输入 37°C、17°C，分别显示 98.6°F、62.6°F。431 页每天 29 页、488 页每天 23 页，分别显示 15 天、22 天。私有主站的任务金额显示未定价。北京时间 16:42:48 至 16:48:09，DeepSeek 官方余额接口显示整个账户减少 0.03 元，精度到分。供应商没有提供拆到每个应用的账单。
+- **镜像与主机。** 官方 Harness 及依赖放在只读系统盘，每条对话单独挂入一块可写的 ext4 盘。QEMU 经项目自己的通信通道转发控制与模型请求。宿主 `/dev/kvm` 保持 root:root 0600。独立私有目录下的设备节点供普通用户运行 QEMU。该次服务重启验收覆盖正常关闭与重新开机。正式商用前仍需将执行服务迁到持续获得安全更新的 Linux 主机，并按业务并发另做容量测试。
 
 ## 2026 年 11 月 28 日工作台界面更新
 

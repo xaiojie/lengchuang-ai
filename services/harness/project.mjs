@@ -146,8 +146,19 @@ export class ProjectInbox {
     const lastTurn = events.slice(events.findLastIndex(event => event.type === "turn/start"));
     const firstRpc = lastTurn.find(event => event.type === "user/message" && event.data.source?.rpcId);
     const lastId = platformMessageId(firstRpc?.data.source);
-    if (lastId && receipts.some(row => row.id === lastId) && lastTurn.some(event => event.type === "turn/end") && !this.conclusion(lastId))
+    const end = lastTurn.find(event => event.type === "turn/end");
+    if (lastId && receipts.some(row => row.id === lastId) && end && !this.conclusion(lastId))
       await progress(this.ctx, this, lastId);
+    // A shutdown can leave edits newer than the platform's last version. The
+    // next handoff may inherit them only from this disk's last admitted turn
+    // and only if the platform supplies exactly the same version and source.
+    const reason = end?.data.reason;
+    if (lastId && (!end || (reason?.kind === "aborted" && reason.reason?.kind === "disposed"))) {
+      this.recoveredDraftBase = this.db.prepare(`SELECT h.base_hash FROM handoffs h
+        LEFT JOIN conclusions c ON c.id=h.id WHERE h.rowid=(SELECT MAX(rowid) FROM handoffs)
+        AND h.id=? AND h.accepted=1 AND h.interrupted=0 AND (c.state IS NULL OR c.state='failed')`)
+        .get(lastId)?.base_hash;
+    }
     // Cold query/restore already supplies the SDK's interrupted turn/end for a
     // started turn. Only an admission without a first user/message needs repair.
     const abandoned = new Set(receipts.filter(row => !started.has(row.id) && (row.accepted || admitted.has(row.id))).map(row => row.id));
@@ -345,7 +356,8 @@ export class ProjectInbox {
       const chosen = current.provider === "deepseek-official" ? "deepseek" : current.provider;
       this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash, provider, model, base_hash) VALUES(?, ?, ?, ?, ?)")
         .run(messageId, hash, chosen, current.model, baseHash);
-      if (base !== undefined) {
+      if (base !== undefined && baseHash !== this.recoveredDraftBase) {
+        this.recoveredDraftBase = undefined;
         const files = base === null ? {} : base.bundle?.files ?? { "index.html": base.html };
         restoreSourceWorkspace(this.config.workspace, files);
       } else {
@@ -360,6 +372,7 @@ export class ProjectInbox {
       content.push({type: "text", text: prompt});
       const accepted = await controller.prompt({ requestId: messageId, sessionId: this.sessionId, mode: "queue", content }, signal);
       if (!accepted.accepted || !(await this.ctx.sessions.flush(agent.session))) throw Error("Harness did not durably admit this message");
+      this.recoveredDraftBase = undefined;
     };
     if (provider || base !== undefined) {
       // This official lock reserves a genuinely idle agent. Browser prompts that

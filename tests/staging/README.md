@@ -49,39 +49,37 @@ APP_BASE_URL=http://127.0.0.1:18754 PLAYWRIGHT_CHANNEL=chrome LC_STAGE_SCREENSHO
 
 使用 Python 3.11 或更新版本运行 `python3 -B tests/staging/browser-backend-retry.py`，可用临时 socket 验证检查服务的冷启动重试。测试覆盖连续不可用、用同一份临时状态重试、作品自己的 HTTP 503、连接丢失与超时。
 
-## VM 隔离生成器（vm-v1）
+## VM 隔离生成器
 
-vm-v1 运行单元把 DSH 跑在 QEMU microVM 独立内核里，不与宿主共享内核。以下步骤在上述整机验收**之前**单独执行，仅需服务器 root 权限和 KVM，不需要浏览器或测试 MySQL 库。
+### 在 Linux 宿主检查启动、认证和回收
 
-### 一、Host 侧结构与权限验收
-
-```sh
-# 在服务器上，使用已构建的 vm-v1 镜像
-bash /srv/lengchuang-ai/releases/<tag>/deploy/verify-vm-isolation.sh \
-     lengchuang-runner-vm:<tag>
-
-bash /srv/lengchuang-ai/releases/<tag>/deploy/verify-vm-permissions.sh \
-     lengchuang-runner-vm:<tag>
-```
-
-`verify-vm-isolation.sh` 核查：容器配置（network=none、只读根文件系统、cap-drop ALL）、KVM 设备传入、control.sock 在 VM 发 READY 后才出现、DSH 通过 serial mux 可应答、idle 超时后容器被回收、工作盘保留、usage.jsonl 记录 stop 事件。
-
-`verify-vm-permissions.sh` 核查：推理网关用错误凭据返回 401、两个单元的 channel 目录完全独立、各单元磁盘挂载不互见、推理凭据由 token 派生互不相同。
-
-两个脚本均无副作用，只使用临时目录和独立 scope，完成后自动清理。
-
-### 二、切换测试站并跑现有多用户验收
-
-确认测试队列已收尾，在私有管理器的配置中把 `image` 指向候选 `lengchuang-runner-vm:<tag>`，让私有 broker 使用同一标签并只连接测试站。重启对应的测试服务，核对独立的 scope、通道目录、回环端口和测试数据库，再从开发机运行整机验收。
+在私有 KVM 测试机上为候选镜像选择一个新标签。使用本机已有的 `lengchuang-runner:<tag>` 作为 `LC_VM_HARNESS_BASE` 可以复用和当前 lockfile 一致的官方 Harness 安装。默认工作目录为 `/srv/lengchuang-ai/staging/runner-vm`。
 
 ```sh
-PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs
-PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs
+export LC_RUNNER_VM_IMAGE="lengchuang-runner-vm:$(date -u +%Y%m%d-%H%M%S)"
+bash deploy/runner-vm.sh build
+bash deploy/runner-vm.sh smoke
+bash deploy/runner-vm.sh smoke --extended
 ```
 
-multiuser.mjs 的八任务并发、中断重启和账号权限检查在 vm-v1 下不需要改动，可直接复用。重启单元时用 `docker restart lc-unit-<scope>-<thread-id>`，单元名格式与 unix-v1 相同。
+单台检查会启动真实管理器、broker 和 Harness，从已导入的页面读出预期内容，并核对 QEMU 打开的 KVM 设备、客体启动标识、UID、工作盘权限和资源计数。双台检查验证两组有效凭据各自能完成请求、无效凭据被拒绝、两份实际写入能分别读回。回收后用只读 `debugfs` 比对页面内容。每次运行使用单独的临时目录和服务标识，主机需提供 Docker、KVM、Python 2.7 或 3、e2fsprogs 和 rsync。
 
-### 三、已发布作品容量实测
+### 从工作台复验隔离与重启
+
+11 月 28 日使用 `sub2api-US` 的私有站。独立主站 `lc-vm-proof-web` 对接 `lengchuang_multiuser_stage_test`，队列总名额 2、每账号 1。Nginx、主站、broker 分别监听回环端口 18754、18755、18665。独立管理器的 scope 为 `vmproof`，通道为 `/run/lc-vm-proof`，其 `units.json`、`store`、`unit-proof.py` 和证据都在服务器的 `/srv/lengchuang-ai/staging/vm-acceptance-1128`。可用 `LC_VM_PROOF_ROOT` 指定另一个私有验收目录。
+
+在测试主站挂载本目录的 `provider.mjs`、`fullstack-fixture.mjs`、`vm-conversations/fixture.mjs` 和单独可写的 `/fixture/signals`。使用 `NODE_OPTIONS=--import=/fixture/provider.mjs`、`LC_STAGE_VM_CONVERSATIONS=1`。服务端 `unit-proof.py` 来自本目录的 `vm-conversations/`。将 18754 经 SSH 转发到开发机的同名端口后，依次运行以下两条命令。可选的 `LC_SSH_CONTROL_PATH` 指向本次 SSH 连接的复用 socket。
+
+```sh
+node tests/staging/vm-conversations/verify.mjs
+node --import ./scripts/runtime-env.mjs tests/staging/vm-conversations/verify.mjs --real
+```
+
+第一条使用受控模型安排精确的重启时机。账号 A 和 B 各自读写专属文件与同名文件。在平台还保留上一版本时，两台 VM 都写入并读回新的草稿。只重启 A，核对其新内核标识、同一工作盘和重新打开的草稿摘要，再核对 B 的进程、内核标识、原任务以及两份最终源码。最后从卸载的磁盘核对内容与属主。
+
+第二条需要在上述私有主站开启 `LC_STAGE_VM_REAL=1`，在开发机配置有调用授权的 `DEEPSEEK_API_KEY` 和 Chrome。两次请求分别制作温度换算和阅读计划网页。工作台记录各轮真实模型用量，浏览器在两个预览中各试两组输入。验收脚本为每次运行注册临时账号，结束时移除写入这些账号的密钥。成功报告输出至标准输出，过程信息写入标准错误。
+
+### 已发布作品容量实测
 
 在生成任务繁忙（两个名额均被占用）期间，用两个独立浏览器上下文访问已发布的 Node.js 和 Python 作品并读写数据，观察以下指标：
 

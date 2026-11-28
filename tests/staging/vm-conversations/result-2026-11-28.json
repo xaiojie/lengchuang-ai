@@ -1,0 +1,327 @@
+{
+  "date": "2026-11-28",
+  "environment": "private staging on sub2api-US",
+  "productionIsolation": "unix-v1",
+  "candidate": {
+    "tag": "lengchuang-runner-vm:20261128-vm-proof04",
+    "imageId": "sha256:5e9252060dc295e23d2cfd1d8593780a83a5b0e73d4027c24a252fed75305324",
+    "sha256": {
+      "vmlinuz": "939a4aa9cd9f99d92bf8f619903b7e5d698914b3eee41d79e716e6d1a43d9232",
+      "initramfs.zst": "b847365d11a695732e8d61216f6981c209bd9a2686fa945f3194b3795b4c2cce",
+      "runner.squashfs": "7b2a1b77f3dc74ff4e5112f77b0c7b4bbc2106173740d852e414d83dd34e4664"
+    },
+    "guestMemoryMiB": 512,
+    "containerMemoryMiB": 704,
+    "workDiskMiB": 64,
+    "cpusPerWorkbenchVM": 0.85,
+    "workspaceSlots": 2,
+    "slotsPerAccount": 1
+  },
+  "hostChecks": {
+    "singleVM": [
+      {
+        "unit": 1,
+        "authenticatedStartMs": 45805,
+        "peakBytes": 701911040,
+        "workDiskUsedBytes": 7650304
+      }
+    ],
+    "twoVMs": [
+      {
+        "unit": 1,
+        "authenticatedStartMs": 46025,
+        "peakBytes": 603832320,
+        "workDiskUsedBytes": 7650304
+      },
+      {
+        "unit": 2,
+        "authenticatedStartMs": 46291,
+        "peakBytes": 594972672,
+        "workDiskUsedBytes": 7650304
+      }
+    ]
+  },
+  "controlled": {
+    "run": "01bbdf68-827a-4f57-b41e-0e264250d8e9",
+    "source": "controlled model responses and real Harness tools",
+    "initial": [
+      {
+        "account": "A",
+        "project": "031f2166-d71a-4d6a-a0d4-61826cbe58fd",
+        "job": "a2d77fa6-454b-41c7-8195-34527eabc7bf",
+        "startedAt": "2026-11-28T08:39:58.279Z",
+        "finishedAt": "2026-11-28T08:41:01.451Z",
+        "queueMs": 122,
+        "durationMs": 63172,
+        "kernel": "6.12.119-0-virt",
+        "uid": 1000,
+        "bootId": "eec90833-15d6-4296-bb59-515b772e6bb2",
+        "workDiskInode": 55623949,
+        "peakBytes": 674189312,
+        "limitBytes": 738197504,
+        "oom": false,
+        "versionSourceSha256": "f8738a14982507b82757b909e594a059d5705da6f67d7ed785b94ee94461e902"
+      },
+      {
+        "account": "B",
+        "project": "8d1a002b-1ddd-496d-94ca-8623884163a9",
+        "job": "1286133c-8f51-4f33-8568-dec044d68f7a",
+        "startedAt": "2026-11-28T08:39:58.231Z",
+        "finishedAt": "2026-11-28T08:41:03.600Z",
+        "queueMs": 87,
+        "durationMs": 65369,
+        "kernel": "6.12.119-0-virt",
+        "uid": 1000,
+        "bootId": "2d343b8b-6b5f-4c39-80e6-9791b5368fc8",
+        "workDiskInode": 55623947,
+        "peakBytes": 588517376,
+        "limitBytes": 738197504,
+        "oom": false,
+        "versionSourceSha256": "c82fe8c4593d32f7a5507621a5e6fc2caaadc836cacd214530fd52a3a1d569ee"
+      }
+    ],
+    "initialOverlapMs": 63172,
+    "restart": {
+      "recoveryMs": 65320,
+      "checkpointSha256FromRebootedGuest": "45b45712952604c6bd5290135401624ab24eee3fcc451a1d91d9b09be3a09114",
+      "neighborTaskStillRunning": true,
+      "interruptedA": {
+        "status": "failed",
+        "startedAt": "2026-11-28T08:41:05.338Z",
+        "finishedAt": "2026-11-28T08:42:13.601Z",
+        "queueMs": 77,
+        "elapsedMs": 68263
+      },
+      "aResume": {
+        "status": "ready",
+        "startedAt": "2026-11-28T08:42:15.058Z",
+        "finishedAt": "2026-11-28T08:42:21.093Z",
+        "queueMs": 40,
+        "elapsedMs": 6035
+      },
+      "bOriginal": {
+        "status": "ready",
+        "startedAt": "2026-11-28T08:41:05.304Z",
+        "finishedAt": "2026-11-28T08:42:16.101Z",
+        "queueMs": 43,
+        "elapsedMs": 70797
+      },
+      "editedDiskOnlyCheckpoint": true,
+      "units": [
+        {
+          "account": "A",
+          "bootIdBefore": "eec90833-15d6-4296-bb59-515b772e6bb2",
+          "bootIdAfter": "c79ed2e2-672b-4e44-aa57-35cbe62a3b6d",
+          "pidBefore": 12410,
+          "pidAfter": 13811,
+          "diskInodeBefore": 55623949,
+          "diskInodeAfter": 55623949,
+          "finalVersionSourceSha256": "575503b4e61e514e55ce25070a56db53366bfc6c83e1b679da63f65681374b57",
+          "offlineFileEvidence": {
+            "shared": {
+              "content": "work-disk-a-01bbdf68-827a-4f57-b41e-0e264250d8e9-resumed",
+              "gid": 1000,
+              "mode": "0600",
+              "uid": 1000
+            },
+            "own": {
+              "content": "work-disk-a-01bbdf68-827a-4f57-b41e-0e264250d8e9",
+              "gid": 1000,
+              "mode": "0600",
+              "uid": 1000
+            },
+            "inode": 55623949,
+            "other": null
+          }
+        },
+        {
+          "account": "B",
+          "bootIdBefore": "2d343b8b-6b5f-4c39-80e6-9791b5368fc8",
+          "bootIdAfter": "2d343b8b-6b5f-4c39-80e6-9791b5368fc8",
+          "pidBefore": 12280,
+          "pidAfter": 12280,
+          "diskInodeBefore": 55623947,
+          "diskInodeAfter": 55623947,
+          "finalVersionSourceSha256": "3936a7176c4270d171911a6f0ea1c52c5ea009be91c932a16e38b956f2b28e7d",
+          "offlineFileEvidence": {
+            "shared": {
+              "content": "work-disk-b-01bbdf68-827a-4f57-b41e-0e264250d8e9-continued",
+              "gid": 1000,
+              "mode": "0600",
+              "uid": 1000
+            },
+            "own": {
+              "content": "work-disk-b-01bbdf68-827a-4f57-b41e-0e264250d8e9",
+              "gid": 1000,
+              "mode": "0600",
+              "uid": 1000
+            },
+            "inode": 55623947,
+            "other": null
+          }
+        }
+      ]
+    }
+  },
+  "real": {
+    "run": "b915d8e5-9b44-462b-ad4e-fe9f47c040a1",
+    "provider": "DeepSeek",
+    "model": "deepseek-flash",
+    "source": "personal",
+    "initial": [
+      {
+        "account": "A",
+        "project": "181e58d7-f922-44c2-a2ae-ff04d0116bb0",
+        "job": "cbf2b3c2-8f16-4f6f-83a4-2c26a49de049",
+        "startedAt": "2026-11-28T08:42:52.906Z",
+        "finishedAt": "2026-11-28T08:44:06.137Z",
+        "queueMs": 53,
+        "durationMs": 73231,
+        "kernel": "6.12.119-0-virt",
+        "uid": 1000,
+        "bootId": "16c00a8c-f613-4fc3-b61c-3424589fb386",
+        "workDiskInode": 55623953,
+        "peakBytes": 621359104,
+        "limitBytes": 738197504,
+        "oom": false,
+        "versionSourceSha256": "deaf8e465fd0aa911d1509a845abb39f6c9f1d4c67252d51b869f233b7c7e3de"
+      },
+      {
+        "account": "B",
+        "project": "97cd2eb0-dfde-47c4-99df-5907fff6390e",
+        "job": "26f6e462-4a13-4a61-99ae-b9e09513a1f5",
+        "startedAt": "2026-11-28T08:42:52.886Z",
+        "finishedAt": "2026-11-28T08:44:11.132Z",
+        "queueMs": 34,
+        "durationMs": 78246,
+        "kernel": "6.12.119-0-virt",
+        "uid": 1000,
+        "bootId": "1d37686b-8105-4f5e-bc3b-bc00791c859d",
+        "workDiskInode": 55623950,
+        "peakBytes": 623181824,
+        "limitBytes": 738197504,
+        "oom": false,
+        "versionSourceSha256": "9f095834103abf294be0801b299ba5ed4dd484ba0111cd5b01861e20f8dd9ee7"
+      }
+    ],
+    "initialOverlapMs": 73231,
+    "projects": [
+      {
+        "application": "温度换算",
+        "usage": {
+          "calls": 6,
+          "failed": 0,
+          "partial": 0,
+          "inputTokens": "25669",
+          "outputTokens": "2418",
+          "cacheReadTokens": "24320",
+          "cacheWriteTokens": "0",
+          "platform": null,
+          "personal": {
+            "calls": 6,
+            "priced": 0,
+            "incomplete": 0,
+            "pending": 0,
+            "unpriced": 6,
+            "costCny": null
+          },
+          "messageId": "810fa131-62e7-4dcd-80f3-fc31d15e3721",
+          "jobStatus": "ready",
+          "cacheReadReports": 6,
+          "cacheWriteReports": 6
+        },
+        "workbenchPreview": [
+          {
+            "inputs": [
+              37
+            ],
+            "expected": 98.6,
+            "displayed": "98.6"
+          },
+          {
+            "inputs": [
+              17
+            ],
+            "expected": 62.6,
+            "displayed": "62.6"
+          }
+        ]
+      },
+      {
+        "application": "阅读计划",
+        "usage": {
+          "calls": 7,
+          "failed": 0,
+          "partial": 0,
+          "inputTokens": "37257",
+          "outputTokens": "3960",
+          "cacheReadTokens": "35456",
+          "cacheWriteTokens": "0",
+          "platform": null,
+          "personal": {
+            "calls": 7,
+            "priced": 0,
+            "incomplete": 0,
+            "pending": 0,
+            "unpriced": 7,
+            "costCny": null
+          },
+          "messageId": "85380d80-0c02-4a25-8a24-1ef5e16face7",
+          "jobStatus": "ready",
+          "cacheReadReports": 7,
+          "cacheWriteReports": 7
+        },
+        "workbenchPreview": [
+          {
+            "inputs": [
+              431,
+              29
+            ],
+            "expected": 15,
+            "displayed": "15"
+          },
+          {
+            "inputs": [
+              488,
+              23
+            ],
+            "expected": 22,
+            "displayed": "22"
+          }
+        ]
+      }
+    ],
+    "billing": {
+      "taskAmountCny": null,
+      "officialAccountBalanceWindow": {
+        "source": "DeepSeek user/balance",
+        "currency": "CNY",
+        "from": "2026-11-28T08:42:48.823Z",
+        "until": "2026-11-28T08:48:09.252Z",
+        "accountDecrease": "0.03"
+      },
+      "reportedBalanceDecimalPlaces": 2
+    }
+  },
+  "closeout": {
+    "at": "2026-11-28T08:48:53.497Z",
+    "db": "lengchuang_multiuser_stage_test",
+    "since": "2026-11-28T08:08:44.000Z",
+    "eligibleJobs": 0,
+    "fixtureKeys": 0,
+    "upstream": [
+      {
+        "model": "deepseek-flash",
+        "upstream_status": 200,
+        "status": "success",
+        "n": 13
+      }
+    ]
+  },
+  "rawReportSha256": {
+    "workbench-controlled-04.json": "9abe5d4a57be4beb0c93f76e3f93cabfbbb9672016956b8edfd4c13a6f1cd94b",
+    "workbench-real-04.json": "e92390646ba61b3063f95b7b1d70009700f36cc3f37dcccdbc1d30068e398e34",
+    "smoke-04.log": "72e326b8a6831de9ea6b82d26ec580361838d07758c0ca9ed28c555d5aa4bc9c",
+    "permissions-04.log": "6ce32ea221a557712ec57ce27fceafc08a6e9af7c48661069a93dfd5f7fd0ebc"
+  }
+}

@@ -2,11 +2,13 @@
 # -*- coding: utf-8 -*-
 """Host-only lifecycle service. It accepts fixed operations and UUIDs on a private Unix socket."""
 from __future__ import print_function
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -24,6 +26,8 @@ label = 'io.lengchuang.runtime'
 lock = threading.RLock()
 samples = {}
 null = open(os.devnull, 'r+b')
+VM_HOST_MEMORY_MB = 192
+VM_STOP_SECONDS = 12
 
 
 class Capacity(Exception):
@@ -47,6 +51,34 @@ def private_dir(path, owner=0):
         raise RuntimeError('unexpected symbolic link')
     os.chown(path, owner, owner)
     os.chmod(path, 0o700)
+
+
+def private_kvm_device():
+    # Docker copies this node's device number and ownership into the VM container's /dev.
+    # Some hosts keep the system KVM node at root:root 0600, even for a KVM group member.
+    system_node = os.stat('/dev/kvm')
+    if not stat.S_ISCHR(system_node.st_mode):
+        raise RuntimeError('KVM device unavailable')
+    directory = os.path.join(store, 'devices')
+    private_dir(directory)
+    node = os.path.join(directory, 'kvm')
+    if not os.path.lexists(node):
+        os.mknod(node, stat.S_IFCHR | 0o600, system_node.st_rdev)
+    info = os.lstat(node)
+    if not stat.S_ISCHR(info.st_mode) or info.st_rdev != system_node.st_rdev:
+        raise RuntimeError('invalid private KVM device')
+    os.chown(node, 1000, 1000)
+    os.chmod(node, 0o600)
+    return node
+
+
+def clear_control_socket(uid):
+    # The broker owns inference.sock and may keep it open across a worker restart.
+    try:
+        os.unlink(os.path.join(channels, uid, 'unit', 'control.sock'))
+    except OSError as exc:
+        if exc.errno != errno.ENOENT:
+            raise
 
 
 def mountpoint(path):
@@ -74,12 +106,14 @@ def unmount(uid):
         command(['umount', mount])
 
 
-def prepare_disk(uid):
+def prepare_disk(uid, direct=False):
     disk, mount = disk_path(uid), mounted_path(uid)
+    if os.path.lexists(disk) and not stat.S_ISREG(os.lstat(disk).st_mode):
+        raise RuntimeError('invalid work disk')
     if not os.path.isdir(mount):
         private_dir(mount)
     if mountpoint(mount):
-        if os.path.isfile(disk):
+        if not direct and os.path.isfile(disk):
             return mount
         unmount(uid)
     if not os.path.isfile(disk):
@@ -116,6 +150,12 @@ def prepare_disk(uid):
             if not mountpoint(mount) and os.path.exists(temp):
                 os.unlink(temp)
             raise
+    if direct:
+        # Only initial population mounts a fresh, trusted filesystem on the host. The guest
+        # checks and mounts its own existing disk, including after an unclean shutdown.
+        os.chown(disk, 1000, 1000)
+        os.chmod(disk, 0o600)
+        return disk
     command(['e2fsck', '-p', disk], allowed=(0, 1))
     command(['mount', '-o', 'loop,nodev,nosuid,noexec', disk, mount])
     return mount
@@ -155,28 +195,35 @@ def sample(uid, pid):
             groups = [line.rstrip().split(':', 2) for line in f]
     except IOError:
         return
-    mem = tasks = task_peak = cpu_ns = None
+    roots = {}
     for _, controllers, relative in groups:
-        parts = controllers.split(',')
-        if relative.startswith('/') and '..' not in relative.split('/'):
-            if controllers == '':
-                path = '/sys/fs/cgroup' + relative
-                mem = number(path + '/memory.peak')
-                tasks = number(path + '/pids.current')
-                task_peak = number(path + '/pids.peak')
-                try:
-                    with open(path + '/cpu.stat') as f:
-                        cpu_ns = int(dict(line.split() for line in f)['usage_usec']) * 1000
-                except (IOError, KeyError, ValueError):
-                    pass
-            elif 'memory' in parts:
-                mem = number('/sys/fs/cgroup/memory' + relative + '/memory.max_usage_in_bytes')
-            elif 'pids' in parts:
-                tasks = number('/sys/fs/cgroup/pids' + relative + '/pids.current')
-                task_peak = number('/sys/fs/cgroup/pids' + relative + '/pids.peak')
-            elif 'cpuacct' in parts:
-                cpu_ns = number('/sys/fs/cgroup/cpuacct' + relative + '/cpuacct.usage')
+        if relative == '/' or not relative.startswith('/') or '..' in relative.split('/'):
+            continue  # Never attribute the host's root cgroup to a unit.
+        for controller in controllers.split(','):
+            roots[controller] = '/sys/fs/cgroup' + ('/' + controller if controller else '') + relative
+
+    def counter(controller, legacy, unified):
+        if controller in roots:
+            value = number(roots[controller] + '/' + legacy)
+            if value is not None:
+                return value
+        if '' in roots and unified:
+            return number(roots[''] + '/' + unified)
+
+    mem = counter('memory', 'memory.max_usage_in_bytes', 'memory.peak')
+    mem_limit = counter('memory', 'memory.limit_in_bytes', 'memory.max')
+    tasks = counter('pids', 'pids.current', 'pids.current')
+    task_peak = counter('pids', 'pids.peak', 'pids.peak')
+    cpu_ns = counter('cpuacct', 'cpuacct.usage', None)
+    if cpu_ns is None and '' in roots:
+        try:
+            with open(roots[''] + '/cpu.stat') as f:
+                cpu_ns = int(dict(line.split() for line in f)['usage_usec']) * 1000
+        except (IOError, KeyError, ValueError):
+            pass
     current = samples.setdefault(uid, {})
+    if mem_limit is not None:
+        current['memory_limit_bytes'] = mem_limit
     for key, value in [('memory_peak_bytes', mem), ('pids_peak_kernel', task_peak), ('pids_peak_sampled', tasks)]:
         if value is not None:
             current[key] = max(current.get(key, 0), value)
@@ -216,8 +263,15 @@ def log_usage(uid, reason, oom):
 
 def remove(uid, reason, record):
     # Read the kernel high-water counters while this worker's cgroup still exists.
-    sample(uid,record[4])
-    command(['docker', 'rm', '-f', name_of(uid)])
+    sample(uid, record[4])
+    if record[2] == 'vm-v1':
+        if record[0] in ('running', 'restarting'):
+            # SIGTERM asks the guest to quiesce Harness and flush/unmount its ext4 disk.
+            command(['docker', 'stop', '--time', str(VM_STOP_SECONDS), name_of(uid)])
+        command(['docker', 'rm', name_of(uid)])
+        clear_control_socket(uid)
+    else:
+        command(['docker', 'rm', '-f', name_of(uid)])
     try:
         log_usage(uid, reason, record[5])
     except (IOError,OSError):
@@ -231,8 +285,9 @@ def reconcile(include_mounts=False):
     for uid, record in found.items():
         status, network, protocol, expires, pid, oom = record
         # A compatible unit can finish an already-admitted turn across a release. The next cold boot uses the chosen image.
-        if status != 'running' or expires <= time.time() or network != 'none' or protocol not in ('unix-v1', 'vm-v1'):
-            reason = 'exited' if status != 'running' else ('lifetime' if expires <= time.time() else 'invalid_unit')
+        active = status == 'running' or (protocol == 'vm-v1' and status == 'restarting')
+        if not active or expires <= time.time() or network != 'none' or protocol not in ('unix-v1', 'vm-v1'):
+            reason = 'exited' if not active else ('lifetime' if expires <= time.time() else 'invalid_unit')
             remove(uid,reason,record)
         else:
             sample(uid,pid)
@@ -255,7 +310,13 @@ def start(uid, token, live):
     # Parent owned by root. Each unit sees only its own subdirectories, one read-only.
     if not os.path.isdir(channel):
         os.mkdir(channel, 0o751)
-    os.chmod(channel, 0o751)
+    if os.path.islink(channel):
+        raise RuntimeError('invalid unit channel')
+    if vm_mode:
+        os.chown(channel, 0, 1000)
+        os.chmod(channel, 0o710)
+    else:
+        os.chmod(channel, 0o751)
     for leaf in ('gate', 'unit'):
         private_dir(os.path.join(channel, leaf), 1000)
     secure_flag = '1' if cfg.get('secure', True) else '0'
@@ -268,23 +329,18 @@ def start(uid, token, live):
     for leaf, flag in [('gate', ',readonly'), ('unit', '')]:
         common += ['--mount', 'type=bind,src=' + os.path.join(channel, leaf) + ',dst=/run/lc-' + leaf + flag]
     if vm_mode:
-        # vm-v1: ext4 work disk is handed to QEMU as virtio-blk; no loop-mount needed.
-        prepare_disk(uid)
-        unmount(uid)
-        disk = disk_path(uid)
-        # QEMU inside the container runs as UID 1000; the disk file must be group-readable.
-        os.chown(disk, 0, 1000)
-        os.chmod(disk, 0o660)
-        # Memory budget: VM guest gets memory_mb, the QEMU process itself needs ~192 MiB on top.
-        total_mb = memory_mb + 192
+        device = private_kvm_device()
+        disk = prepare_disk(uid, direct=True)
+        clear_control_socket(uid)
+        total_mb = memory_mb + VM_HOST_MEMORY_MB
         args = common + [
             '--user', '1000:1000',
+            '--stop-timeout', str(VM_STOP_SECONDS),
             '--pids-limit', str(pids), '--cpus', str(cpu),
             '--memory', str(total_mb) + 'm', '--memory-swap', str(total_mb) + 'm',
-            '--ulimit', 'nofile=512:512', '--shm-size', '8m',
+            '--ulimit', 'nofile=512:512', '--ulimit', 'core=0:0', '--shm-size', '8m',
             '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
-            '--tmpfs', '/run/lc-serial:rw,nosuid,nodev,noexec,size=1m,mode=0700',
-            '--device', '/dev/kvm:/dev/kvm:rw',
+            '--device', device + ':/dev/kvm:rw',
             '--env', 'LC_PROJECT_TOKEN', '--env', 'LC_PROJECT_ID=' + uid,
             '--env', 'LC_DISK_PATH=/work/work.ext4',
             '--env', 'LC_VM_MEMORY_MB=' + str(memory_mb),
@@ -330,6 +386,13 @@ def start(uid, token, live):
         else:
             unmount(uid)
         raise
+    if vm_mode:
+        # Keep an initial measurement even if the guest exits before the first watchdog tick.
+        try:
+            pid = int(command(['docker', 'inspect', '--format', '{{.State.Pid}}', name_of(uid)]))
+            sample(uid, pid)
+        except (RuntimeError, ValueError):
+            pass
 
 
 def operation(data):

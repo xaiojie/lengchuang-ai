@@ -1,197 +1,119 @@
-// vm-host.mjs — runs in the Docker container on the host side.
-// Launches QEMU, bridges the virtio-serial mux port to the two Unix sockets
-// that isolated-units.mjs already knows about (control.sock, inference.sock).
-//
-// Environment variables injected by unit-manager:
-//   LC_DISK_PATH     path to the ext4 work disk image (bind-mounted read-write)
-//   LC_PROJECT_ID    runtime UUID
-//   LC_PROJECT_TOKEN 64-hex token (passed in kernel cmdline)
-//   LC_VM_MEMORY_MB  guest RAM in MiB (default 512)
-//   LC_TURN_SECONDS  max seconds per turn
-//   LC_EDITOR_SECURE 1|0
-//   LC_VM_ACCEL      kvm (default) or tcg
-//   LC_PUBLIC_ORIGIN public HTTP origin seen by DSH
-import { createConnection, createServer } from 'node:net';
-import { unlink, chmod } from 'node:fs/promises';
-import { once } from 'node:events';
+// The host exposes only the unit's control socket and its own inference gateway.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmod, lstat, unlink } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
+import { CONFIG, FAILED, HELLO, READY, STOP, createMux } from './mux.mjs';
 
-const CTRL_BASE      = 0x00; const CTRL_SLOTS  = 64;
-const INFER_BASE     = 0x40; const INFER_SLOTS = 64;
-const HEADER         = 6;
-const READY_FRAME_ID = 0xFF;
-const SERIAL_SOCK    = '/run/lc-serial/mux.sock'; // tmpfs, created by unit-manager
-const CONTROL_SOCK   = '/run/lc-unit/control.sock';
-const INFERENCE_SOCK = '/run/lc-gate/inference.sock';
-const STARTUP_MS     = 120_000;
-const MAX_FRAME      = 4 * 1024 * 1024 + HEADER;
+const controlPath = '/run/lc-unit/control.sock';
+const gatePath = '/run/lc-gate/inference.sock';
+const assets = '/opt/lingchuang-vm';
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+process.umask(0o077);
+// docker restart can preserve the channel directory from an abruptly killed unit.
+const previous = await lstat(controlPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+if (previous) {
+  if (!previous.isSocket()) throw Error('Unexpected entry at the unit control socket');
+  await unlink(controlPath);
+}
+const config = {
+  id: process.env.LC_PROJECT_ID, token: process.env.LC_PROJECT_TOKEN,
+  turn: Number(process.env.LC_TURN_SECONDS || 600), secure: process.env.LC_EDITOR_SECURE || '0',
+  origin: process.env.LC_PUBLIC_ORIGIN || 'http://127.0.0.1:3080',
+};
+const memory = Number(process.env.LC_VM_MEMORY_MB || 512);
+const disk = process.env.LC_DISK_PATH;
+const accel = process.env.LC_VM_ACCEL || 'kvm';
+if (!uuid.test(config.id) || !/^[a-f0-9]{64}$/.test(config.token) ||
+    !Number.isInteger(config.turn) || config.turn < 1 || config.turn > 3600 || !['0', '1'].includes(config.secure) ||
+    !Number.isInteger(memory) || memory < 128 || memory > 2048 || disk !== '/work/work.ext4' ||
+    !['kvm', 'tcg'].includes(accel)) throw Error('Invalid unit configuration');
 
-// ---------------------------------------------------------------------------
-// QEMU args — built once at startup
-// ---------------------------------------------------------------------------
-const disk   = process.env.LC_DISK_PATH;
-const uid    = process.env.LC_PROJECT_ID;
-const tok    = process.env.LC_PROJECT_TOKEN;
-const turn   = process.env.LC_TURN_SECONDS  || '600';
-const memMb  = process.env.LC_VM_MEMORY_MB  || '512';
-const edSec  = process.env.LC_EDITOR_SECURE || '0';
-const origin = process.env.LC_PUBLIC_ORIGIN || 'http://127.0.0.1:3080';
-
-const cmdline = [
-  'rdinit=/init', 'console=null', 'quiet', 'loglevel=0', 'panic=-1', 'reboot=t',
-  `LC_PROJECT_ID=${uid}`,
-  `LC_PROJECT_TOKEN=${tok}`,
-  `LC_TURN_SECONDS=${turn}`,
-  `LC_EDITOR_SECURE=${edSec}`,
-  `LC_PUBLIC_ORIGIN=${origin}`,
-].join(' ');
-
-const QEMU_ARGS = [
-  '/usr/bin/qemu-system-x86_64',
+const qemu = spawn('/usr/bin/qemu-system-x86_64', [
   '-no-user-config', '-nodefaults',
   '-machine', 'microvm,acpi=off,pcie=off,isa-serial=off,usb=off,graphics=off,rtc=on,mem-merge=off',
-  '-accel', process.env.LC_VM_ACCEL === 'tcg' ? 'tcg,thread=single' : 'kvm',
-  '-cpu', 'host',
-  '-smp', '1', '-m', memMb + 'M',
-  '-display', 'none', '-monitor', 'none', '-serial', 'none', '-parallel', 'none',
-  '-nic', 'none', '-no-reboot',
-  '-drive', `id=work,file=${disk},format=raw,if=none,cache=none,readonly=off`,
-  '-device', 'virtio-blk-device,drive=work',
-  '-chardev', `socket,id=mux,path=${SERIAL_SOCK},server=on,wait=on`,
+  '-accel', accel === 'kvm' ? 'kvm' : 'tcg,thread=single',
+  '-cpu', accel === 'kvm' ? 'host' : 'max',
+  '-smp', '1', '-m', memory + 'M',
+  '-display', 'none', '-monitor', 'none', '-serial', 'none', '-parallel', 'none', '-nic', 'none', '-no-reboot',
+  '-sandbox', 'on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny',
+  '-kernel', assets + '/vmlinuz', '-initrd', assets + '/initramfs.zst',
+  '-append', 'rdinit=/init console=null quiet loglevel=0 panic=-1 reboot=t LC_PROJECT_ID=' + config.id,
+  '-drive', 'id=os,file=' + assets + '/runner.squashfs,format=raw,if=none,readonly=on',
+  '-device', 'virtio-blk-device,drive=os,serial=lc-runner-os',
+  '-drive', 'id=work,file=' + disk + ',format=raw,if=none,cache=writeback',
+  '-device', 'virtio-blk-device,drive=work,serial=lc-project-work',
+  '-chardev', 'stdio,id=mux,signal=off,mux=off',
   '-device', 'virtio-serial-device,id=portbus,max_ports=2',
   '-device', 'virtserialport,bus=portbus.0,chardev=mux,name=lengchuang.mux',
-  '-kernel', '/opt/lingchuang-vm/vmlinuz',
-  '-initrd', '/opt/lingchuang-vm/initramfs.zst',
-  '-append', cmdline,
-];
+], { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin', HOME: '/tmp', LANG: 'C' } });
 
-// ---------------------------------------------------------------------------
-// Frame send helper
-// ---------------------------------------------------------------------------
-let muxSocket = null;
-function sendFrame(id, type, payload) {
-  if (!muxSocket || muxSocket.destroyed) return;
-  const len = payload ? payload.length : 0;
-  const hdr = Buffer.allocUnsafe(HEADER);
-  hdr[0] = id; hdr[1] = type; hdr.writeUInt32BE(len, 2);
-  muxSocket.write(len ? Buffer.concat([hdr, payload]) : hdr);
+let configured = false, ready = false, stopping = false, failed = false, control;
+const deadline = setTimeout(() => fail('startup-timeout'), 85_000).unref();
+
+function fail(reason, guestExiting = false) {
+  if (stopping || failed) return;
+  failed = true;
+  console.error('Runner VM failed (' + reason + ')');
+  control?.close();
+  if (guestExiting) setTimeout(() => qemu.kill('SIGTERM'), 4000).unref();
+  else qemu.kill('SIGTERM');
 }
-
-// ---------------------------------------------------------------------------
-// Connection tables
-// ---------------------------------------------------------------------------
-const ctrlConns  = new Map();
-let   ctrlCursor = 0;
-const inferConns = new Map();
-
-function nextCtrlSlot() {
-  for (let i = 0; i < CTRL_SLOTS; i++) {
-    const id = CTRL_BASE + ((ctrlCursor + i) % CTRL_SLOTS);
-    if (!ctrlConns.has(id)) { ctrlCursor = (id - CTRL_BASE + 1) % CTRL_SLOTS; return id; }
-  }
-  return null;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  clearTimeout(deadline);
+  control?.close();
+  if (configured) mux.admin(STOP);
+  setTimeout(() => qemu.kill('SIGKILL'), 8000).unref();
 }
-
-// ---------------------------------------------------------------------------
-// Incoming frame dispatcher (from VM guest)
-// ---------------------------------------------------------------------------
-function handleFrame(id, type, payload) {
-  if (id === READY_FRAME_ID) {
-    openControlServer().catch(err => { console.error('control server error', err.message); process.exit(1); });
-    return;
-  }
-
-  if (id >= INFER_BASE && id < INFER_BASE + INFER_SLOTS) {
-    if (type === 0) {
-      const up = createConnection({ path: INFERENCE_SOCK });
-      inferConns.set(id, up);
-      up.on('data',  d => sendFrame(id, 1, d));
-      up.on('close', () => { inferConns.delete(id); sendFrame(id, 2, null); });
-      up.on('error', () => { inferConns.delete(id); sendFrame(id, 2, null); });
-    } else if (type === 1) {
-      inferConns.get(id)?.write(payload);
-    } else if (type === 2) {
-      const s = inferConns.get(id); inferConns.delete(id); s?.destroy();
+async function listen(proof) {
+  control = createServer({ allowHalfOpen: true }, socket => mux.accept(socket));
+  control.listen(controlPath);
+  await once(control, 'listening');
+  await chmod(controlPath, 0o600);
+  clearTimeout(deadline);
+  if (!stopping) console.log(JSON.stringify({ event: 'vm-ready', bootId: proof.bootId, kernel: proof.kernel, uid: proof.uid }));
+}
+const stages = new Set(['harness-start', 'harness-spawn', 'harness-exit', 'harness-preview', 'harness-identity']);
+const initFailures = { b: 'boot-devices', s: 'system-mount', d: 'work-disk', m: 'guest-mounts', p: 'guest-process' };
+const mux = createMux({
+  input: qemu.stdout, output: qemu.stdin, localBase: 0,
+  connectPeer() {
+    if (!configured || stopping) throw Error('inactive inference channel');
+    return createConnection({ path: gatePath, allowHalfOpen: true });
+  },
+  onAdmin(type, bytes) {
+    if (type === FAILED) {
+      let reason = initFailures[bytes.toString()] || 'guest';
+      if (bytes.length > 1) {
+        const message = JSON.parse(bytes.toString());
+        if (stages.has(message.stage)) reason = message.stage;
+      }
+      return fail(reason, true);
     }
-  } else if (id >= CTRL_BASE && id < CTRL_BASE + CTRL_SLOTS) {
-    if (type === 1) {
-      ctrlConns.get(id)?.write(payload);
-    } else if (type === 2) {
-      const s = ctrlConns.get(id); ctrlConns.delete(id); s?.destroy();
+    if (stopping) {
+      if (type === HELLO) mux.admin(STOP);
+      return;
     }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Serial mux frame reader
-// ---------------------------------------------------------------------------
-function attachMux(sock) {
-  muxSocket = sock;
-  let buf = Buffer.alloc(0);
-  sock.on('data', chunk => {
-    buf = Buffer.concat([buf, chunk]);
-    while (buf.length >= HEADER) {
-      const id   = buf[0];
-      const type = buf[1];
-      const len  = buf.readUInt32BE(2);
-      if (len > MAX_FRAME) { sock.destroy(); return; }
-      if (buf.length < HEADER + len) break;
-      const payload = len ? buf.slice(HEADER, HEADER + len) : null;
-      buf = buf.slice(HEADER + len);
-      handleFrame(id, type, payload);
-    }
-  });
-  sock.on('error', () => process.exit(1));
-  sock.on('close', () => process.exit(0));
-}
-
-// ---------------------------------------------------------------------------
-// control.sock server — opened only after VM sends the READY frame
-// ---------------------------------------------------------------------------
-let controlServer = null;
-async function openControlServer() {
-  if (controlServer) return;
-  await unlink(CONTROL_SOCK).catch(e => { if (e.code !== 'ENOENT') throw e; });
-  controlServer = createServer(client => {
-    const id = nextCtrlSlot();
-    if (id === null) { client.destroy(); return; }
-    ctrlConns.set(id, client);
-    sendFrame(id, 0, null);
-    client.on('data',  d => sendFrame(id, 1, d));
-    client.on('close', () => { ctrlConns.delete(id); sendFrame(id, 2, null); });
-    client.on('error', () => { ctrlConns.delete(id); sendFrame(id, 2, null); });
-  });
-  controlServer.listen(CONTROL_SOCK);
-  await once(controlServer, 'listening');
-  await chmod(CONTROL_SOCK, 0o600);
-}
-
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-const qemu = spawn(QEMU_ARGS[0], QEMU_ARGS.slice(1), {
-  stdio: ['ignore', 'inherit', 'inherit'],
-  env: { PATH: '/usr/bin:/bin', HOME: '/tmp', LANG: 'C' },
+    if (type === HELLO && !bytes.length && !configured) {
+      configured = true;
+      mux.admin(CONFIG, config); // the per-project token never enters QEMU's argv or the guest kernel command line
+    } else if (type === READY && configured && !ready) {
+      const proof = JSON.parse(bytes.toString());
+      if (!uuid.test(proof.bootId) || typeof proof.kernel !== 'string' || !/^[a-zA-Z0-9._+-]{1,96}$/.test(proof.kernel) ||
+          proof.uid !== 1000) throw Error('invalid VM readiness proof');
+      ready = true;
+      listen(proof).catch(() => fail('control-socket'));
+    } else throw Error('invalid VM lifecycle frame');
+  },
+  onError: () => fail('transport'),
 });
-qemu.once('error', err => { console.error('qemu error', err.message); process.exit(1); });
-qemu.once('exit',  ()  => { process.exit(process.exitCode ?? 1); });
-process.once('SIGTERM', () => qemu.kill('SIGTERM'));
-process.once('SIGINT',  () => qemu.kill('SIGTERM'));
-
-async function connectSerial(retries = 50, delayMs = 200) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      const sock = createConnection({ path: SERIAL_SOCK });
-      await once(sock, 'connect');
-      return sock;
-    } catch {
-      await new Promise(r => setTimeout(r, delayMs));
-    }
-  }
-  throw new Error('Serial socket not available after retries');
-}
-
-const deadline = setTimeout(() => { console.error('VM startup timeout'); process.exit(1); }, STARTUP_MS).unref();
-const serial = await connectSerial();
-clearTimeout(deadline);
-attachMux(serial);
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
+qemu.once('error', () => fail('qemu-start'));
+qemu.once('close', code => {
+  clearTimeout(deadline);
+  control?.close();
+  process.exit(stopping && !failed && code === 0 ? 0 : 1);
+});

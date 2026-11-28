@@ -130,6 +130,44 @@ test("cancel before delivery is durable, and the SDK cannot claim the same ID la
   assert.equal((await recovered.receipt(id)).accepted,false);
 });
 
+test("a cold handoff carries an interrupted draft only onto the same version", async t => {
+  for (const mode of ["continue", "changed-version", "cancelled"]) {
+    await t.test(mode, async t => {
+      const data = await directory(t), workspace = await directory(t);
+      const projectId = randomUUID(), sessionId = "session-" + projectId, old = randomUUID();
+      const base = {id: randomUUID(), html: "saved version"};
+      const hash = createHash("sha256").update(JSON.stringify([base.id, base.html])).digest("hex");
+      const events = [
+        {type: "turn/start", data: {turn: 1}},
+        {type: "user/message", data: {source: {rpcId: old}}},
+        {type: "turn/end", data: {turn: 1, reason: {kind: "aborted", reason: {kind: "disposed"}}}},
+      ];
+      const model = {provider: "deepseek-official", model: "deepseek-flash"};
+      const agent = {model: {current: () => model}, runMaintenance: run => run(new AbortController().signal)};
+      const ctx = {
+        sessionQuery: {listSessions: () => [{header: {id: sessionId, cwd: workspace}}], readSession: () => ({events})},
+        sessionController: {
+          modelCatalog: () => ({default: model, groups: [{id: model.provider, models: [{id: model.model}]}]}),
+          resolveAgent: () => ({agent}), prompt: () => ({accepted: true}),
+        },
+        sessions: {flush: () => true},
+      };
+      const inbox = new ProjectInbox(ctx, {data, workspace, projectId});
+      t.after(() => inbox.close());
+      inbox.workspace = {sessionIds: [sessionId]};
+      inbox.db.prepare("INSERT INTO handoffs(id,hash,base_hash,accepted) VALUES(?,?,?,1)").run(old, "original", hash);
+      inbox.record(old, mode === "cancelled" ? "cancelled" : "failed", "finished");
+      await writeFile(join(workspace,"index.html"), "disk-only draft");
+      await inbox.reconcileColdInbox();
+      const next = mode === "changed-version" ? {...base, id: randomUUID()} : base;
+      await inbox.enqueue(randomUUID(), "edit", next);
+      assert.equal(await readFile(join(workspace,"index.html"),"utf8"), mode === "continue" ? "disk-only draft" : base.html);
+      await inbox.enqueue(randomUUID(), "different handoff", next);
+      assert.equal(await readFile(join(workspace,"index.html"),"utf8"), base.html);
+    });
+  }
+});
+
 test("bounded immutable completion is readable after reopening even if the workspace later changes", async t => {
   const data=await directory(t),workspace=await directory(t),projectId=randomUUID();
   const inbox=new ProjectInbox({},{data,workspace,projectId});
