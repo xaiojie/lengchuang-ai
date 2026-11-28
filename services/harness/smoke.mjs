@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { BUNDLE_FORMAT, normalizeBundle } from "../../shared/web-bundle.mjs";
+import { observeActivity } from "./activity.mjs";
 import { proxyEditor, proxyEditorUpgrade } from "./editor-proxy.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "lingchuang-harness-test-"));
@@ -57,6 +58,23 @@ const model = createServer(async (req, res) => {
   const contents = JSON.parse(Buffer.concat(chunks).toString());
   if (scenario) {
     const turn = scenario;
+    if (req.url === `/api/inference/${projectId}/check`) {
+      // This is a protocol fixture. Only the platform's separate executor
+      // tests run the business handlers; this service never runs project code.
+      try {
+        assert.equal(req.method, "POST");
+        assert.equal(req.headers.authorization, "Bearer " + derived);
+        assert.equal(req.headers["x-lingchuang-turn"], turn.source);
+        assert.deepEqual(contents.cases, turn.checkCases);
+        const attempt = turn.checks++;
+        assert.ok(attempt < 2);
+        assert.equal(contents.bundle.files["server.mjs"], turn.sources[attempt]);
+        const result = attempt === 0 ? { ok: false, passed: 1, total: 2, code: "assertion" } :
+          { ok: true, passed: 2, total: 2, code: "ok" };
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...result, raw: "private-check-response-not-for-model" }));
+      } catch (error) { mockErrors.push(error.message); res.writeHead(400).end(); }
+      return;
+    }
     const messages = turn.provider === "deepseek";
     const path = `/api/inference/${turn.projectId ?? projectId}` + (messages ? "/v1/messages" : `/${turn.provider}/v1/chat/completions`);
     try {
@@ -66,12 +84,15 @@ const model = createServer(async (req, res) => {
       assert.equal(messages ? contents.lingchuang_turn : req.headers["x-lingchuang-turn"], turn.source);
       assert.equal(contents.stream, true);
       assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
+      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "todo_write"));
+      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "check_app"));
       if (!messages) assert.equal(contents.stream_options.include_usage, true);
       const actions = turn.actions ?? [{ name: "write", input: { file_path: "index.html", content: turn.html } }];
       const step = turn.calls.length;
       turn.calls.push(contents);
       assert.ok(step <= actions.length, "unexpected additional upstream request");
-      if (step === 0 && turn.gate) await turn.gate.promise;
+      const gate = turn.gates?.get(step) ?? (step === 0 ? turn.gate : undefined);
+      if (gate) await gate.promise;
       if (step > 0) {
         const last = contents.messages.at(-1);
         assert.ok(messages ? last.content.some(item => item.type === "tool_result") : last.role === "tool",
@@ -179,6 +200,133 @@ async function openEditor() {
   return redeem.headers.get("set-cookie").split(";")[0];
 }
 
+async function checkPublicActivity() {
+  const messageId = randomUUID();
+  const directory = join(root, "workspace");
+  const todo = (first, second) => ({ name: "todo_write", input: { todos: [
+    { content: "调整首页标题", status: first },
+    { content: "核对展示内容", status: second },
+  ] } });
+  const handoff = { projectId, messageId, prompt: "更新标题并检查内容", provider: "deepseek", model: "deepseek-flash",
+    base: { id: randomUUID(), html: "<h1>原来的标题</h1>" } };
+  const privateBody = "fixture-file-body-stays-private";
+  const actions = [
+    todo("in_progress", "pending"),
+    { name: "read", input: { file_path: "index.html" }, expected: "原来的标题" },
+    { name: "edit", input: { file_path: "index.html", old_string: "原来的标题", new_string: "新的标题" } },
+    { name: "write", input: { file_path: "notes.txt", content: privateBody } },
+    { name: "read", input: { file_path: "absent.txt" } },
+    todo("completed", "in_progress"),
+    { name: "read", input: { file_path: "notes.txt" }, expected: privateBody },
+    todo("completed", "completed"),
+  ];
+  const gates = new Map([1, 6].map(step => [step, Promise.withResolvers()]));
+  scenario = { ...handoff, source: messageId, calls: [], actions, gates };
+  const progress = async () => (await api("progress", { projectId, messageId })).json();
+  try {
+    assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    await waitFor("official plan committed while generation is running", () => scenario.calls.length === 2);
+    const initial = await progress();
+    assert.equal(initial.state, "running");
+    assert.deepEqual(initial.activity.plan, [{ text: "调整首页标题", status: "active" }, { text: "核对展示内容", status: "pending" }]);
+    assert.deepEqual(initial.activity.events, []);
+    assert.deepEqual((await (await api("receipt", { projectId, messageId })).json()).activity, initial.activity);
+    gates.get(1).resolve();
+    await waitFor("real reads, writes, edits and plan revision before completion", () => scenario.calls.length === 7);
+    const ongoing = await progress();
+    assert.equal(ongoing.state, "running");
+    const outcomes = ongoing.activity.events.map(({ kind, path, status }) => [kind, path, status]);
+    assert.deepEqual(outcomes, [["read", "index.html", "done"], ["edit", "index.html", "done"], ["write", "notes.txt", "done"], ["read", "absent.txt", "failed"]]);
+    assert.deepEqual(ongoing.activity.plan.map(item => item.status), ["done", "active"]);
+    assert.ok(ongoing.activity.revision > initial.activity.revision);
+    gates.get(6).resolve();
+    const finished = await waitFor("completed public activity", async () => {
+      const result = await progress();
+      return result.state === "ready" && result;
+    });
+    assert.deepEqual(finished.activity.plan.map(item => item.status), ["done", "done"]);
+    assert.deepEqual(finished.activity.events.slice(0, 4), ongoing.activity.events);
+    assert.ok(finished.activity.revision > ongoing.activity.revision);
+    assert.equal(finished.html, "<h1>新的标题</h1>");
+    assert.equal(await readFile(join(directory, "notes.txt"), "utf8"), privateBody);
+    const exposed = JSON.stringify(finished.activity);
+    for (const value of [privateBody, directory, token, derived, "原来的标题", "新的标题", "tool_result"]) assert.ok(!exposed.includes(value));
+
+    // Replay the actual recorded events through each boundary. Fast filesystem
+    // calls can finish between HTTP polls. Each start must exist independently
+    // and the result must settle that same ID, including the genuine failure.
+    const cookie = await openEditor();
+    const page = await rpc(cookie, "session/events", { request: { address: { kind: "session", sessionId }, maxMessages: 100 } });
+    const journal = page.data.result.value.records.map(record => record.event);
+    const start = journal.findIndex(event => event.type === "user/message" && event.data.source.rpcId === messageId);
+    assert.ok(start >= 0);
+    const turn = journal.slice(0, start).findLast(event => event.type === "turn/start").data.turn;
+    let replayed = null, starts = 0;
+    for (const event of journal.slice(start + 1)) {
+      if (event.type === "turn/end") break;
+      const previous = replayed;
+      replayed = observeActivity(replayed, event, turn, directory, messageId);
+      if (event.type === "tool/call" && event.data.name !== "todo_write") {
+        assert.equal(replayed.events.at(-1).id, event.seq);
+        assert.equal(replayed.events.at(-1).status, "running");
+        assert.ok(replayed.revision > (previous?.revision ?? 0));
+        starts++;
+      }
+    }
+    assert.equal(starts, 5);
+    assert.deepEqual(replayed, finished.activity);
+    return { messageId, activity: finished.activity };
+  } finally { for (const gate of gates.values()) gate.resolve(); }
+}
+
+async function checkModelValidation() {
+  const messageId = randomUUID();
+  const html = "<h1>计数器</h1>";
+  const broken = "export default function handle(request, state) {\n const count = ;\n if(request.method==='POST') return {status:200,body:{ok:true},state:{count:request.body.count}};\n return {status:200,body:{count}};\n}";
+  const first = broken.replace("count = ;", "count = 0;");
+  const fixed = first.replace("count = 0;", "count = state.count ?? 0;");
+  const bundle = normalizeBundle({ format: BUNDLE_FORMAT, runtime: "node", files: {
+    "index.html": html, "server.mjs": broken, "lengchuang.json": JSON.stringify({ format: BUNDLE_FORMAT, runtime: "node" }),
+  } });
+  const checkCases = [
+    { method: "POST", path: "/api/count", body: { count: 4 }, expectStatus: 200 },
+    { method: "GET", path: "/api/count", expectStatus: 200, expect: { at: ["count"], equals: 4 } },
+  ];
+  const source = expected => ({ name: "check_app", input: { mode: "source" }, expected });
+  const apiCheck = expected => ({ name: "check_app", input: { mode: "api", cases: checkCases }, expected });
+  const read = () => ({ name: "read", input: { file_path: "server.mjs" } });
+  const edit = (old_string, new_string) => ({ name: "edit", input: { file_path: "server.mjs", old_string, new_string } });
+  const actions = [
+    source("JavaScript 语法错误"), read(), edit("count = ;", "count = 0;"), source("语法检查通过"),
+    apiCheck("返回的 JSON 字段与本步预期不符"), read(), edit("count = 0;", "count = state.count ?? 0;"),
+    source("语法检查通过"), apiCheck("隔离接口验收通过"),
+    { name: "todo_write", input: { todos: [{ content: "核对计数能否保存并读回", status: "completed" }] } },
+  ];
+  const turn = { projectId, messageId, prompt: "让计数器能保存并读回数字，再复核结果。", provider: "deepseek",
+    model: "deepseek-flash", base: { id: randomUUID(), html, bundle } };
+  scenario = { ...turn, source: messageId, calls: [], actions, checkCases, checks: 0, sources: [first, fixed] };
+  assert.deepEqual(await (await api("managed-handoff", turn)).json(), receipt);
+  const result = await waitFor("actual checker reported source error, successful repair and API protocol results", async () => {
+    const payload = await (await api("receipt", { projectId, messageId })).json();
+    return payload.state === "ready" && payload;
+  });
+  assert.equal(result.bundle.files["server.mjs"], fixed);
+  assert.equal(scenario.checks, 2);
+  assert.deepEqual(result.activity.checks.map(({kind,status,code,path,line,passed,total}) => [kind,status,code,path,line,passed,total]), [
+    ["source","failed","syntax","server.mjs",2,undefined,undefined],
+    ["source","done","ok",undefined,undefined,undefined,undefined],
+    ["api","failed","cases",undefined,undefined,1,2],
+    ["source","done","ok",undefined,undefined,undefined,undefined],
+    ["api","done","ok",undefined,undefined,2,2],
+  ]);
+  assert.equal(result.activity.plan[0].status, "done");
+  assert.deepEqual(result.activity.checks.map(check => check.current), [false, false, false, true, true]);
+  assert.equal(result.activity.events.filter(event => event.kind === "edit" && event.status === "done").length, 2);
+  assert.ok(!JSON.stringify(scenario.calls).includes("private-check-response-not-for-model"));
+  assert.ok(!JSON.stringify(result.activity).includes("/api/count"));
+  return { messageId, activity: result.activity };
+}
+
 async function checkFullStack() {
   const directory = join(root, "workspace");
   const write = (file_path, content) => ({ name: "write", input: { file_path, content } });
@@ -267,6 +415,8 @@ async function checkProjectToolBoundary() {
     read(otherProject), read(sessionState), read("linked-fixture/host-example.txt"), read("linked-file.txt"),
     { name: "write", input: { file_path: sessionState, content: "changed" }, expected: denied },
     { name: "edit", input: { file_path: "linked-fixture/host-example.txt", old_string: "example", new_string: "changed" }, expected: denied },
+    { name: "todo_write", input: { todos: [{ content: "查看 " + otherProject, status: "in_progress" }] }, expected: "请用简短的一行" },
+    { name: "todo_write", input: { todos: [{ content: "保存 api_key=fixture-only", status: "pending" }] }, expected: "请用简短的一行" },
     { name: "write", input: { file_path: "project-check.txt", content: "project file" } },
   ];
   try {
@@ -278,6 +428,9 @@ async function checkProjectToolBoundary() {
     assert.equal(scenario.calls.length, actions.length + 1);
     const transcript = JSON.stringify(scenario.calls);
     for (const secret of secrets) assert.ok(!transcript.includes(secret), "out-of-workspace fixture entered model context");
+    const { activity } = await (await api("receipt", { projectId, messageId })).json();
+    assert.deepEqual(activity.plan, []);
+    assert.deepEqual(activity.events.map(({ path, status }) => [path, status]), [["project-check.txt", "done"]]);
     assert.deepEqual(await Promise.all([readFile(otherProject, "utf8"), readFile(sessionState, "utf8")]), secrets);
     assert.equal(await readFile(join(workspace, "project-check.txt"), "utf8"), "project file");
   } finally {
@@ -421,23 +574,31 @@ try {
   await boot("managed");
   const interrupted = { projectId, messageId: randomUUID(), prompt: "这轮会在等待模型时中断", provider: "deepseek", model: "deepseek-flash" };
   const unclaimed = { projectId, messageId: randomUUID(), prompt: "这条已入队的需求应在重启后终止" };
-  scenario = { provider: "deepseek", model: "deepseek-flash", source: interrupted.messageId, calls: [], html: "<h1>interrupted</h1>", gate: Promise.withResolvers() };
+  const interruptedGate = Promise.withResolvers();
+  scenario = { provider: "deepseek", model: "deepseek-flash", source: interrupted.messageId, calls: [],
+    actions: [{ name: "todo_write", input: { todos: [{ content: "更新首页标题", status: "in_progress" }] } },
+      { name: "write", input: { file_path: "index.html", content: "<h1>interrupted</h1>" } }],
+    gates: new Map([[2, interruptedGate]]) };
   assert.deepEqual(await (await api("managed-handoff", interrupted)).json(), receipt);
-  await waitFor("first paid request waiting in model", () => scenario.calls.length === 1);
+  await waitFor("provider paused after a durable plan and write", () => scenario.calls.length === 3);
+  const beforeCrash = (await (await api("progress", { projectId, messageId: interrupted.messageId })).json()).activity;
+  assert.equal(beforeCrash.plan[0].status, "active");
+  assert.equal(beforeCrash.events[0].status, "done");
   // Legacy queue handoffs require no model mutation and can be admitted while
   // another turn is busy. Its splice and our receipt are both durable.
   assert.deepEqual(await (await api("managed-handoff", unclaimed)).json(), receipt);
   assert.equal((await (await api("progress", { projectId, messageId: unclaimed.messageId })).json()).state, "pending");
   await crash();
-  scenario.gate.resolve();
+  interruptedGate.resolve();
   await boot("managed");
   for (const turn of [interrupted, unclaimed]) {
     const status = await (await api("progress", { projectId, messageId: turn.messageId })).json();
     assert.equal(status.state, "failed");
     assert.equal(status.html, null);
+    assert.deepEqual(status.activity, turn === interrupted ? beforeCrash : undefined);
     assert.deepEqual(await (await api("managed-handoff", turn)).json(), receipt);
   }
-  assert.equal(scenario.calls.length, 1, "recovery reissued a provider request");
+  assert.equal(scenario.calls.length, 3, "recovery reissued a provider request");
   console.log("Hard restart closed the in-flight turn and its unclaimed queue item without retrying inference.");
   cookie = await openEditor();
   const routes = [
@@ -446,7 +607,8 @@ try {
   ];
   for (const [provider, modelId] of routes) {
     const messageId = randomUUID();
-    const handoff = { projectId, messageId, prompt: `在 ${modelId} 上更新首页。`, provider, model: modelId };
+    const goal = {revision: 2, objective: `保留 ${modelId} 测试对话的客户登记流程`, criteria: [`${modelId} 提交后仍能看到保存的客户`]};
+    const handoff = { projectId, messageId, prompt: `在 ${modelId} 上更新首页。`, provider, model: modelId, goal };
     scenario = { provider, model: modelId, source: messageId, calls: [], html: `<!doctype html><h1>${modelId}</h1>` };
     assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
     await waitFor(modelId + " completed its tool round", async () => {
@@ -454,16 +616,26 @@ try {
       return result.state === "ready" && result.html === scenario.html;
     });
     assert.equal(scenario.calls.length, 2);
+    // Providers may append their own instruction after the last user message or encode
+    // its text parts separately. Each of these three fixture strings is unique to this turn.
+    const userMessages = scenario.calls[0].messages.filter(message => message.role === "user");
+    const submitted = JSON.stringify(userMessages);
+    for (const text of [goal.objective, ...goal.criteria, handoff.prompt])
+      assert.ok(submitted.includes(text), `missing ${modelId} user content: ${text}; tail ${submitted.slice(-900)}`);
     assert.ok(!JSON.stringify(scenario.calls[0].messages).includes(unclaimed.prompt), "cold queue item entered a later paid turn");
     assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
+    assert.equal((await api("managed-handoff", {...handoff, goal: {...goal, criteria: []}})).status, 409);
+    assert.equal((await api("managed-handoff", {...handoff, goal: {...goal, criteria: "invalid"}})).status, 400);
     assert.equal((await api("managed-handoff", { ...handoff, provider: "deepseek", model: modelId === "deepseek-flash" ? "deepseek-v4-pro" : "deepseek-flash" })).status, 409);
     console.log("Verified official Harness tool call, streamed result and project credential for " + provider + "/" + modelId + " on a loopback test endpoint.");
     if (provider === "openai") {
       // Direct native input must retain this turn's selection even while the
       // platform tries to deliver a follow-up using a different provider.
       scenario = { provider, model: modelId, source: "native", calls: [], html: "<h1>native</h1>", gate: Promise.withResolvers() };
+      const nativeId = randomUUID();
+      const managedActivity = (await (await api("receipt", { projectId, messageId })).json()).activity;
       const result = await rpc(cookie, "session/prompt", { request: {
-        sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: editorText }],
+        sessionId, requestId: nativeId, mode: "queue", content: [{ type: "text", text: editorText }],
       } });
       assert.ok(result.data.result.ok, "native editor prompt was not admitted");
       try {
@@ -477,12 +649,21 @@ try {
       await waitFor("native tool turn complete", async () => scenario.calls.length === 2 &&
         !(await (await api("progress", { projectId })).json()).turnActive);
       assert.equal(await readFile(join(root, "workspace", "index.html"), "utf8"), scenario.html);
+      assert.deepEqual(await (await api("receipt", { projectId, messageId: nativeId })).json(), { accepted: false, state: "missing" });
+      assert.deepEqual(await (await api("progress", { projectId, messageId: nativeId })).json(), { state: "pending" });
+      assert.deepEqual((await (await api("receipt", { projectId, messageId })).json()).activity, managedActivity);
     }
   }
   await stop();
   await boot("managed", false, true);
   await checkProjectToolBoundary();
+  const publicTurn = await checkPublicActivity();
+  const checkedTurn = await checkModelValidation();
   await checkFullStack();
+  assert.deepEqual((await (await api("receipt", { projectId, messageId: publicTurn.messageId })).json()).activity, publicTurn.activity);
+  assert.deepEqual((await (await api("receipt", { projectId, messageId: checkedTurn.messageId })).json()).activity, checkedTurn.activity);
+  console.log("Official DSH ran the source checker, located a real syntax error and retested the repair. A scripted private API gateway verified business-case transport, repair and retry.");
+  console.log("Official DSH plan updates and real file starts, successes and failures produced public progress, isolated from editor turns and retained after restart.");
   await stop();
   await boot("managed", true);
   const instances = new Map([[projectId, { origin }]]);
@@ -538,6 +719,7 @@ try {
   await checkWorkerReclaim();
 } finally {
   scenario?.gate?.resolve();
+  for (const gate of scenario?.gates?.values() ?? []) gate.resolve();
   await stop();
   await new Promise((done) => model.close(done));
   await rm(root, { recursive: true, force: true });

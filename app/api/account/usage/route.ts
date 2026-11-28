@@ -1,6 +1,7 @@
 import { requireProject, requireThread } from "@/lib/platform/access";
 import { ApiError, reply, withApi } from "@/lib/platform/http";
 import { accountInfo } from "@/lib/platform/model-key";
+import { reportedInputSql } from "@/lib/platform/usage-cost";
 
 export const dynamic = "force-dynamic";
 const pageSize = 40;
@@ -29,7 +30,9 @@ export function GET(request: Request) {
     const rows = await db.prepare(
       `SELECT u.id, u.job_id AS jobId, u.project_id AS projectId, p.title AS projectTitle, COALESCE(u.thread_id,u.project_id) AS threadId, u.provider, u.model,
               u.key_source AS keySource, u.failure_kind AS failureKind, u.upstream_status AS upstreamStatus, u.status, u.input_tokens AS inputTokens,
-              u.output_tokens AS outputTokens, u.created_at AS createdAt
+              u.output_tokens AS outputTokens, CAST(${reportedInputSql} AS CHAR) AS totalInputTokens,
+              u.cache_read_tokens AS cacheReadTokens, u.cache_write_tokens AS cacheWriteTokens,
+              u.pricing_state AS pricingState, CAST(u.cost_cny AS CHAR) AS costCny, u.created_at AS createdAt
          FROM model_usage u JOIN projects p ON p.id=u.project_id JOIN owners o ON o.id=p.owner_id
         WHERE o.account_id=?` + (project ? " AND p.id=?" : "") + (thread ? " AND COALESCE(u.thread_id,u.project_id)=?" : "") +
         (cursor ? " AND (u.created_at,u.id) < (?,?)" : "") +

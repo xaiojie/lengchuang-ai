@@ -13,6 +13,12 @@ const policy = [
 ].join("; ");
 const frameHead =
   '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">';
+
+// Browsers require allow-forms to dispatch submit. The document's form-action policy blocks navigation.
+export function appFrameSandbox(downloads = false) {
+  return "allow-scripts allow-forms" + (downloads ? " allow-downloads" : "");
+}
+
 const bridgeStart = `<script>(()=>{const items=new Map(Object.entries(`;
 const bridgeEnd = `));const sync=()=>parent.postMessage({type:"lc-app-storage",value:Object.fromEntries(items)},"*");
 const api={get length(){return items.size},getItem:k=>items.get(String(k))??null,key:i=>Array.from(items.keys())[i]??null,
@@ -68,12 +74,12 @@ export function publishedDocument(projectId: string, html: string, backendVersio
   const key = jsString("lc-published-app:v1:" + projectId);
   const endpoint = jsString("/api/apps/" + encodeURIComponent(projectId) + "/backend?version=" + encodeURIComponent(backendVersion || ""));
   return (
-    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>已发布的网页 · 棱创AI</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><iframe title="已发布的网页" sandbox="allow-scripts allow-downloads"></iframe>' +
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>已发布的网页 · 棱创AI</title><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><iframe title="已发布的网页" sandbox="' + appFrameSandbox(true) + '"></iframe>' +
     (backendVersion ? '<script type="module">import {bindAppBackend} from "/lc-app-frame-v1.js";' : '<script>') +
     'const f=document.querySelector("iframe"),key=' +
     key +
     ';let saved="{}";try{saved=JSON.stringify(JSON.parse(localStorage.getItem(key)||"{}"))}catch{};' +
-    'window.addEventListener("message",e=>{if(e.source!==f.contentWindow||e.data?.type!=="lc-app-storage"||!e.data.value||typeof e.data.value!=="object")return;try{const v=JSON.stringify(e.data.value);if(v.length<=1000000)localStorage.setItem(key,v)}catch{}});' +
+    'window.addEventListener("message",e=>{if(e.source!==f.contentWindow||e.origin!=="null"||e.data?.type!=="lc-app-storage"||!e.data.value||typeof e.data.value!=="object")return;try{const v=JSON.stringify(e.data.value);if(v.length<=1000000)localStorage.setItem(key,v)}catch{}});' +
     (backendVersion ? 'const channel=crypto.randomUUID();bindAppBackend(f,' + endpoint + ',channel);' : '') + "f.srcdoc=" +
     jsString(frameHead + bridgeStart) +
     '+saved.replace(/</g,"\\\\u003c")+' +

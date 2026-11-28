@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint, boolean, char, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
+  bigint, boolean, char, decimal, index, int, longtext, mysqlTable, primaryKey, text, uniqueIndex, varchar,
 } from "drizzle-orm/mysql-core";
 
 const id = (name: string) => varchar(name, { length: 128 });
@@ -57,6 +57,8 @@ export const projectThreads = mysqlTable("project_threads", {
   creationRequestId: id("creation_request_id"),
   baseMode: varchar("base_mode", { length: 16 }).notNull().default("empty"),
   title: varchar("title", { length: 255 }).notNull(),
+  goalSpec: text("goal_spec"),
+  goalRevision: int("goal_revision", {unsigned: true}).notNull().default(0),
   provider: provider(),
   model: model(),
   baseVersionId: id("base_version_id"),
@@ -96,6 +98,9 @@ export const jobs = mysqlTable("jobs", {
   messageId: id("message_id").notNull().unique().references(() => messages.id, { onDelete: "cascade" }),
   status: varchar("status", { length: 16, enum: ["queued", "running", "waiting_key", "cancelling", "cancelled", "ready", "failed"] }).notNull().default("queued"),
   detail: text("detail"),
+  activityRevision: int("activity_revision", { unsigned: true }).notNull().default(0),
+  activitySnapshot: text("activity_snapshot"),
+  goalSnapshot: text("goal_snapshot"),
   previewUrl: text("preview_url"),
   workspaceUrl: text("workspace_url"),
   provider: provider().default("deepseek"),
@@ -178,13 +183,16 @@ export const modelUsage = mysqlTable("model_usage", {
   provider: provider(),
   model: model(),
   keySource: varchar("key_source", { length: 16, enum: ["personal", "platform"] }).notNull(),
-  status: varchar("status", { length: 16, enum: ["success", "failure"] }).notNull(),
+  status: varchar("status", { length: 16, enum: ["pending", "success", "failure"] }).notNull(),
   upstreamStatus: int("upstream_status", { unsigned: true }),
   failureKind: varchar("failure_kind", { length: 32 }),
   inputTokens: counter("input_tokens"),
   outputTokens: counter("output_tokens"),
   cacheReadTokens: counter("cache_read_tokens"),
   cacheWriteTokens: counter("cache_write_tokens"),
+  pricingState: varchar("pricing_state", { length: 24 }),
+  rateSnapshot: text("rate_snapshot"),
+  costCny: decimal("cost_cny", { precision: 36, scale: 12 }),
   createdAt: time("created_at").notNull(),
 }, (table) => [
   index("model_usage_project_idx").on(table.projectId),

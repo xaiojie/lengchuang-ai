@@ -3,8 +3,11 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MAX_HANDOFF_BYTES, MAX_SOURCE_BYTES, normalizeBundle } from "../../shared/web-bundle.mjs";
+import { parseThreadGoal } from "../../shared/thread-goal.mjs";
 import { accessPolicy, browserRoute, guardTool, managedEditor } from "./access.mjs";
-import { completionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace } from "./source.mjs";
+import { closeActivity, observeActivity, readActivity } from "./activity.mjs";
+import { registerAppChecks } from "./check-app.mjs";
+import { completionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace, sourceDigest } from "./source.mjs";
 import catalog from "./models.json" with { type: "json" };
 
 export { previewHtml };
@@ -65,6 +68,32 @@ function sourceBase(base) {
   return { id: base.id, html: base.html, bundle };
 }
 
+// DSH records the editor principal on native RPCs. The platform admits its
+// message through the trusted in-process controller and has no remote principal.
+function platformMessageId(source) {
+  return source?.principal === undefined && (source?.kind === "user" || source?.kind === undefined) &&
+    uuid.test(source?.rpcId || "") ? source.rpcId : null;
+}
+
+function journalTurn(events, messageId) {
+  let turn, claimed = false, start = -1;
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index];
+    if (event.type === "turn/start") {
+      if (start >= 0) return { turn, start, stop: index, end: -1 };
+      turn = event.data.turn;
+      claimed = false;
+    } else if (turn !== undefined && !claimed && event.type === "user/message" && event.data.source?.rpcId) {
+      claimed = true;
+      if (platformMessageId(event.data.source) === messageId) start = index;
+    } else if (event.type === "turn/end" && event.data.turn === turn) {
+      if (start >= 0) return { turn, start, stop: index, end: index };
+      turn = undefined;
+    }
+  }
+  return start < 0 ? null : { turn, start, stop: events.length, end: -1 };
+}
+
 export class ProjectInbox {
   constructor(ctx, config) {
     this.ctx = ctx;
@@ -89,6 +118,11 @@ export class ProjectInbox {
     if (!columns.includes("model")) this.db.exec("ALTER TABLE handoffs ADD COLUMN model TEXT");
     if (!columns.includes("interrupted")) this.db.exec("ALTER TABLE handoffs ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0");
     if (!columns.includes("base_hash")) this.db.exec("ALTER TABLE handoffs ADD COLUMN base_hash TEXT");
+    if (!columns.includes("activity")) this.db.exec("ALTER TABLE handoffs ADD COLUMN activity TEXT");
+    if (!columns.includes("check_sources")) this.db.exec("ALTER TABLE handoffs ADD COLUMN check_sources TEXT");
+    this.saveActivity = this.db.prepare(`UPDATE handoffs SET activity=?,check_sources=COALESCE(?,check_sources) WHERE id=?
+      AND NOT EXISTS (SELECT 1 FROM conclusions WHERE conclusions.id=handoffs.id)
+      AND (activity IS NULL OR json_extract(activity,'$.revision') < ?)`);
     if (config.workspace) recoverSourceWorkspace(config.workspace);
   }
   async reconcileColdInbox() {
@@ -100,9 +134,9 @@ export class ProjectInbox {
     const { events } = await this.ctx.sessionQuery.readSession(this.sessionId);
     const admitted = new Set(), started = new Set();
     for (const event of events) {
-      if (event.type === "user/message") started.add(event.data.source?.rpcId);
+      if (event.type === "user/message") started.add(platformMessageId(event.data.source));
       else if (event.type === "agent/inbox/spliced") {
-        for (const message of event.data.inserted) admitted.add(message.source?.rpcId);
+        for (const message of event.data.inserted) admitted.add(platformMessageId(message.source));
       }
     }
     const confirm = this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?");
@@ -110,7 +144,8 @@ export class ProjectInbox {
     // The SDK journal can reach disk just before a worker exits. Freeze the
     // final completed turn before the next handoff can replace its files.
     const lastTurn = events.slice(events.findLastIndex(event => event.type === "turn/start"));
-    const lastId = lastTurn.find(event => event.type === "user/message")?.data.source?.rpcId;
+    const firstRpc = lastTurn.find(event => event.type === "user/message" && event.data.source?.rpcId);
+    const lastId = platformMessageId(firstRpc?.data.source);
     if (lastId && receipts.some(row => row.id === lastId) && lastTurn.some(event => event.type === "turn/end") && !this.conclusion(lastId))
       await progress(this.ctx, this, lastId);
     // Cold query/restore already supplies the SDK's interrupted turn/end for a
@@ -131,20 +166,44 @@ export class ProjectInbox {
     });
   }
   conclusion(id) {
-    const row = this.db.prepare("SELECT state,text,html,bundle FROM conclusions WHERE id=?").get(id);
+    const row = this.db.prepare(`SELECT c.state,c.text,c.html,c.bundle,h.activity,h.check_sources FROM conclusions c
+      LEFT JOIN handoffs h ON h.id=c.id WHERE c.id=?`).get(id);
     if (!row) return;
-    const { bundle, ...rest } = row;
-    return bundle ? { ...rest, bundle: JSON.parse(bundle) } : rest;
+    const { bundle: encodedBundle, activity: encoded, check_sources: sources, ...rest } = row;
+    const bundle = encodedBundle && JSON.parse(encodedBundle);
+    let activity = closeActivity(readActivity(encoded));
+    if (rest.state === "ready" && rest.html && activity?.checks && sources) {
+      const known = JSON.parse(sources);
+      if (activity.checks.some(check => known[check.id])) {
+        const final = sourceDigest(rest.html, bundle);
+        activity = { ...activity, revision: Math.min(activity.revision + 1, 0xffffffff),
+          checks: activity.checks.map(check => known[check.id] ? { ...check, current: known[check.id] === final } : check) };
+      }
+    }
+    return { ...rest, ...(bundle && { bundle }), ...(activity && { activity }) };
   }
   record(id, state, text, html = null, bundle = null) {
     this.db.prepare("INSERT OR IGNORE INTO conclusions(id,state,text,html,bundle) VALUES(?,?,?,?,?)")
       .run(id, state, text, html, bundle ? JSON.stringify(bundle) : null);
+    if (this.current?.id === id) this.current.closed = true;
+  }
+  bindOwner(source) {
+    if (this.current.claimed || !source?.rpcId) return;
+    this.current.claimed = true;
+    const id = platformMessageId(source);
+    if (!id) return;
+    const row = this.db.prepare("SELECT activity,check_sources FROM handoffs WHERE id=?").get(id);
+    if (row) {
+      this.current.id = id;
+      this.current.activity = readActivity(row.activity);
+      this.current.checkSources = row.check_sources ? JSON.parse(row.check_sources) : {};
+    }
   }
   observe(session, event) {
     if (session.id !== this.sessionId) return;
     if (event.type === "turn/start") {
       clearTimeout(this.deadline);
-      this.current = { turn: event.data.turn, id: null, text: "" };
+      this.current = { turn: event.data.turn, id: null, text: "", claimed: false, closed: false, activity: null };
       const turn = this.current;
       this.deadline = setTimeout(() => {
         if (this.current !== turn) return;
@@ -153,9 +212,20 @@ export class ProjectInbox {
       }, this.turnLimit).unref();
     }
     if (!this.current) return;
-    if (event.type === "user/message" && !this.current.id) {
-      const id = event.data.source?.rpcId;
-      if (uuid.test(id || "") && this.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) this.current.id = id;
+    if (event.type === "user/message") this.bindOwner(event.data.source);
+    if (this.current.id && !this.current.closed) {
+      const next = observeActivity(this.current.activity, event, this.current.turn, this.config.workspace, this.current.id);
+      if (next !== this.current.activity) {
+        let evidence = null;
+        if (event.type === "plugin:lingchuang/check") {
+          const sources = { ...this.current.checkSources };
+          if (this.current.checkDigest) sources[event.seq] = this.current.checkDigest;
+          this.current.checkSources = Object.fromEntries(next.checks.filter(check => sources[check.id]).map(check => [check.id, sources[check.id]]));
+          evidence = JSON.stringify(this.current.checkSources);
+        }
+        this.saveActivity.run(JSON.stringify(next), evidence, this.current.id, next.revision);
+        this.current.activity = next;
+      }
     }
     if (event.type === "assistant/message") {
       const text = event.data.message.content.filter(block => block.type === "text").at(-1)?.text;
@@ -163,9 +233,9 @@ export class ProjectInbox {
     }
     if (event.type === "turn/end" && event.data.turn === this.current.turn) {
       clearTimeout(this.deadline);
-      const { id, text } = this.current;
+      const { id, text, closed } = this.current;
       this.current = null;
-      if (id) {
+      if (id && !closed) {
         const outcome = event.data.reason.kind === "completed"
           ? completionResult(this.config.workspace,text)
           : { state:"failed", text:"这一轮生成未完成，请检查模型额度或稍后重试。", html:null };
@@ -174,12 +244,14 @@ export class ProjectInbox {
     }
   }
   claim(agent, message, turn) {
-    if (agent.id !== this.sessionId || !this.current || this.current.turn !== turn || this.current.id) return;
-    const id = message.source?.rpcId;
-    if (!uuid.test(id || "") || !this.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) return;
-    this.current.id = id;
+    if (agent.id !== this.sessionId || !this.current || this.current.turn !== turn || this.current.claimed) return;
+    this.bindOwner(message.source);
+    const id = this.current.id;
     // The SDK removes a claim from the inbox before it logs user/message or opens the model connection.
-    if (this.conclusion(id)?.state === "cancelled") agent.cancel({ kind: "user" }, { keepInbox: true });
+    if (id && this.conclusion(id)?.state === "cancelled") {
+      this.current.closed = true;
+      agent.cancel({ kind: "user" }, { keepInbox: true });
+    }
   }
   async receipt(id) {
     if (!uuid.test(id || "")) reject(400, "invalid_message");
@@ -209,20 +281,22 @@ export class ProjectInbox {
     return op;
   }
   accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
-  enqueue(messageId, prompt, base, provider, model) {
+  enqueue(messageId, prompt, base, provider, model, goal) {
     if (!uuid.test(messageId || "") || typeof prompt !== "string" || !prompt.trim() || prompt.length > 24000) reject(400, "invalid_message");
     if ((provider !== undefined || model !== undefined) &&
         !catalog.some(group => group.provider === provider && group.models.some(entry => entry.id === model))) reject(400, "invalid_model");
     const validatedBase = sourceBase(base);
+    const snapshot = parseThreadGoal(goal);
+    if (goal !== undefined && !snapshot) reject(400, "invalid_goal");
     this.admissions++;
-    const op = this.tail.then(() => this.deliver(messageId, prompt, validatedBase, provider, model))
+    const op = this.tail.then(() => this.deliver(messageId, prompt, validatedBase, provider, model, snapshot))
       .finally(() => { this.admissions--; });
     this.tail = op.catch(() => {});
     return op;
   }
-  async deliver(messageId, prompt, base, provider, model) {
+  async deliver(messageId, prompt, base, provider, model, goal) {
     if (this.conclusion(messageId)?.state === "cancelled") reject(409, "message_cancelled");
-    const hash = digest(prompt);
+    const hash = goal ? "goal-v1:" + digest(JSON.stringify([prompt, goal])) : digest(prompt);
     const baseHash = base === undefined ? "continue" : digest(JSON.stringify(base && [base.id, base.bundle ?? base.html]));
     const previous = this.db.prepare("SELECT hash, accepted, provider, model, base_hash FROM handoffs WHERE id=?").get(messageId);
     // Pre-catalog volumes admitted only the built-in DeepSeek default.
@@ -239,8 +313,8 @@ export class ProjectInbox {
       // Recover a crash after Harness admitted the prompt but before our receipt
       // was saved. The persisted request is authoritative even after key removal.
       const { events } = await this.ctx.sessionQuery.readSession(this.sessionId);
-      const admitted = events.some(event => event.type === "user/message" ? event.data.source?.rpcId === messageId :
-        event.type === "agent/inbox/spliced" && event.data.inserted.some(message => message.source?.rpcId === messageId));
+      const admitted = events.some(event => event.type === "user/message" ? platformMessageId(event.data.source) === messageId :
+        event.type === "agent/inbox/spliced" && event.data.inserted.some(message => platformMessageId(message.source) === messageId));
       if (admitted) {
         const live = this.ctx.sessions.get(this.sessionId);
         if (live && !(await this.ctx.sessions.flush(live))) throw Error("Harness receipt is not durable");
@@ -277,9 +351,14 @@ export class ProjectInbox {
       } else {
         recoverSourceWorkspace(this.config.workspace);
       }
-      const accepted = await controller.prompt({
-        requestId: messageId, sessionId: this.sessionId, mode: "queue", content: [{ type: "text", text: prompt }],
-      }, signal);
+      const content = [];
+      if (goal) {
+        const objective = goal.objective === prompt ? "本轮需求也是本对话的目标。" : "本对话的目标\n" + goal.objective;
+        const criteria = goal.criteria.length ? "\n\n用户指定的验收条件\n" + goal.criteria.map((item, i) => (i + 1) + ". " + item).join("\n") : "";
+        content.push({type: "text", text: objective + criteria + "\n\n以下为本轮需求。"});
+      }
+      content.push({type: "text", text: prompt});
+      const accepted = await controller.prompt({ requestId: messageId, sessionId: this.sessionId, mode: "queue", content }, signal);
       if (!accepted.accepted || !(await this.ctx.sessions.flush(agent.session))) throw Error("Harness did not durably admit this message");
     };
     if (provider || base !== undefined) {
@@ -299,23 +378,34 @@ export class ProjectInbox {
 }
 
 async function progress(ctx, inbox, messageId) {
+  if (!uuid.test(messageId || "")) reject(400, "invalid_message");
   const conclusion = inbox.conclusion(messageId);
-  if (conclusion) return { ...conclusion };
-  if (inbox.db.prepare("SELECT interrupted FROM handoffs WHERE id=?").get(messageId)?.interrupted)
-    return { state: "failed", text: "生成服务在执行这条需求前重启，本轮已停止。请重新发送需求。", html: null };
-  if (!inbox.accepted()) return {state:"pending"};
-  const {events} = await ctx.sessionQuery.readSession(inbox.sessionId);
-  const start = events.findIndex(event => event.type === "user/message" && event.data.source?.rpcId === messageId);
-  if (start < 0) return {state:"pending"};
-  const remaining = events.slice(start + 1);
-  const end = remaining.findIndex(event => event.type === "turn/end");
-  if (end < 0) return {state:"running"};
-  const messages = remaining.slice(0,end).filter(event => event.type === "assistant/message").map(event => event.data.message);
+  if (conclusion) return conclusion;
+  const handoff = inbox.db.prepare("SELECT accepted,interrupted,activity FROM handoffs WHERE id=?").get(messageId);
+  if (!handoff?.accepted) return { state: "pending" };
+  if (handoff.interrupted) return { state: "failed", text: "生成服务在执行这条需求前重启，本轮已停止。请重新发送需求。", html: null };
+  if (inbox.current?.id === messageId) {
+    const activity = inbox.current.activity;
+    return { state: "running", ...(activity && { activity }) };
+  }
+  const { events } = await ctx.sessionQuery.readSession(inbox.sessionId);
+  const window = journalTurn(events, messageId);
+  if (!window) return { state: "pending" };
+  const { start, stop, end, turn } = window;
+  const remaining = events.slice(start + 1, stop);
+  // A cold SDK session can include a final tool/result repaired from the
+  // journal. Start from the persisted projection and only consume newer events.
+  const saved = readActivity(handoff.activity);
+  let activity = saved;
+  for (const event of remaining) activity = observeActivity(activity, event, turn, inbox.config.workspace, messageId);
+  if (activity !== saved) inbox.saveActivity.run(JSON.stringify(activity), null, messageId, activity.revision);
+  if (end < 0) return inbox.conclusion(messageId) ?? { state: "running", ...(activity && { activity }) };
+  const messages = remaining.filter(event => event.type === "assistant/message").map(event => event.data.message);
   const text = (messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "").slice(0, 16000);
-  const failed = remaining[end].data.reason.kind !== "completed";
+  const failed = events[end].data.reason.kind !== "completed";
   let outcome;
   if (failed) outcome = {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
-  else if (remaining.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
+  else if (events.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
   else outcome = completionResult(inbox.config.workspace,text);
   inbox.record(messageId, outcome.state, outcome.text, outcome.html, outcome.bundle);
   return inbox.conclusion(messageId);
@@ -353,16 +443,9 @@ export async function apply(ctx) {
   if (process.env.LC_PLATFORM_ORIGIN) {
     // The first claimed project prompt owns its tool calls and retries. Prompts
     // submitted directly in the native editor do not belong to a platform job.
-    let activeTurn;
-    let source = "native";
-    ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
-      if (agent.id !== inbox.sessionId) return;
-      if (turn !== activeTurn) { activeTurn = turn; source = "native"; }
-      const id = message.source?.rpcId;
-      if (source === "native" && uuid.test(id || "") && inbox.db.prepare("SELECT 1 FROM handoffs WHERE id=?").get(id)) source = id;
-    });
     function turnForRequest() {
-      if (managedEditor() && (!uuid.test(source) || inbox.current?.id !== source))
+      const source = inbox.current?.id ?? "native";
+      if (inbox.current?.closed || (managedEditor() && source === "native"))
         throw Error("请在棱创 AI 工作台发送需求和选择模型。");
       return source;
     }
@@ -408,6 +491,7 @@ export async function apply(ctx) {
     return next();
   }, { prepend: true });
   ctx.tools.guard((exec) => guardTool(config.workspace, inbox.sessionId, exec));
+  await registerAppChecks(ctx, inbox);
   ctx.remoteAccess.registerPolicy("lingchuang-editor", accessPolicy(projectId, config.workspace, inbox.sessionId, () => inbox.workspace.id));
   ctx.connection.authentication.register({ authenticate: req => editorFor(req)?.peer });
   ctx.on("webserver/request", async (req, res, next) => {
@@ -460,7 +544,7 @@ export async function apply(ctx) {
           if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
           if (action.startsWith("managed-") && !process.env.LC_PLATFORM_ORIGIN) reject(503, "unconfigured_gateway");
           if (action === "handoff" || action === "managed-handoff") {
-            const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model);
+            const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model, input.goal);
             return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
           }
           if (action === "receipt") {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readdirSync,
   readSync, renameSync, rmSync, writeFileSync,
@@ -35,6 +36,11 @@ function readPreview(root) {
 }
 
 export function previewHtml(root) { return readPreview(root).html; }
+
+export function sourceDigest(html, bundle) {
+  // normalizeBundle sorts every relative filename before the capture is stored.
+  return createHash("sha256").update(bundle ? "bundle\0" + JSON.stringify(bundle) : "html\0" + html).digest("hex");
+}
 
 function captureBundle(root) {
   const files = Object.create(null);

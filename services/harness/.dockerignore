@@ -6,7 +6,12 @@
 !project.mjs
 !source.mjs
 !web-bundle.mjs
+!job-activity.mjs
+!thread-goal.mjs
 !access.mjs
+!activity.mjs
+!check-app.mjs
+!source-check.mjs
 !models.json
 !local-broker.mjs
 !editor-proxy.mjs

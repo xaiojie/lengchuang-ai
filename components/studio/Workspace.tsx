@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -23,8 +23,11 @@ import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { Sidebar, type Appearance, type ProjectSummary } from "./Sidebar";
 import { ProjectTools, type Tool } from "./ProjectTools";
-import { NewThread, TaskList, ThreadPicker } from "./ThreadControls";
-import { taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail } from "./thread-state";
+import { NewThread, ThreadPicker } from "./ThreadControls";
+import { ConversationTurn } from "./ConversationTurn";
+import { ThreadGoal } from "./ThreadGoal";
+import { CurrentProgress, taskAnchor } from "./GenerationActivity";
+import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail } from "./thread-state";
 import { useThreadData } from "./useThreadData";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
@@ -32,6 +35,7 @@ import { PricingDialog } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
+import "./workspace-activity.css";
 
 type User = { email: string };
 const suggestions = [
@@ -83,9 +87,11 @@ export function Workspace({
     [sendError, setSendError] = useState(""),
     [retry, setRetry] = useState(0);
   const [sending, setSending] = useState(false),
+    [savingGoal, setSavingGoal] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
   const [tool, setTool] = useState<Tool | null>(null),
+    [previewVersion, setPreviewVersion] = useState<string | null>(null),
     [toolsOpen, setToolsOpen] = useState(false),
     [showPricing, setShowPricing] = useState(false),
     [drawer, setDrawer] = useState(false);
@@ -122,6 +128,7 @@ export function Workspace({
   };
   const field = useRef<HTMLTextAreaElement>(null),
     log = useRef<HTMLDivElement>(null),
+    followLog = useRef(true),
     lock = useRef(false), taskLocks = useRef(new Set<string>());
   const returnTo = projectId ? workspaceLink(projectId, threadId) : view === "new" ? "/workspace" : "/workspace?view=" + view;
   const next = "?next=" + encodeURIComponent(returnTo);
@@ -161,13 +168,34 @@ export function Workspace({
     void boot();
     return () => c.abort();
   }, [retry]);
-  const tasks = detail ? visibleTasks(detail) : [];
+  const tasks = useMemo(() => detail ? visibleTasks(detail) : [], [detail]);
+  const conversation = useMemo(() => detail && conversationTurns(detail, tasks), [detail, tasks]);
+  const versionNumbers = useMemo(() => new Map(versions?.versions.map((item, i) => [item.id, versions.versions.length - i])), [versions]);
   const pending = tasks.some(working);
-  const status = tasks.length ? taskLabel(tasks.find(task => task.status === "running") ?? tasks[0])
+  const foreground = tasks.find(task => task.status === "running") ?? tasks.find(working);
+  const progress = foreground && conversation?.byJob.get(foreground.id);
+  const focusJob = foreground?.id ?? detail?.task?.id;
+  const [disclosure, setDisclosure] = useState<{focusJob?: string; open: string | null} | null>(null);
+  const expandedActivity = disclosure && disclosure.focusJob === focusJob ? disclosure.open : foreground?.id;
+  const status = tasks.length ? taskLabel(foreground ?? tasks[0])
     : versions?.thread.headVersionId ? "当前草稿已就绪" : "等待项目需求";
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [detail?.messages.length]);
+  const chatReady = Boolean(!loading && detail && versions && !error && !threadError);
+  useLayoutEffect(() => {
+    if (log.current && followLog.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [chatReady, detail?.messages.length, progress?.activity?.revision]);
+  function toggleActivity(id: string) {
+    followLog.current = false;
+    setDisclosure({focusJob, open: expandedActivity === id ? null : id});
+  }
+  function revealProgress(id: string) {
+    followLog.current = false;
+    setDisclosure({focusJob, open: id});
+    requestAnimationFrame(() => {
+      const element = document.getElementById(taskAnchor(id));
+      element?.scrollIntoView({block: "start"});
+      (element?.querySelector<HTMLButtonElement>(".ws-activity-toggle") ?? element)?.focus({preventScroll: true});
+    });
+  }
   function manageAppearance(v: Appearance) {
     setTheme(v.theme);
     setColor(v.color);
@@ -178,7 +206,7 @@ export function Workspace({
   }
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!prompt.trim() || lock.current) return;
+    if (!prompt.trim() || lock.current || savingGoal) return;
     lock.current = true;
     setSending(true);
     setSendError("");
@@ -199,6 +227,7 @@ export function Workspace({
         return;
       }
       const d = await api<Detail>(root + "/messages" + query, data);
+      followLog.current = true;
       accept(d);
       setPrompt(""); setChoice(""); setPreviousRequest("");
     } catch (ex) {
@@ -230,6 +259,10 @@ export function Workspace({
   function closeTools() {
     moveMobileFocus.current = window.matchMedia("(max-width: 660px)").matches;
     setToolsOpen(false);
+  }
+  function previewTurn(id: string) {
+    setPreviewVersion(id);
+    selectTool("preview");
   }
   const composer = (
     <form className={"ws-composer size-" + inputSize} onSubmit={send}>
@@ -271,7 +304,7 @@ export function Workspace({
         <button
           className="ws-submit"
           type="submit"
-          disabled={!prompt.trim() || sending}
+          disabled={!prompt.trim() || sending || savingGoal}
           aria-label={projectId ? "发送" : "开始创作"}
           title={projectId ? "发送" : "开始创作"}
         >
@@ -374,7 +407,7 @@ export function Workspace({
             </div>
             <div className="ws-reply">{composer}</div>
           </section>
-        ) : loading || !detail || !versions ? (
+        ) : loading || !detail || !versions || !conversation ? (
           <div role="status" className="ws-empty">
             正在打开项目…
           </div>
@@ -392,34 +425,35 @@ export function Workspace({
                 </button>
               </div>
               <ThreadPicker project={projectId} current={detail.thread} threads={threads} onCreate={() => setNewThread({base: null})}/>
+              {detail.goal && <ThreadGoal goal={detail.goal} endpoint={root + "/goal" + query} onSaving={setSavingGoal}/>}
               <div className="ws-mobile-tools">
                 <button ref={mobileToolsButton} aria-controls="ws-tool-panel" aria-expanded={toolsOpen} onClick={() => selectTool(tool ?? "preview")}>
                   <Monitor size={14} />
                   预览与工具
                 </button>
               </div>
-              <div className="ws-log" ref={log} aria-live="polite">
-                {detail.messages.map((m) => (
-                  <article key={m.id} className={"ws-turn " + m.role}>
-                    <div>
-                      <strong>{m.role === "user" ? "你" : "棱创AI"}</strong>
-                      <small>
-                        {new Date(m.createdAt).toLocaleTimeString("zh-CN", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </small>
-                    </div>
-                    <p className="turn-content">{m.content}</p>
-                  </article>
-                ))}
+              <div className="ws-log" ref={log} aria-live="polite" aria-relevant="additions" onScroll={e => {
+                const element = e.currentTarget;
+                followLog.current = element.scrollHeight - element.scrollTop - element.clientHeight < 36;
+              }}>
+                {conversation.turns.map(({message, task, reply}) => <ConversationTurn key={message.id}
+                  message={message} task={task} reply={reply}
+                  usage={detail.usage?.[task?.id ?? (message.role === "assistant" ? message.id : "")]}
+                  versionNumber={versionNumbers.get(task?.id ?? (message.role === "assistant" ? message.id : ""))}
+                  open={Boolean(task && expandedActivity === task.id)} toggle={() => task && toggleActivity(task.id)}
+                  act={taskAction} busy={Boolean(task && taskBusy.includes(task.id))} preview={previewTurn}/>)}
                 {!detail.messages.length && (
                   <p className="ws-log-empty">
                     <MessageCircle size={19} />
                     {versions.thread.headVersionId ? "从这个版本继续，告诉棱创AI你想改哪里。" : "写下第一条需求，开始这个对话。"}
                   </p>
                 )}
-                {tasks.length ? <TaskList detail={detail} act={taskAction} busy={taskBusy}/> : <p className="ws-status"><i/>{status}</p>}
+                {conversation.unlinked.map(task => <ConversationTurn key={task.id} task={task}
+                  usage={detail.usage?.[task.id]}
+                  versionNumber={detail.messages.some(message => message.id === task.id) ? undefined : versionNumbers.get(task.id)}
+                  open={expandedActivity === task.id} toggle={() => toggleActivity(task.id)}
+                  act={taskAction} busy={taskBusy.includes(task.id)} preview={previewTurn}/>)}
+                {!tasks.length && !detail.messages.length && <p className="ws-status"><i/>{status}</p>}
                 {taskNotice && <p role="status" className="ws-task-detail">{taskNotice}</p>}
                 {versions.versions.some(v => v.detached && v.id === detail.task?.id) &&
                   <button className="ws-link" onClick={() => selectTool("history")}>查看冲突保留稿</button>}
@@ -436,6 +470,7 @@ export function Workspace({
                     保存到账号
                   </a>
                 )}
+                {progress && <CurrentProgress task={progress} reveal={() => revealProgress(progress.id)}/>}
                 {composer}
               </div>
             </section>
@@ -445,6 +480,8 @@ export function Workspace({
               title={detail.project.title}
               onBranch={base => setNewThread({base})}
               tool={tool}
+              previewVersion={previewVersion}
+              setPreviewVersion={setPreviewVersion}
               expanded={toolsOpen}
               onSelect={selectTool}
               onCollapse={closeTools}

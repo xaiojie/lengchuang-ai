@@ -14,7 +14,7 @@ type SavedResponse = Pick<AppResult, "status" | "body">;
 type Target = {version: string; space: string; owner?: string; head: string | null};
 type Scope = "published" | "preview";
 
-function parseCall(data: Record<string, unknown>) {
+export function parseAppRequest(data: Record<string, unknown>) {
   const {method, path} = data;
   if (typeof method !== "string" || !methods.has(method) || typeof path !== "string" ||
       path.length > 2048 || !path.startsWith("/api/") || /[\\#\x00-\x1f\x7f]/.test(path) ||
@@ -24,10 +24,15 @@ function parseCall(data: Record<string, unknown>) {
   const mutation = method !== "GET" && method !== "HEAD";
   if (!mutation && body !== null) throw new ApiError(400, "读取请求不能附带数据。");
   if (Buffer.byteLength(JSON.stringify(body)) > 64 * 1024) throw new ApiError(413, "作品请求数据超过 64 KiB。");
+  return { method, path, body, mutation };
+}
+
+function parseCall(data: Record<string, unknown>) {
+  const call = parseAppRequest(data);
   const requestId = data.requestId;
-  if (mutation && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)))
+  if (call.mutation && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)))
     throw new ApiError(400, "写入作品数据需要有效的请求标识。");
-  return {method, path, body, mutation, requestId: mutation ? requestId as string : null};
+  return {...call, requestId: call.mutation ? requestId as string : null};
 }
 
 async function targetFor(db: PlatformDatabase, request: Request, id: string, scope: Scope, lock = false): Promise<Target> {

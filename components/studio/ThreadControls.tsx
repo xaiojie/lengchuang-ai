@@ -5,7 +5,7 @@ import { ChevronDown, ExternalLink, GitBranch, Link2, MessageCircle, Plus, X } f
 import { api, errorText } from "@/lib/browser-api";
 import { modelGroups } from "@/lib/models";
 import { keySettingsLink } from "@/lib/destination";
-import { taskLabel, useTabDraft, visibleTasks, workspaceLink, type Detail, type Thread, type Versions } from "./thread-state";
+import { taskLabel, useTabDraft, workspaceLink, type Task, type Thread, type Versions } from "./thread-state";
 
 export function ThreadPicker({project, current, threads, onCreate}: {
   project: string; current: Thread; threads: Thread[]; onCreate: () => void;
@@ -82,20 +82,18 @@ export function NewThread({root, project, versions, starting, count, close}: {
   </dialog>;
 }
 
-export function TaskList({detail, act, busy}: {detail: Detail; act: (id: string, action: "cancel" | "resume") => void; busy: string[]}) {
-  const tasks = visibleTasks(detail);
-  return <div className="ws-tasks" aria-label="对话任务">{tasks.map(task => {
-    const canCancel = ["running", "queued", "waiting_key"].includes(task.status);
-    const model = modelGroups.find(group => group.provider === task.provider)?.models.find(item => item.id === task.model);
-    return <div className="ws-task" key={task.id} data-state={task.status}>
+export function TaskStatus({task, showDetail, act, busy}: {
+  task: Task; showDetail: boolean; act: (id: string, action: "cancel" | "resume") => void; busy: boolean;
+}) {
+  const canCancel = ["running", "queued", "waiting_key"].includes(task.status);
+  const model = modelGroups.find(group => group.provider === task.provider)?.models.find(item => item.id === task.model);
+  return <div className="ws-task-status">
       <p className="ws-status"><i/><span>{taskLabel(task)}</span>{model && <small>{model.name}</small>}</p>
-      {task.prompt && tasks.length > 1 && <small className="ws-task-prompt" title={task.prompt}>{task.prompt}</small>}
-      {task.detail && <p className="ws-task-detail">{task.detail}</p>}
+      {showDetail && task.detail && <p className="ws-task-detail">{task.detail}</p>}
       {canCancel && <div className="ws-task-actions">
         {task.status === "waiting_key" && <><a href={keySettingsLink(task.provider)} className="ws-link" target="_blank" rel="noreferrer">配置模型密钥</a>
-          <button className="ws-link" disabled={busy.includes(task.id)} onClick={() => act(task.id, "resume")}>继续此任务</button></>}
-        {canCancel && <button className="ws-link" disabled={busy.includes(task.id)} onClick={() => act(task.id, "cancel")}>取消任务</button>}
+          <button type="button" className="ws-link" disabled={busy} onClick={() => act(task.id, "resume")}>继续此任务</button></>}
+        <button type="button" className="ws-link" disabled={busy} onClick={() => act(task.id, "cancel")}>取消任务</button>
       </div>}
-    </div>;
-  })}</div>;
+  </div>;
 }

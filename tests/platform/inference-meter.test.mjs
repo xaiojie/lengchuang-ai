@@ -60,10 +60,29 @@ test("HTTP-200 provider errors, refusals and truncated streams keep only actual 
 
 test("nonstream JSON records actual zero, cache and missing counters independently", () => {
   assert.deepEqual(json({ type: "message", usage: { input_tokens: 0, cache_creation_input_tokens: 13 } }, "messages"),
-    { success: true, usage: { ...emptyUsage(), inputTokens: 0, cacheWriteTokens: 13 } });
+    { success: true, finalUsage: true, usage: { ...emptyUsage(), inputTokens: 0, cacheWriteTokens: 13 } });
   assert.deepEqual(json({ error: { type: "api_error" }, usage: { prompt_tokens: 6 } }, "chat"),
-    { success: false, usage: { ...emptyUsage(), inputTokens: 6 } });
-  assert.deepEqual(measureJson(encode('{"usage":').buffer, "messages"), { success: false, usage: emptyUsage() });
+    { success: false, finalUsage: false, usage: { ...emptyUsage(), inputTokens: 6 } });
+  assert.deepEqual(measureJson(encode('{"usage":').buffer, "messages"), { success: false, finalUsage: false, usage: emptyUsage() });
+  assert.equal(json({type:"message",stop_reason:"refusal",usage:{input_tokens:2,output_tokens:3}}, "messages").finalUsage, true);
+});
+
+test("a complete stream with only provisional counters cannot be priced", async () => {
+  const start = {type: "message_start", message: {usage: {input_tokens: 5, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0}}};
+  const end = {type: "message_stop"};
+  const final = {type: "message_delta", usage: {output_tokens: 19}};
+  for (const [protocol, raw, expected] of [
+    ["messages", frame(start) + frame(end), false],
+    ["messages", frame(start) + frame(final) + frame(end), true],
+    ["chat", frame({choices: [{delta: {content: "test"}}], usage: {prompt_tokens: 6, completion_tokens: 2}}) + "data: [DONE]\n\n", false],
+    ["chat", frame({choices: [], usage: {prompt_tokens: 6, completion_tokens: 2}}) + "data: [DONE]\n\n", true],
+  ]) {
+    const recorded = [];
+    const body = new Response(raw).body;
+    const output = meteredStream(body, protocol, new AbortController().signal, async (ok, usage, finalUsage) => recorded.push([ok, finalUsage]));
+    await new Response(output).text();
+    assert.deepEqual(recorded, [[true, expected]]);
+  }
 });
 
 test("early reader cancellation and request abortion cancel the upstream and record exactly once", async () => {

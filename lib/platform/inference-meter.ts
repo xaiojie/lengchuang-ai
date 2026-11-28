@@ -52,15 +52,16 @@ function providerFailure(data: Record<string, unknown>) {
 
 export function measureJson(bytes: ArrayBuffer, protocol: InferenceProtocol) {
   const usage = emptyUsage();
-  let success = false;
+  let success = false, finalUsage = false;
   try {
     const data = object(JSON.parse(new TextDecoder().decode(bytes)));
     if (data) {
       readUsage(data.usage, protocol, usage);
-      success = !providerFailure(data) && (protocol === "messages" ? data.type === "message" : Array.isArray(data.choices));
+      finalUsage = !data.error && (protocol === "messages" ? data.type === "message" : Array.isArray(data.choices));
+      success = finalUsage && !providerFailure(data);
     }
   } catch { /* An incomplete JSON response can have no verified usage report. */ }
-  return { usage, success };
+  return { usage, success, finalUsage };
 }
 
 /** Incremental SSE observer. Original response bytes always travel directly to the caller. */
@@ -73,11 +74,14 @@ class StreamMeter {
   private data: string[] = [];
   private complete = false;
   private failed = false;
+  private interrupted = false;
+  private sawFinalUsage = false;
 
   private readonly protocol: InferenceProtocol;
   constructor(protocol: InferenceProtocol) { this.protocol = protocol; }
 
   get success() { return this.complete && !this.failed; }
+  get finalUsage() { return this.complete && !this.interrupted && this.sawFinalUsage; }
 
   feed(bytes: Uint8Array) {
     this.lines(this.decoder.decode(bytes, { stream: true }));
@@ -122,7 +126,7 @@ class StreamMeter {
   }
 
   private frame() {
-    if (this.event === "error") this.failed = true;
+    if (this.event === "error") this.interrupted = this.failed = true;
     if (!this.data.length) return;
     const raw = this.data.join("\n");
     if (this.protocol === "chat" && raw.trim() === "[DONE]") {
@@ -131,14 +135,21 @@ class StreamMeter {
     }
     try {
       const data = object(JSON.parse(raw));
-      if (!data) { this.failed = true; return; }
+      if (!data) { this.interrupted = this.failed = true; return; }
+      if (data.error || data.type === "error") this.interrupted = true;
       if (providerFailure(data)) this.failed = true;
       if (this.protocol === "messages") {
         if (data.type === "message_start") readUsage(object(data.message)?.usage, "messages", this.usage);
+        // message_start can contain a provisional output_tokens of zero even if the model generates content.
+        if (data.type === "message_delta" && count(object(data.usage)?.output_tokens, null) !== null) this.sawFinalUsage = true;
         if (data.type === "message_stop") this.complete = true;
+      } else if (count(object(data.usage)?.completion_tokens, null) !== null) {
+        const choices = data.choices;
+        if (choices === undefined || (Array.isArray(choices) &&
+            (!choices.length || choices.some(choice => typeof object(choice)?.finish_reason === "string")))) this.sawFinalUsage = true;
       }
       readUsage(data.usage, this.protocol, this.usage);
-    } catch { this.failed = true; }
+    } catch { this.interrupted = this.failed = true; }
   }
 }
 
@@ -147,7 +158,7 @@ export function meteredStream(
   source: ReadableStream<Uint8Array>,
   protocol: InferenceProtocol,
   signal: AbortSignal,
-  record: (success: boolean, usage: MeasuredUsage) => Promise<void>,
+  record: (success: boolean, usage: MeasuredUsage, finalUsage: boolean) => Promise<void>,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const meter = new StreamMeter(protocol);
@@ -156,7 +167,7 @@ export function meteredStream(
   function finish(success: boolean) {
     if (!settled) {
       signal.removeEventListener("abort", abort);
-      settled = record(success, { ...meter.usage });
+      settled = record(success, { ...meter.usage }, meter.finalUsage);
     }
     return settled;
   }

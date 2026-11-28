@@ -24,8 +24,9 @@ import { modelGroups, type ModelSelection } from "@/lib/models";
 import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
 import { bundleDataAccess, normalizeBundle, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
-import { AppFrame, TrialFrame } from "./AppFrame";
+import { AppFrame, TrialFrame, type TrialFailure } from "./AppFrame";
 import { threadQuery, useTabDraft, type Versions } from "./thread-state";
+import { useVersionPreview } from "./useVersionPreview";
 
 export type Tool = "preview" | "publish" | "code" | "activity" | "history" | "settings";
 const tools = [
@@ -96,6 +97,8 @@ export function ProjectTools({
   title,
   tool,
   setTool,
+  previewVersion,
+  setPreviewVersion,
   expanded,
   onSelect,
   onCollapse,
@@ -119,6 +122,8 @@ export function ProjectTools({
   title: string;
   tool: Tool | null;
   setTool: (v: Tool) => void;
+  previewVersion: string | null;
+  setPreviewVersion: (v: string | null) => void;
   expanded: boolean;
   onSelect: (v: Tool) => void;
   onCollapse: () => void;
@@ -136,7 +141,6 @@ export function ProjectTools({
   model: ModelSelection;
   signedIn: boolean;
 }) {
-  const [preview, setPreview] = useState<{ id: string; html: string; bundle?: WebBundle | null } | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [file, setFile] = useState("index.html");
   const [editorText, writeEditor] = useTabDraft("lc:workspace:" + id + ":" + threadId + ":source");
@@ -161,11 +165,13 @@ export function ProjectTools({
   const reviewTool: Tool | undefined = review?.kind === "publication" ? "publish" : review?.kind === "restore" ? "history" : review ? "code" : undefined;
   const comparing = tool === reviewTool && review !== null;
   const snapshot = (versionId: string) => api<Versions>(path + threadQuery(threadId, versionId));
+  const preview = useVersionPreview(previewVersion ? path + threadQuery(threadId, previewVersion) : null);
   const current = data.source || live;
   // An incomplete live file has no immutable backend of its own. Keep the last runnable workspace version paired.
-  const visible = preview?.html ?? (pending && live && !data.bundle ? live : current);
-  const visibleBundle = preview ? preview.bundle : data.bundle;
-  const visibleBackend = backendFor(preview?.id ?? version, visibleBundle);
+  const visible = previewVersion ? preview.snapshot?.source : (pending && live && !data.bundle ? live : current);
+  const visibleBundle = previewVersion ? preview.snapshot?.bundle : data.bundle;
+  const visibleBackend = backendFor(previewVersion ?? version, visibleBundle);
+  const previewIndex = data.versions.findIndex(item => item.id === previewVersion);
   const codeHtml = editor?.text ?? current ?? "";
   const codeBundle = editor ? (editor.bundle === undefined && editor.base === version && data.bundle
     ? {...data.bundle, files: {...data.bundle.files, "index.html": editor.text}} : editor.bundle ?? null) : data.bundle;
@@ -244,7 +250,7 @@ export function ProjectTools({
         otherBundle: fresh.bundle, retainedVersionId: e.retainedVersionId});
       return;
     }
-    setEditor(null); setPreview(null); setReview(null); await load(); setNotice("源码已保存为新版本。");
+    setEditor(null); setPreviewVersion(null); setReview(null); await load(); setNotice("源码已保存为新版本。");
   }
   async function reviewVersion(id: string, fresh: Versions, retainedVersionId?: string) {
     const selected = await snapshot(id);
@@ -260,7 +266,7 @@ export function ProjectTools({
       if (fresh.thread.headVersionId === base) throw e;
       await reviewVersion(id, fresh, e.retainedVersionId); return;
     }
-    setPreview(null); setReview(null); await load(); setNotice("已恢复为新版本。重新发布后，作品链接会显示这一版。");
+    setPreviewVersion(null); setReview(null); await load(); setNotice("已恢复为新版本。重新发布后，作品链接会显示这一版。");
   }
   async function applyReview() {
     if (!review) return;
@@ -276,17 +282,19 @@ export function ProjectTools({
     }
     setNotice("");
     setFailed(false);
+    setTested("");
     setTesting(true);
     setTrial({ html: data.source, version, backend: backendFor(version, data.bundle), publish: withPublish, publishedBase: data.publication?.versionId ?? null });
   }
-  function trialDone(passed: boolean) {
+  function trialDone(passed: boolean, reason?: TrialFailure) {
     const result = trial;
     if (!result) return;
     setTrial(null);
     setTesting(false);
     if (!passed) {
       setFailed(true);
-      setNotice(result.backend ? "试跑未通过。请在预览中检查页面和后端响应，然后重试。" : "试跑时页面空白、出现脚本错误或加载超时。请在预览中检查并修改后重试。");
+      setNotice(reason === "forms-blocked" ? "试跑未通过。浏览器阻止了表单提交，作品的保存按钮可能无法使用。" :
+        result.backend ? "试跑未通过。请在预览中检查页面和后端响应，然后重试。" : "试跑时页面空白、出现脚本错误或加载超时。请在预览中检查并修改后重试。");
       return;
     }
     setTested(result.version);
@@ -319,15 +327,22 @@ export function ProjectTools({
             <div className="ws-panel-title">
               <Monitor size={17} />
               <h2>应用预览</h2>
+              {previewIndex >= 0 && <small className="ws-preview-version">V{data.versions.length - previewIndex}</small>}
               {visibleBundle && <small className="ws-runtime">{runtimeLabel(visibleBundle)}</small>}
-              {preview && (
-                <button className="ws-link" onClick={() => setPreview(null)}>
+              {previewVersion && (
+                <button className="ws-link" onClick={() => setPreviewVersion(null)}>
                   退出历史预览
                 </button>
               )}
             </div>
             {visible ? (
               <AppFrame html={visible} storageKey={storageKey} backend={visibleBackend} />
+            ) : previewVersion ? (
+              <div className="ws-empty">
+                {preview.error ? <><p role="alert">{preview.error}</p>
+                  <button type="button" className="ws-outlined" onClick={preview.retry}>重新加载此版</button></>
+                  : <p role="status">正在读取此版本…</p>}
+              </div>
             ) : (
               <Empty icon={Monitor} heading="等待第一版网页" body={status} />
             )}
@@ -419,7 +434,7 @@ export function ProjectTools({
               <h3>
                 {!version ? "等待第一个版本" : tested === version ? "当前版本已试跑" : "当前版本可以试跑"}
               </h3>
-              <p>{data.bundle ? "试跑使用草稿数据。发布时会复核后端，成功后原作品链接会显示这一版。" : "试跑会打开真实网页。发布后，原作品链接会显示这一版。"}</p>
+              <p>试跑会加载网页，用空白测试表单检查浏览器能否提交{data.bundle && "，并检查草稿后端是否响应"}。如果作品可以保存数据，请在“应用预览”中用测试数据保存一次，刷新后核对结果。</p>
               <div className="ws-buttons">
                 <button
                   className="ws-outlined"
@@ -439,7 +454,7 @@ export function ProjectTools({
               </div>
             </div>
             {tested === version && version && data.source && (data.bundle ? (
-              <button className="ws-outlined" disabled={busy || testing} onClick={() => switchTool("preview")}>打开草稿预览</button>
+              <button className="ws-outlined" disabled={busy || testing} onClick={() => { setPreviewVersion(null); switchTool("preview"); }}>打开草稿预览</button>
             ) : (
               <div className="ws-trial-result">
                 <AppFrame html={data.source} storageKey={storageKey} />
@@ -469,15 +484,7 @@ export function ProjectTools({
                   <div className="ws-buttons">
                     <button
                       className="ws-outlined"
-                      onClick={() =>
-                        void action(async () => {
-                          const saved = await snapshot(v.id);
-                          if (saved.source) {
-                            setPreview({ id: v.id, html: saved.source, bundle: saved.bundle });
-                            setTool("preview");
-                          }
-                        })
-                      }
+                      onClick={() => { setPreviewVersion(v.id); setTool("preview"); }}
                     >
                       预览
                     </button>

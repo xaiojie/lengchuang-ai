@@ -326,6 +326,7 @@
   color: var(--w-muted);
 }
 .account-center .usage-tokens b { display: block; color: var(--w-ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.account-center .usage-tokens > :last-child { grid-column: 1 / -1; }
 .account-center .usage-empty { margin: 12px 0 0; padding: 15px; border-radius: 8px; background: var(--w-bg); text-align: center; font-size: 13px; }
 .account-center .usage-panel > .ws-outlined { margin-top: 14px; }
 .account-center .usage-panel :is(.ws-error, [role="status"]) { margin-inline: 0; }

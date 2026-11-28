@@ -39,7 +39,8 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, thread_id TEXT, message_id TEXT, provider TEXT, model TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
     CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, role TEXT);
     CREATE TABLE model_usage (id TEXT PRIMARY KEY, project_id TEXT, thread_id TEXT, job_id TEXT, provider TEXT, model TEXT, key_source TEXT,
-      status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT, upstream_status INTEGER, failure_kind TEXT);
+      status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT,
+      upstream_status INTEGER, failure_kind TEXT, pricing_state TEXT, rate_snapshot TEXT, cost_cny TEXT);
   `);
   const id = randomUUID(), secret = randomBytes(32).toString("hex");
   const token = createHmac("sha256", createHmac("sha256", secret).update("lingchuang-harness:" + id).digest("hex"))
@@ -50,7 +51,9 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     ["moonshotai", "kimi-k2.5", "MOONSHOT_API_KEY", "https://api.moonshot.cn/v1/chat/completions"],
     ["zai", "glm-4.7", "ZHIPU_API_KEY", "https://open.bigmodel.cn/api/paas/v4/chat/completions"],
   ];
-  const env = { DSH_PROJECT_SECRET: secret, LC_QUEUE_SINCE: "2026-11-01T00:00:00.000Z", ...Object.fromEntries(routes.map(([, , name]) => [name, randomUUID()])) };
+  const rates = JSON.stringify({"deepseek/deepseek-flash": {input: 2, output: 5, cacheRead: 0.5, cacheWrite: 4},
+    "openai/gpt-4.1-mini": {input: 2, output: 5}});
+  const env = { DSH_PROJECT_SECRET: secret, LC_MODEL_PRICING_CNY: rates, LC_QUEUE_SINCE: "2026-11-01T00:00:00.000Z", ...Object.fromEntries(routes.map(([, , name]) => [name, randomUUID()])) };
   const original = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
   Object.assign(process.env, env);
   t.after(() => { for (const [k, v] of Object.entries(original)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
@@ -78,9 +81,16 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     assert.ok(options.headers.get("authorization") === "Bearer " + expected.key, "gateway used an incorrect provider credential");
     assert.ok(!options.headers.has("x-lingchuang-turn") && !Object.hasOwn(body, "lingchuang_turn"));
     assert.equal(body.model, expected.model);
+    const pending = db.prepare("SELECT status, pricing_state, cost_cny FROM model_usage ORDER BY rowid DESC LIMIT 1").get();
+    assert.deepEqual([pending.status,pending.pricing_state,pending.cost_cny], ["pending","pending",null]);
     if (network === "error") throw Error("fixture transport failed");
     if (network === "quota") return Response.json({ error: "fixture rejected", usage: { prompt_tokens: 3 } }, { status: 429 });
-    if (expected.provider === "deepseek") return Response.json({ type: "message", usage: { input_tokens: 15, output_tokens: 1 } });
+    if (network === "refusal" || network === "zero-refusal") {
+      const usage = {prompt_tokens: network === "refusal" ? 4 : 0, completion_tokens: 0};
+      return new Response('data: {"choices":[{"finish_reason":"content_filter"}]}\n\ndata: ' +
+        JSON.stringify({choices: [], usage}) + '\n\ndata: [DONE]\n\n', {headers: {"Content-Type": "text/event-stream"}});
+    }
+    if (expected.provider === "deepseek") return Response.json({ type: "message", usage: { input_tokens: 15, output_tokens: 1, cache_read_input_tokens: 6, cache_creation_input_tokens: 0 } });
     assert.equal(body.stream_options.include_usage, true);
     return new Response('data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
       { headers: { "Content-Type": "text/event-stream" } });
@@ -101,10 +111,19 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     assert.equal(calls.length, before);
     const response = await ask(provider, body, messageId);
     assert.equal(response.status, 200);
+    // This stream settles after both the job and the live tariff have changed.
+    if (provider === "openai") {
+      db.prepare("UPDATE jobs SET status='ready' WHERE id=?").run(jobId);
+      process.env.LC_MODEL_PRICING_CNY = "{}";
+    }
     await response.arrayBuffer();
     const saved = db.prepare("SELECT * FROM model_usage WHERE job_id=?").get(jobId);
+    process.env.LC_MODEL_PRICING_CNY = rates;
     assert.equal(saved.key_source, provider === "openai" ? "personal" : "platform");
     assert.deepEqual([saved.provider, saved.model, saved.input_tokens, saved.output_tokens, saved.status], [provider, model, 15, 1, "success"]);
+    const amount = provider === "openai" ? "0.000035" : provider === "deepseek" ? "0.000038" : null;
+    assert.deepEqual([saved.pricing_state, saved.cost_cny], [amount ? "priced" : "unpriced", amount]);
+    if (amount) assert.equal(JSON.parse(saved.rate_snapshot).input, "2");
     db.prepare("UPDATE jobs SET status='ready' WHERE id=?").run(jobId);
   }
   // A queued preference and an unsent failure must not select the native editor's model.
@@ -130,6 +149,7 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   const nativeUsage = db.prepare("SELECT status, input_tokens FROM model_usage WHERE job_id IS NULL ORDER BY rowid").all();
   assert.deepEqual(nativeUsage.map(row => [row.status, row.input_tokens]), [["success", 15], ["failure", null], ["failure", 3]]);
   assert.deepEqual(db.prepare("SELECT failure_kind AS kind,upstream_status AS status FROM model_usage WHERE status='failure' ORDER BY rowid").all().map(r=>[r.kind,r.status]), [["network",null],["rate_limit",429]]);
+  assert.ok(db.prepare("SELECT cost_cny,pricing_state FROM model_usage WHERE status='failure'").all().every(r=>r.cost_cny === null && r.pricing_state === "incomplete"));
   // A sibling has its own scoped credential, pinned model and accounting within the parent project.
   const branchId=randomUUID(),branchJob=randomUUID(),branchMessage=randomUUID();
   db.prepare("INSERT INTO project_threads VALUES (?,?,?,?)").run(branchId,id,"openai","gpt-4.1-mini");
@@ -154,5 +174,11 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   assert.equal((await ask("zai",{stream:true})).status,403);
   assert.equal(calls.length,beforeRestricted);
   const tracked=await sibling(branchToken);assert.equal(tracked.status,200);await tracked.text();
+  for (const [outcome, state, amount] of [["refusal","priced","0.000008"],["zero-refusal","incomplete",null]]) {
+    network=outcome;
+    await (await sibling(branchToken)).text();
+    const final=db.prepare("SELECT status,pricing_state,cost_cny FROM model_usage WHERE job_id=? ORDER BY rowid DESC LIMIT 1").get(branchJob);
+    assert.deepEqual([final.status,final.pricing_state,final.cost_cny],["failure",state,amount]);
+  }
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM model_usage").get().n, calls.length);
 });

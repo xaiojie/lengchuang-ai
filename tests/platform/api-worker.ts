@@ -7,6 +7,7 @@ import * as previewBackend from "@/app/api/projects/[id]/backend/route";
 import * as publishedBackend from "@/app/api/apps/[id]/backend/route";
 import * as profile from "@/app/api/account/model/route";
 import * as inference from "@/app/api/inference/[id]/v1/messages/route";
+import * as generationCheck from "@/app/api/inference/[id]/check/route";
 import * as session from "@/app/api/session/route";
 import * as login from "@/app/api/auth/login/route";
 import * as register from "@/app/api/auth/register/route";
@@ -15,6 +16,7 @@ import * as projects from "@/app/api/projects/route";
 import * as project from "@/app/api/projects/[id]/route";
 import * as messages from "@/app/api/projects/[id]/messages/route";
 import * as threads from "@/app/api/projects/[id]/threads/route";
+import * as goal from "@/app/api/projects/[id]/goal/route";
 import * as tasks from "@/app/api/projects/[id]/tasks/route";
 import * as preview from "@/app/api/runner/[id]/preview/route";
 import * as launch from "@/app/api/runner/[id]/launch/route";
@@ -48,6 +50,8 @@ const worker = {
     const editor = /^\/api\/runtime-access\/([^/]+)$/.exec(path);
     if (editor && request.method === "GET")
       return runtimeAccess.GET(request, { params: Promise.resolve({ id: editor[1] }) });
+    const check = /^\/api\/inference\/([^/]+)\/check$/.exec(path);
+    if (check && request.method === "POST") return generationCheck.POST(request, {params:Promise.resolve({id:check[1]})});
     const model = /^\/api\/inference\/([^/]+)\/v1\/messages$/.exec(path);
     if (model && request.method === "POST")
       return inference.POST(request, { params: Promise.resolve({ id: model[1] }) });
@@ -61,10 +65,12 @@ const worker = {
       if (tools[2]==="preview" && request.method==="GET") return preview.GET(request,context);
       if (tools[2]==="launch" && request.method==="POST") return launch.POST(request,context);
     }
-    const match = /^\/api\/projects\/([^/]+)(\/(?:messages|versions|threads|tasks))?$/.exec(path);
+    const match = /^\/api\/projects\/([^/]+)(\/(?:messages|versions|threads|tasks|goal))?$/.exec(path);
     if (match) {
       const context = { params: Promise.resolve({ id: match[1] }) };
       if (!match[2] && request.method === "GET") return project.GET(request, context);
+      if (match[2] === "/goal" && request.method === "GET") return goal.GET(request,context);
+      if (match[2] === "/goal" && request.method === "POST") return goal.POST(request,context);
       if (match[2] === "/threads") return request.method === "GET" ? threads.GET(request,context) : threads.POST(request,context);
       if (match[2] === "/tasks" && request.method === "POST") return tasks.POST(request,context);
       if (match[2] === "/versions") return request.method === "GET" ? versions.GET(request,context) : versions.POST(request,context);

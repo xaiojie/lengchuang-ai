@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { MAX_PLAN_STEPS, sanitizeActivity } from "../../shared/job-activity.mjs";
 
 export const managedEditor = () => process.env.NODE_ENV === "production" || process.env.LC_EDITOR_READONLY === "1";
 export const managedOnlyAction = action => ["session/prompt","session/cancel","session/selectModel"].includes(action);
@@ -21,6 +22,7 @@ const fileActions = [
 ];
 const httpActions = new Set([...globalActions, ...sessionActions, ...fileActions, "remoteAccess/follow"]);
 const fileTools = new Set(["read", "write", "edit"]);
+const todoStatuses = new Map([["pending", "pending"], ["in_progress", "active"], ["completed", "done"]]);
 
 // Validate volumes before DSH reads any profile or credential from them.
 export function claimVolume(directory, projectId) {
@@ -63,11 +65,40 @@ export function allowsPath(root, value, baseDir = root) {
 }
 
 export function guardTool(root, sessionId, execution) {
-  if (execution.agent?.id !== sessionId || !fileTools.has(execution.name)) return "此工具未在当前网站项目开放。";
+  if (execution.agent?.id !== sessionId) return "此工具未在当前网站项目开放。";
   const args = execution.arguments;
+  if (execution.name === "check_app") {
+    if (!args || Object.keys(args).some(key => key !== "mode" && key !== "cases")) return "作品检查只接收检查模式和接口测试步骤。";
+    return;
+  }
+  if (execution.name === "todo_write") {
+    if (!publicPlan(args?.todos)) return "计划最多十二项，请用简短的一行描述每项工作，移除密钥、主机路径和代码。";
+    return;
+  }
+  if (!fileTools.has(execution.name)) return "此工具未在当前网站项目开放。";
   if (!allowsPath(root, args?.file_path) || args?.sandbox_permissions === "require_escalated") {
     return "只能读写当前网站项目内的普通文件。";
   }
+}
+
+export function publicPlan(todos) {
+  if (!Array.isArray(todos) || todos.length > MAX_PLAN_STEPS) return null;
+  const proposed = todos.map(item => ({ text: item?.content, status: todoStatuses.get(item?.status) }));
+  const { plan } = sanitizeActivity({ revision: 1, plan: proposed, events: [] });
+  return plan.length === todos.length ? plan : null;
+}
+
+export function projectFileForActivity(root, name, rawArguments) {
+  if (!root || !fileTools.has(name) || typeof rawArguments !== "string") return null;
+  let args;
+  try { args = JSON.parse(rawArguments); } catch { return null; }
+  if (args?.sandbox_permissions === "require_escalated" || !allowsPath(root, args?.file_path)) return null;
+  const target = resolve(root, args.file_path);
+  try {
+    const entry = lstatSync(target, { throwIfNoEntry: false });
+    if (entry && !entry.isFile()) return null;
+  } catch { return null; }
+  return relative(root, target).split(sep).join("/");
 }
 
 function allowFile(root, { action, args }) {

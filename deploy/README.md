@@ -44,9 +44,14 @@ deploy/release.sh runner 20261127-02
 | 主站的 `TRUSTED_CLIENT_IP_HEADER=X-Real-IP` | 使用本域名 Nginx 覆盖写入的访客地址控制登录频率 |
 | 主站的 `LC_REQUIRE_JOB_INFERENCE=1` | 生成请求必须关联本对话中已经领取的任务。生产 compose 固定开启 |
 | 主站的 `LC_QUEUE_SINCE` | 首次迁移的任务分界时间。更新应用时保留其原值 |
+| 主站的 `LC_MODEL_PRICING_CNY` | 可选的模型费率 JSON，按每百万 token 的人民币金额计价 |
 | 两个服务的 `LC_SITE_ORIGIN=https://lengchuang.papaclaoud.top` | 识别公网请求来源和 HTTPS 会话 |
 | 生成服务的 `DSH_PROJECT_SECRET`、`LC_PLATFORM_ORIGIN=http://127.0.0.1:18753` | 为项目请求签名，通过主站模型网关调用供应商 |
 | 生成服务的 `LC_EDITOR_PREFIXED=1`、`LC_EDITOR_SECURE=1`、`LC_MAX_INSTANCES=2` | 启用带项目前缀的 HTTPS 编辑器，同时最多运行两个项目 |
+
+在 `web.env` 中配置 `LC_MODEL_PRICING_CNY`。JSON 对象的键是模型清单里的完整 `provider/model`，例如 `openai/gpt-4.1-mini`。每个模型填写 `input`、`output` 两个单价，有独立缓存价格时再填写 `cacheRead`、`cacheWrite`。单价可用非负十进制字符串，最多六位小数。省略缓存单价表示该类 token 按配置的输入价计算。空配置 `LC_MODEL_PRICING_CNY={}` 只记录用量，尚未配置的模型会显示“未定价”。
+
+主站在转发每次调用前记录当时的费率。重新加载配置只影响后续调用。同轮各次调用按供应商确认的用量分别计价，缓存命中和写入只计一次。模型拒答但仍回报完整的最终用量时，可以记录相应金额。响应中断或缺少区分费率所需的用量时，保留已报告的 token，并标注“用量不完整”。个人密钥的金额供参考，由供应商结算。平台密钥的金额作为账面记录。DeepSeek Messages 的输入分项与 Chat Completions 的计数口径见[DeepSeek 接口说明](https://api-docs.deepseek.com/guides/anthropic_api/)和[OpenAI 缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching)。
 
 ## 对话运行单元
 

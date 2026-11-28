@@ -79,10 +79,10 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
     const suffix = req.url?.startsWith(prefix) && req.url.slice(prefix.length);
     const messages = suffix === "/v1/messages";
     const chat = /^\/(openai|moonshotai|zai)\/v1\/chat\/completions$/.test(suffix);
-    if (req.method !== "POST" || (!messages && !chat)) return res.writeHead(404).end();
+    if (req.method !== "POST" || (!messages && !chat && suffix !== "/check")) return res.writeHead(404).end();
     const auth = req.headers.authorization?.replace(/^Bearer /, "") || req.headers["x-api-key"];
     if (!safeEqual(auth, credential)) return res.writeHead(401).end();
-    const headers = {};
+    const headers = { Host: site.host, "X-Forwarded-Host": site.host, "X-Forwarded-Proto": site.protocol.slice(0, -1) };
     for (const name of ["content-type","content-length","authorization","x-api-key","anthropic-version","anthropic-beta","x-lingchuang-turn"])
       if (typeof req.headers[name] === "string") headers[name] = req.headers[name];
     const send = target.protocol === "https:" ? requestHttps : request;

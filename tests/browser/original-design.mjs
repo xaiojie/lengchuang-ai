@@ -148,11 +148,11 @@ test("workspace keeps a draft model during polling and shows actual project usag
   await page.getByRole("button",{name:"运行状态"}).click();
   await page.getByRole("heading",{name:"本对话调用记录"}).waitFor();
   await page.getByText("135",{exact:true}).waitFor();
-  assert.equal(await page.locator(".usage-tokens").first().innerText(),"输入 135\n输出 未知");
+  assert.equal(await page.locator(".usage-tokens").first().innerText(),"输入 135\n输出 未知\n缓存命中 未知\n缓存写入 未知\n用量不完整");
   await page.getByRole("button",{name:"更多记录"}).click();
   await page.getByText("失败",{exact:true}).waitFor();
   await page.getByText("供应商限流 · HTTP 429",{exact:true}).waitFor();
-  assert.equal(await page.locator(".usage-tokens").last().innerText(),"输入 未知\n输出 0");
+  assert.equal(await page.locator(".usage-tokens").last().innerText(),"输入 未知\n输出 0\n缓存命中 未知\n缓存写入 未知\n用量不完整");
 });
 
 test("workspace creates with the chosen model and account settings isolate vendor keys", async t => {

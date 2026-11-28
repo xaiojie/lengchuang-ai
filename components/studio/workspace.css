@@ -540,7 +540,7 @@
 .ws-turn {
   margin-bottom: 20px;
 }
-.ws-turn > div {
+.ws-turn-meta {
   display: flex;
   align-items: center;
   gap: 7px;

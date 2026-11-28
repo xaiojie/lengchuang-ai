@@ -92,11 +92,14 @@ test("a pre-catalog receipt accepts its original retry and rejects a different m
   const projectId = randomUUID(), id = randomUUID(), prompt = "旧项目已接收的需求";
   const legacy = new DatabaseSync(join(data, "lingchuang.sqlite"));
   legacy.exec("CREATE TABLE handoffs(id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0)");
+  legacy.exec("CREATE TABLE conclusions(id TEXT PRIMARY KEY,state TEXT NOT NULL,text TEXT NOT NULL,html TEXT)");
   legacy.prepare("INSERT INTO handoffs VALUES(?,?,1)").run(id, createHash("sha256").update(prompt).digest("hex"));
+  legacy.prepare("INSERT INTO conclusions VALUES(?,?,?,?)").run(id, "ready", "完成", "<h1>旧项目</h1>");
   legacy.close();
   const inbox = new ProjectInbox({}, { data, projectId });
   t.after(() => inbox.close());
   const receipt = { status: "accepted", sessionId: "session-" + projectId };
+  assert.deepEqual(await inbox.receipt(id), { accepted: true, state: "ready", text: "完成", html: "<h1>旧项目</h1>" });
   assert.deepEqual(await inbox.enqueue(id, prompt), receipt);
   assert.deepEqual(await inbox.enqueue(id, prompt, undefined, "deepseek", "deepseek-flash"), receipt);
   await assert.rejects(inbox.enqueue(id, prompt, undefined, "openai", "gpt-4.1-mini"), { status: 409 });
@@ -150,6 +153,102 @@ test("bounded immutable completion is readable after reopening even if the works
   assert.equal(oversized.state,"failed");
   assert.match(oversized.text,/512 KiB/);
   assert.equal(oversized.html,null);
+});
+
+test("public progress tracks a turn's committed plan and file results, and freezes on cancellation", async t => {
+  const data = await directory(t), workspace = await directory(t);
+  const projectId = randomUUID(), id = randomUUID(), later = randomUUID();
+  const journal = [];
+  const ctx = { agents: { get: () => undefined }, sessionQuery: { readSession: async () => ({ events: journal }) } };
+  const inbox = new ProjectInbox(ctx, { data, projectId, workspace });
+  for (const message of [id, later]) inbox.db.prepare("INSERT INTO handoffs(id,hash,accepted) VALUES(?,?,1)").run(message, "fixture");
+  const session = { id: inbox.sessionId };
+  let seq = 0;
+  function emit(type, payload, extra = {}) {
+    const event = { type, seq: ++seq, data: payload, ...extra };
+    journal.push(event);
+    inbox.observe(session, event);
+    return seq;
+  }
+  const file = (name, path, turn = 1) => emit("tool/call", { name, turn, step: 2, callId: "reused-id", arguments: JSON.stringify({ file_path: path, content: "DO-NOT-PUBLISH" }) });
+  emit("turn/start", { turn: 1 });
+  emit("user/message", { source: { kind: "user", rpcId: id } });
+  emit("assistant/message", { turn: 1, message: { content: [{ type: "thinking", thinking: "private internal note" }] } });
+  assert.equal((await inbox.receipt(id)).activity, undefined);
+  emit("todo/write", { todos: [{ content: "添加搜索框", status: "in_progress" }, { content: "核对空结果提示", status: "pending" }] });
+  const readId = file("read", join(workspace, "index.html"));
+  const editing = file("edit", "list.js");
+  const first = (await inbox.receipt(id)).activity;
+  assert.deepEqual(first.plan, [{ text: "添加搜索框", status: "active" }, { text: "核对空结果提示", status: "pending" }]);
+  assert.deepEqual(first.events, [{ id: readId, kind: "read", path: "index.html", status: "running" }, { id: editing, kind: "edit", path: "list.js", status: "running" }]);
+  emit("tool/result", { turn: 1, step: 2, message: { content: [{ type: "text", text: "private file contents" }] } }, { surfaceOp: "append", sourceEventSeqs: [readId] });
+  const editError = { turn: 1, step: 2, message: { isError: true, content: [{ type: "text", text: "private error" }] } };
+  emit("tool/result", editError, { surfaceOp: "append", sourceEventSeqs: [editing] });
+  const writing = file("write", "result.js");
+  for (const path of ["../outside.txt", ".env", "api-key.json"]) file("write", path);
+  file("bash", "shell.txt");
+  file("write", "different-turn.html", 42);
+  inbox.observe({ id: "another-session" }, { type: "todo/write", seq: ++seq, data: { todos: [{ content: "other", status: "pending" }] } });
+  const running = (await inbox.receipt(id)).activity;
+  assert.ok(running.revision > first.revision);
+  assert.deepEqual(running.events.map(({ status }) => status), ["done", "failed", "running"]);
+  const cancelled = await inbox.cancel(id);
+  assert.equal(cancelled.state, "cancelled");
+  assert.ok(cancelled.activity.revision > running.revision);
+  assert.deepEqual(cancelled.activity.events.at(-1), { id: writing, kind: "write", path: "result.js", status: "failed" });
+  emit("tool/result", { turn: 1, message: {} }, { surfaceOp: "append", sourceEventSeqs: [writing] });
+  emit("turn/end", { turn: 1, reason: { kind: "aborted" } });
+  // The native editor's first claim owns the turn, including when a later input
+  // has a managed request ID. A native principal cannot borrow a handoff UUID.
+  emit("turn/start", { turn: 2 });
+  emit("user/message", { source: { kind: "user", principal: { kind: "lingchuang-editor" }, rpcId: later } });
+  emit("user/message", { source: { kind: "user", rpcId: later } });
+  file("write", "native.html", 2);
+  emit("turn/end", { turn: 2, reason: { kind: "completed" } });
+  assert.deepEqual(await inbox.receipt(later), { accepted: true, state: "pending" });
+  assert.deepEqual(await inbox.receipt(id), cancelled);
+  await inbox.close();
+  const restored = new ProjectInbox(ctx, { data, projectId, workspace });
+  t.after(() => restored.close());
+  assert.deepEqual(await restored.receipt(id), cancelled);
+  assert.doesNotMatch(JSON.stringify(cancelled.activity), /private|DO-NOT-PUBLISH|native|outside|api-key|\.env|bash/);
+});
+
+test("a cold journal restores only the last 32 file calls in the requested turn and stops at its end", async t => {
+  const data = await directory(t), workspace = await directory(t);
+  const projectId = randomUUID(), id = randomUUID();
+  const events = [];
+  const append = (type, data, meta = {}) => {
+    const seq = events.length + 1;
+    events.push({ type, seq, data, ...meta });
+    return seq;
+  };
+  append("turn/start", { turn: 1 });
+  append("user/message", { source: { kind: "user", rpcId: id } });
+  const check = append("plugin:lingchuang/check", { turn: 1, messageId: id, check: { kind: "source", status: "done", code: "ok", debug: "ignored" } }, { ignorable: true });
+  append("plugin:lingchuang/check", { turn: 1, messageId: randomUUID(), check: { kind: "api", status: "done", code: "ok" } }, { ignorable: true });
+  append("todo/write", { todos: [{ content: "整理活动页面", status: "in_progress" }] });
+  for (let n = 0; n < 35; n++) {
+    const seq = append("tool/call", { turn: 1, name: "write", arguments: JSON.stringify({ file_path: "page-" + n + ".html" }) });
+    if (n < 34) append("tool/result", { turn: 1, message: {} }, { surfaceOp: "append", sourceEventSeqs: [seq] });
+  }
+  append("turn/end", { turn: 1, reason: { kind: "aborted" } });
+  append("turn/start", { turn: 2 });
+  append("user/message", { source: { kind: "user", rpcId: randomUUID(), principal: { kind: "lingchuang-editor" } } });
+  append("todo/write", { todos: [{ content: "另一轮原生计划", status: "completed" }] });
+  append("turn/end", { turn: 2, reason: { kind: "completed" } });
+  const ctx = { sessionQuery: { readSession: async () => ({ events }) } };
+  const inbox = new ProjectInbox(ctx, { data, workspace, projectId });
+  t.after(() => inbox.close());
+  inbox.db.prepare("INSERT INTO handoffs(id,hash,accepted) VALUES(?,?,1)").run(id, "fixture");
+  const receipt = await inbox.receipt(id);
+  assert.equal(receipt.state, "failed");
+  assert.deepEqual(receipt.activity.plan, [{ text: "整理活动页面", status: "active" }]);
+  assert.deepEqual(receipt.activity.checks, [{ id: check, kind: "source", status: "done", code: "ok" }]);
+  assert.deepEqual(receipt.activity.events.map(item => item.path), Array.from({ length: 32 }, (_, n) => "page-" + (n + 3) + ".html"));
+  assert.equal(receipt.activity.events.at(-1).status, "failed");
+  events.length = 0;
+  assert.deepEqual(await inbox.receipt(id), receipt);
 });
 
 test("managed native viewers can subscribe and read files while all generation mutations belong to the platform", t => {

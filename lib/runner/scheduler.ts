@@ -19,12 +19,13 @@ export interface Job extends ModelSelection {
   baseVersionId: string | null;
   startedAt: string | null;
   updatedAt: string;
+  activityRevision: number;
   status: string;
   detail: string | null;
 }
 export const jobFields = `j.id,j.project_id AS projectId,COALESCE(j.thread_id,j.project_id) AS threadId,
   j.message_id AS messageId,j.base_version_id AS baseVersionId,j.started_at AS startedAt,
-  j.updated_at AS updatedAt,j.provider,j.model,j.status,j.detail`;
+  j.updated_at AS updatedAt,j.activity_revision AS activityRevision,j.provider,j.model,j.status,j.detail`;
 
 function positiveSetting(name: string, fallback: number, maximum: number) {
   const value = Number(process.env[name] || fallback);

@@ -5,11 +5,15 @@ import { Activity, ChevronDown, Folder, RefreshCw } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
 import { modelGroups, type Provider } from "@/lib/models";
 import { workspaceLink } from "./thread-state";
+import { yuan } from "./TurnUsage";
+import type { PricingState } from "@/lib/platform/usage-cost";
 
 type Usage = {
   id: string; jobId?: string | null; projectId: string; projectTitle: string; threadId?: string;
   provider: Provider; model: string; keySource: "personal" | "platform" | null; status: string;
   inputTokens: number | null; outputTokens: number | null; createdAt: string;
+  totalInputTokens?: string | null; cacheReadTokens?: number | null; cacheWriteTokens?: number | null;
+  pricingState?: PricingState | null; costCny?: string | null;
   failureKind?: string | null; upstreamStatus?: number | null;
 };
 type Page = { usage: Usage[]; nextCursor: string | null };
@@ -28,8 +32,17 @@ const failureReasons: Record<string, string> = {
   network: "无法连接供应商", provider: "供应商返回错误", response: "供应商响应异常", cancelled: "请求已取消",
 };
 
-function formatTokens(tokens: number | null) {
-  return typeof tokens === "number" ? digits.format(tokens) : "未知";
+function formatTokens(tokens: number | string | null | undefined) {
+  return tokens == null ? "未知" : digits.format(BigInt(tokens));
+}
+
+function costLabel(row: Usage) {
+  if (row.pricingState === "priced" && typeof row.costCny === "string")
+    return (row.keySource === "personal" ? "个人密钥参考成本 " : "平台计价 ") + yuan(row.costCny);
+  if (row.status === "pending") return "等待用量";
+  if (row.pricingState === "unpriced") return "未定价";
+  if (row.pricingState === "incomplete" || row.status === "failure" || row.inputTokens == null || row.outputTokens == null) return "用量不完整";
+  return "未定价";
 }
 
 function RecordList({ path, showProject, controls, heading }: { path: string; showProject: boolean; controls?: ReactNode; heading: string }) {
@@ -109,7 +122,9 @@ function RecordList({ path, showProject, controls, heading }: { path: string; sh
                   {showProject && <a href={workspaceLink(row.projectId, row.threadId)}><Folder size={13} aria-hidden="true" />{row.projectTitle || "查看项目"}</a>}
                   <time dateTime={row.createdAt}>{new Date(row.createdAt).toLocaleString("zh-CN")}</time>
                 </div>
-                <div className="usage-tokens"><span>输入 <b>{formatTokens(row.inputTokens)}</b></span><span>输出 <b>{formatTokens(row.outputTokens)}</b></span></div>
+                <div className="usage-tokens"><span>输入 <b>{formatTokens(row.totalInputTokens ?? row.inputTokens)}</b></span><span>输出 <b>{formatTokens(row.outputTokens)}</b></span>
+                  <span>缓存命中 <b>{formatTokens(row.cacheReadTokens)}</b></span><span>缓存写入 <b>{formatTokens(row.cacheWriteTokens)}</b></span>
+                  <span>{costLabel(row)}</span></div>
               </li>
             );
           })}

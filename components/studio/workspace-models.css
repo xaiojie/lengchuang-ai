@@ -42,6 +42,7 @@
 .usage-list li>small,.usage-empty { color:var(--w-muted); }
 .usage-list li>small + small { display:block; margin-top:2px; }
 .usage-list li>a { color:var(--w-accent); font-size:12px; display:block; overflow-wrap:anywhere; }
-.usage-tokens { display:flex; gap:15px; font-size:12px; margin-top:5px; }
+.usage-tokens { display:flex; flex-wrap:wrap; min-width:0; gap:5px 15px; font-size:12px; margin-top:5px; }
+.usage-tokens > span { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .usage-tokens b { font-family:"IBM Plex Mono",ui-monospace,monospace; }
 @media(max-width:660px) { .provider-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); } }

@@ -1,0 +1,20 @@
+.ws-thread-goal { flex: none; min-width: 0; border-bottom: 1px solid var(--w-line); background: var(--w-card); }
+.ws-thread-goal > summary { display: flex; align-items: center; gap: 7px; min-height: 35px; padding: 5px 14px; color: var(--w-muted); font-size: 12px; cursor: pointer; list-style: none; }
+.ws-thread-goal > summary::-webkit-details-marker { display: none; }
+.ws-thread-goal > summary:focus-visible { outline-offset: -3px; }
+.ws-thread-goal > summary > :is(svg, strong) { flex: none; }
+.ws-thread-goal > summary strong { color: var(--w-ink); }
+.ws-thread-goal > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-thread-goal > summary svg:last-child { margin-left: auto; }
+.ws-thread-goal[open] > summary svg:last-child { transform: rotate(180deg); }
+.ws-goal-body { max-height: min(42dvh, 390px); overflow: auto; padding: 5px 15px 12px; }
+.ws-goal-body :is(p, li, textarea) { overflow-wrap: anywhere; white-space: pre-wrap; }
+.ws-goal-saved, .ws-goal-editor, .ws-goal-field { display: grid; justify-items: start; gap: 5px; font-size: 13px; }
+.ws-goal-saved .ws-link { min-height: 32px; }
+.ws-goal-saved strong { margin-top: 4px; }
+.ws-goal-saved ul { margin: 0; padding-left: 1.5em; }
+.ws-goal-editor { margin-top: 4px; gap: 8px; }
+.ws-goal-field { width: 100%; max-width: 680px; }
+.ws-goal-editor textarea { width: 100%; resize: vertical; padding: 6px 8px; color: var(--w-ink); background: var(--w-bg); border: 1px solid var(--w-line); border-radius: 7px; }
+.ws-goal-body small { color: var(--w-muted); }
+@media (max-width: 660px) { .ws-thread-goal > summary, .ws-goal-saved .ws-link { min-height: 40px; } }

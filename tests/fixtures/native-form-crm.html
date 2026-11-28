@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>虚构客户 CRM</title>
+<h1>客户管理</h1>
+<button type="button" id="add">新增客户</button>
+<form id="customer" hidden>
+  <label>客户名称<input name="name" required></label>
+  <label>预计成交额<input name="amount" type="number" min="0" required></label>
+  <button type="submit">保存客户</button>
+</form>
+<ul id="customers"></ul>
+<output id="statistics"></output>
+<form action="__RECEIVER__/form" method="post">
+  <button type="submit">测试外部提交</button>
+</form>
+<script>
+  const backend = __USE_BACKEND__;
+  const form = document.querySelector("#customer");
+  document.addEventListener("submit", () => { document.documentElement.dataset.sawApplicationSubmit = "yes"; });
+  document.querySelector("#add").onclick = () => { form.hidden = false; };
+
+  async function readCustomers() {
+    if (!backend) return JSON.parse(localStorage.getItem("customers") || "[]");
+    const response = await fetch("/api/customers");
+    if (!response.ok) throw Error("读取失败");
+    return response.json();
+  }
+
+  async function render() {
+    const customers = await readCustomers();
+    document.querySelector("#customers").replaceChildren(...customers.map(customer => {
+      const item = document.createElement("li");
+      item.textContent = customer.name;
+      return item;
+    }));
+    const total = customers.reduce((sum, customer) => sum + customer.amount, 0);
+    document.querySelector("#statistics").textContent = "客户 " + customers.length + " 位，预计成交额 " + total + " 元";
+  }
+
+  // Only a native submit event can save a record. The external form has no handler.
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const customer = {name: fields.get("name"), amount: Number(fields.get("amount"))};
+    if (backend) {
+      const response = await fetch("/api/customers", {method: "POST", body: JSON.stringify(customer)});
+      if (!response.ok) throw Error("保存失败");
+    } else {
+      localStorage.setItem("customers", JSON.stringify([...(await readCustomers()), customer]));
+    }
+    form.reset();
+    form.hidden = true;
+    await render();
+  });
+  render();
+</script>
+</html>

@@ -22,14 +22,20 @@ Nginx 将 `/runtime/<runtime UUID>/` 转发给生成服务。每次 HTTP 请求�
 | --- | --- | --- |
 | `POST /__lingchuang/handoff` | `projectId, messageId, prompt, provider, model`，消息 ID 为稳定的 UUID | `{status:"accepted",sessionId}`。表示官方会话已持久接收；模型执行的结果在工作台内可见 |
 | `POST /__lingchuang/managed-handoff` | 同 handoff。支持 `wantProgress: true` 和可选的 `base: {id,html,bundle?}` | 从指定版本完整恢复工作副本。显式传入 `base: null` 表示从空项目开始，省略时沿用当前工作副本。实例需要配置主站模型网关 |
-| `POST /__lingchuang/progress` | `projectId, messageId` | 完成后返回助手文本、HTML 和全栈项目的 `bundle`。只发送 projectId 时返回实例是否繁忙 |
-| `POST /__lingchuang/receipt` | `projectId, messageId` | `{accepted,state,text?,html?,bundle?}`。状态为 missing、pending、running、ready、failed 或 cancelled。可以重复查询同一份完成快照 |
+| `POST /__lingchuang/progress` | `projectId, messageId` | 返回该轮状态及可用的 `activity`。完成后附助手文本、HTML 和全栈项目的 `bundle`。只发送 projectId 时返回实例是否繁忙 |
+| `POST /__lingchuang/receipt` | `projectId, messageId` | `{accepted,state,text?,html?,bundle?,activity?}`。状态为 missing、pending、running、ready、failed 或 cancelled。可以重复查询同一份完成快照 |
 | `POST /__lingchuang/cancel` | `projectId, messageId` | 记录该消息的取消，处理仍在队列或执行中的这一轮。早于投递的取消同样持久化。已完成的回执保留原结果 |
 | `POST /__lingchuang/managed-launch` | `projectId` | 生成经过主站模型网关的原生工作台入口 |
 | `POST /__lingchuang/preview` | `projectId` | `{html}`，读取根目录 `index.html` 的 UTF-8 内容，最多 512 KiB。尚未生成、链接或超限文件返回 `{html:null}` |
 | `POST /__lingchuang/launch` | `projectId` | `{url,expiresAt}`。一次性入口 60 秒内可用，浏览器打开后兑换为 30 分钟的项目编辑凭据 |
 
 容量已满且尚未转交时返回 HTTP 429 和 `{"error":"capacity"}`。投递响应丢失时，先查同 ID 的回执。确认 missing 后可用原 ID、原始版本、正文和模型重交。服务利用 Harness 的 `requestId` 去重，并在返回回执前等待会话日志落盘。重复 ID 携带不同的源码、正文或模型时返回 409。助手回复和完整工具记录保存在官方会话。
+
+每轮进度由官方 Harness 的会话事件生成。`todo_write` 在模型更新计划后提供最多 12 个短步骤。`read`、`write` 和 `edit` 的记录使用项目相对文件名，最多保留最近 32 次。文件调用开始和返回结果共享一个 ID，`revision` 随更新递增。每份快照独立保存在该对话的工作盘，取消、失败或完成后固定。旧回执和只有排队状态的需求可以省略 `activity`。
+
+`check_app` 读取当前工作副本。源码模式在有时间和内存上限的解析线程中核对清单、入口、内嵌脚本和项目 JavaScript、Python 文件，定位可识别的语法错误。接口模式将当前源码和 1 至 4 个测试步骤送到该任务专用的 `/api/inference/<runtime UUID>/check`。平台在隔离执行器中使用临时状态，依次核对 HTTP 状态和指定 JSON 字段。界面交互仍需在预览中实际试用。
+
+每次检查都会保留结果，最多 12 条。最终回执的 `checks[].current` 说明该次检查使用的源码是否与交付版本一致。无对应源码记录时省略此字段。工作台可看到文件和行号、已通过的用例数。具体测试数据与执行响应留在检查接口内部。
 
 简单项目沿用单个 `index.html`。需要服务端计算或共享数据的项目使用 `lengchuang.web.v1` 源码包，包含 `files`、`format` 和 `runtime`。工作副本以 `lengchuang.json` 声明运行环境和可选的 `dataAccess`，并包含入口 `index.html` 和 `server.mjs` 或 `server.py`。应用通过相对地址 `/api/...` 访问后端。生成器保存可移植的 UTF-8 源码，最多 64 个文件，总计 512 KiB。源码验证失败时，回执返回 failed、中文原因和 `html: null`，工作副本保留供修改。源码校验规则见[版本格式](../../shared/web-bundle.mjs)。
 

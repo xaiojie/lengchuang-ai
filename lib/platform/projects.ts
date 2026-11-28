@@ -8,6 +8,9 @@ import { ApiError, readObject, reply } from "./http";
 import { PROVIDER_LABELS } from "./model-key";
 import { ensureVisitor, requestTokenHash } from "./sessions";
 import { ensureDefaultThread, type ProjectThread } from "./threads";
+import { sanitizeActivity } from "@/shared/job-activity.mjs";
+import { getTurnUsage } from "./usage-cost";
+import { readThreadGoal } from "./thread-goal";
 
 interface Turn { prompt: string; requestId: string; selection?: ModelSelection }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
@@ -40,8 +43,9 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
   const jobId = crypto.randomUUID();
   await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
     .bind(id, projectId, threadId, turn.prompt, turn.requestId, at).run();
-  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,provider,model,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?)")
-    .bind(jobId, projectId, threadId, id, selected.provider, selected.model, at, at).run();
+  const goal = await readThreadGoal(tx, projectId, threadId, true);
+  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,provider,model,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?)")
+    .bind(jobId, projectId, threadId, id, selected.provider, selected.model, JSON.stringify(goal), at, at).run();
   return jobId;
 }
 
@@ -121,13 +125,21 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
   const since = queueStart();
   const messages = await tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
     WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all();
+  const saved = await tx.prepare(`SELECT id AS jobId,message_id AS messageId,status,activity_snapshot AS snapshot
+    FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=? AND activity_snapshot IS NOT NULL
+    ORDER BY seq`).bind(projectId,id).all<{ jobId: string; messageId: string; status: string; snapshot: string }>();
+  const activities = saved.results.flatMap(({ snapshot, ...job }) => {
+    const activity = sanitizeActivity(JSON.parse(snapshot));
+    return activity && (activity.plan.length || activity.events.length || activity.checks?.length) ? [{ ...job, activity }] : [];
+  });
   const latest = await tx.prepare(taskFields + " ORDER BY j.seq DESC LIMIT 1").bind(projectId,id).first<TaskRow>();
   const active = await tx.prepare(taskFields + ` AND j.created_at>=? AND (
     j.status IN ('queued','running','waiting_key','cancelling') OR
     (j.status='failed' AND j.started_at IS NULL AND j.detail LIKE '请在个人中心配置 % 密钥，或请管理员配置同一供应商后重新发送。'))
     ORDER BY j.seq`).bind(projectId,id,since).all<TaskRow>();
   const positions = active.results.some((job) => job.status === "queued") ? await queuePositions(tx, id) : new Map<string, number>();
-  return {messages: messages.results, task: latest ? viewTask(latest,since,positions) : null,
+  const usage = await getTurnUsage(tx, projectId, id);
+  return {messages: messages.results, activities, usage, task: latest ? viewTask(latest,since,positions) : null,
     tasks: active.results.map((row) => viewTask(row,since,positions)).filter((task) => task.status !== "failed")};
 }
 
@@ -160,7 +172,8 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         project.updatedAt = at;
       }
     }
-    return {project: {...summary(project), provider: thread.provider, model: thread.model}, thread, submittedTaskId, ...await turnHistory(tx,thread)};
+    return {project: {...summary(project), provider: thread.provider, model: thread.model}, thread, submittedTaskId,
+      goal: await readThreadGoal(tx, id, thread.id), ...await turnHistory(tx,thread)};
   });
 }
 

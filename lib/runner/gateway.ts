@@ -21,6 +21,7 @@ import { ApiError } from "@/lib/platform/http";
 import { projectToken } from "./project-token";
 import { submittedBundle, readBundle } from "@/lib/platform/version-source";
 import type { WebBundle } from "@/shared/web-bundle.mjs";
+import { sanitizeActivity } from "@/shared/job-activity.mjs";
 
 const encoder = new TextEncoder();
 function instance(projectId: string) {
@@ -68,6 +69,7 @@ interface Receipt {
   accepted?: boolean;
   html?: string;
   bundle?: unknown;
+  activity?: unknown;
   text?: string;
 }
 type Target = NonNullable<ReturnType<typeof instance>>;
@@ -99,13 +101,13 @@ async function deliver(db: PlatformDatabase, job: Job) {
   try {
     const material = await db
       .prepare(
-        `SELECT m.content,j.created_at AS createdAt,v.html FROM jobs j
+        `SELECT m.content,j.created_at AS createdAt,j.goal_snapshot AS goalSnapshot,v.html FROM jobs j
       JOIN messages m ON m.id=j.message_id AND m.project_id=j.project_id
       LEFT JOIN versions v ON v.project_id=j.project_id AND v.id=j.base_version_id
       WHERE j.id=? AND j.status='running'`,
       )
       .bind(job.id)
-      .first<{ content: string; createdAt: string; html: string | null }>();
+      .first<{ content: string; createdAt: string; html: string | null; goalSnapshot: string | null }>();
     if (!material) return;
     logTask("generation.start", job, {
       waitMs: Math.max(0, Date.parse(job.updatedAt) - Date.parse(material.createdAt)),
@@ -113,6 +115,7 @@ async function deliver(db: PlatformDatabase, job: Job) {
     const res = await runnerPost(target, job.threadId, target.managedModel ? "managed-handoff" : "handoff", {
       messageId: job.messageId,
       prompt: material.content,
+      ...(material.goalSnapshot && {goal: JSON.parse(material.goalSnapshot)}),
       provider: job.provider,
       model: job.model,
       wantProgress: true,
@@ -142,6 +145,17 @@ async function deliver(db: PlatformDatabase, job: Job) {
   }
 }
 
+async function saveActivity(db: PlatformDatabase, job: Job, receipt: Receipt) {
+  const activity = sanitizeActivity(receipt.activity);
+  if (!activity || activity.revision <= job.activityRevision) return;
+  // A delayed progress reply must not replace a newer revision, reopen a terminal
+  // job or refresh the dispatch lease (updated_at).
+  await db.prepare(`UPDATE jobs SET activity_revision=?,activity_snapshot=?
+    WHERE id=? AND project_id=? AND message_id=? AND COALESCE(thread_id,project_id)=?
+      AND activity_revision<? AND status IN ('running','cancelling')`)
+    .bind(activity.revision, JSON.stringify(activity), job.id, job.projectId, job.messageId, job.threadId, activity.revision).run();
+}
+
 async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
   const at = new Date().toISOString();
   const finished = await db.transaction(async (tx) => {
@@ -152,6 +166,7 @@ async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
       .bind(job.id)
       .first<{ status: string; detail: string | null }>();
     if (!row || !["running", "cancelling"].includes(row.status)) return null;
+    await saveActivity(tx, job, receipt);
     const cancelled = receipt.state === "cancelled";
     const timeout = cancelled && row.detail === expired;
     let status = receipt.state === "ready" ? "ready" : cancelled && !timeout ? "cancelled" : "failed";
@@ -268,11 +283,13 @@ async function reconcileJob(db: PlatformDatabase, job: Job) {
       return;
     }
     if (receipt?.accepted && (receipt.state === "running" || receipt.state === "pending")) {
+      await saveActivity(db, job, receipt);
       await setDeliveryState(db, job, "running", tracked);
       return;
     }
   }
   if (receipt && ["ready", "failed", "cancelled"].includes(receipt.state || "")) await finish(db, job, receipt);
+  else if (receipt?.state === "running" || receipt?.state === "pending") await saveActivity(db, job, receipt);
 }
 
 export async function synchronizeJobs(db: PlatformDatabase, threadId?: string) {

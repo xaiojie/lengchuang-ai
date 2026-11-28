@@ -26,8 +26,8 @@ if [[ $service == web ]]; then
   cp db/mysql/*.sql "$tmp/app/db/mysql/"
   cp scripts/verify-server-backup.sh "$tmp/app/scripts/"
 else
-  cp shared/web-bundle.mjs "$tmp/"
-  for file in Dockerfile .dockerignore package.json package-lock.json start.mjs profile.mjs project.mjs source.mjs access.mjs models.json local-broker.mjs editor-proxy.mjs isolated-units.mjs unit-entry.mjs; do
+  cp shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs "$tmp/"
+  for file in Dockerfile .dockerignore package.json package-lock.json start.mjs profile.mjs project.mjs source.mjs access.mjs activity.mjs check-app.mjs source-check.mjs models.json local-broker.mjs editor-proxy.mjs isolated-units.mjs unit-entry.mjs; do
     cp "services/harness/$file" "$tmp/"
   done
 fi

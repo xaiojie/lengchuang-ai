@@ -267,7 +267,7 @@ test("mobile queues, cancels and explicitly resumes the original job after its v
   await page.getByLabel("补充需求").fill("排队中的第二项"); await button(page,"发送").click();
   const second=page.locator(".ws-task").filter({hasText:"排队中的第二项"}); await button(second,"取消任务").click();
   await page.getByText("任务已取消",{exact:true}).waitFor();
-  job.status="running"; await page.reload(); await page.getByText("正在生成网页",{exact:true}).waitFor();
+  job.status="running"; await page.reload(); await page.getByText("正在开发应用",{exact:true}).waitFor();
   await button(page,"取消任务").click(); await page.getByText("正在取消任务",{exact:true}).waitFor();
   job.status="cancelled"; await page.reload();
   await page.getByText("任务已取消",{exact:true}).waitFor();

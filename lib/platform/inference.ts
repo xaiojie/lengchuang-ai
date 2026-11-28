@@ -6,6 +6,7 @@ import { queueStart } from "@/lib/runner/eligibility";
 import { ApiError, readObject, withApi } from "./http";
 import { emptyUsage, measureJson, meteredStream, type MeasuredUsage } from "./inference-meter";
 import { platformKey, projectModelKey } from "./model-key";
+import { priceUsage, readRateCard } from "./usage-cost";
 
 const upstreams: Record<Provider, string> = {
   deepseek: "https://api.deepseek.com/anthropic/v1/messages",
@@ -108,17 +109,24 @@ export function inference(request: Request, runtimeId: string, provider: string)
     const usageId = crypto.randomUUID();
     const started = new Date().toISOString();
     const jobId = choice.status === "running" && turn !== "native" ? choice.jobId : null;
+    // Capture the owner, turn, credential source and tariff before forwarding. A late stream cannot switch them.
+    const rates = readRateCard(provider, choice.model);
+    await db.prepare(`INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
+      VALUES(?,?,?,?,?,?,?,'pending',?,'pending',?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
+      personal ? "personal" : "platform", started, rates ? JSON.stringify(rates) : null).run();
     let upstreamStatus: number|null = null;
-    const record = async (success: boolean, usage: MeasuredUsage) => {
+    const record = async (success: boolean, usage: MeasuredUsage, finalUsage = success) => {
       const failure = success ? null : request.signal.aborted ? "cancelled" : upstreamStatus===429 ? "rate_limit"
         : upstreamStatus===401 || upstreamStatus===403 ? "credentials" : upstreamStatus===402 ? "credit"
         : upstreamStatus===null ? "network" : upstreamStatus>=400 ? "provider" : "response";
-
-      await db.prepare(`INSERT INTO model_usage
-        (id,project_id,thread_id,job_id,provider,model,key_source,status,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,created_at,upstream_status,failure_kind)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
-        personal ? "personal" : "platform", success ? "success" : "failure", usage.inputTokens,
-        usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, started, upstreamStatus, failure).run();
+      // A completed refusal can still return billable tokens. A failed call with no established charge
+      // must never appear as a verified zero-cost call.
+      const quote = priceUsage(rates, usage, finalUsage);
+      const cost = !success && quote.costCny === "0" ? {state: "incomplete", costCny: null} : quote;
+      await db.prepare(`UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,
+        upstream_status=?,failure_kind=?,pricing_state=?,cost_cny=? WHERE id=? AND status='pending'`)
+        .bind(success ? "success" : "failure", usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
+          upstreamStatus, failure, cost.state, cost.costCny, usageId).run();
     };
     let upstream: Response;
     try {
@@ -144,7 +152,7 @@ export function inference(request: Request, runtimeId: string, provider: string)
       throw new ApiError(502, "模型供应商的响应中断。");
     }
     const measured = measureJson(bytes, protocol);
-    await record(upstream.ok && measured.success, measured.usage);
+    await record(upstream.ok && measured.success, measured.usage, upstream.ok && measured.finalUsage);
     if (!upstream.ok || !measured.success) {
       const status = [400, 401, 402, 403, 413, 429].includes(upstream.status) ? upstream.status : 502;
       console.warn(JSON.stringify({event:"inference.failure",project:projectId,thread:runtimeId,task:jobId,provider,status}));

@@ -228,6 +228,58 @@ test("a saved turn reaches the configured runner without a browser visiting the 
   await checkDelivery(prompts[1]);
 });
 
+test("public job activity follows its private turn through polling, out-of-order receipts and completion", async t => {
+  const plan = [{text:"实现客户登记",status:"active"}];
+  const event = {id:7,kind:"write",path:"index.html",status:"running"};
+  let polls = 0;
+  let receipt = {state:"running",activity:{revision:2,plan,events:[{...event, arguments:"private tool text"}],
+    thinking:"private reasoning"}};
+  const {call, db} = await fixture(t, {
+    bindings:{DSH_ORIGIN_TEMPLATE:"https://{projectId}.runner.example",DSH_PROJECT_SECRET:"fixture-activity".repeat(4)},
+    outboundService:async request => {
+      if (new URL(request.url).pathname.endsWith("/handoff")) {
+        return Response.json({status:"accepted",sessionId:"fixture",progress:true});
+      }
+      polls++;
+      return Response.json(receipt);
+    },
+  });
+  const first = await call("/api/projects",{body:{prompt:"制作客户登记",requestId:crypto.randomUUID()},status:201});
+  const path = "/api/projects/"+first.data.project.id;
+  const cookie = first.cookie;
+  async function until(condition) {
+    const limit = Date.now()+20_000;
+    do {
+      await synchronizeJobs(db,first.data.project.id);
+      const detail = (await call(path,{cookie})).data;
+      if (condition(detail)) return detail;
+      await delay(80);
+    } while (Date.now()<limit);
+    assert.fail("activity did not reach the expected revision");
+  }
+  const running = await until(detail => detail.activities[0]?.activity.revision === 2);
+  const identity = {jobId:running.task.id,messageId:running.messages[0].id};
+  const publicSnapshot = {revision:2,plan,events:[event]};
+  assert.deepEqual(running.activities,[{...identity,status:"running",activity:publicSnapshot}]);
+  const before = polls;
+  receipt = {state:"running",activity:{revision:1,plan:[],events:[]}};
+  const afterStale = await until(() => polls >= before+2);
+  assert.deepEqual(afterStale.activities,running.activities);
+
+  const final = {revision:3,plan:[{...plan[0],status:"done"}],events:[{...event,status:"done"}]};
+  receipt = {state:"ready",text:"生成完成",html:"<main>客户登记</main>",activity:final};
+  const ended = await until(detail => detail.task.status === "ready");
+  assert.deepEqual(ended.activities,[{...identity,status:"ready",activity:final}]);
+  assert.equal(ended.messages.at(-1).id,identity.jobId);
+  delete process.env.DSH_ORIGIN_TEMPLATE;
+  await call(path+"/messages",{cookie,body:{prompt:"加筛选",requestId:crypto.randomUUID()}});
+  assert.deepEqual((await call(path,{cookie})).data.activities,ended.activities);
+  const branch = await call(path+"/threads",{cookie,body:{title:"另一个方案",baseVersionId:null,requestId:crypto.randomUUID()},status:201});
+  assert.deepEqual((await call(path+"?thread="+branch.data.thread.id,{cookie})).data.activities,[]);
+  const other = (await call("/api/session")).cookie;
+  await call(path,{cookie:other,status:404});
+});
+
 test("import and edit private drafts, publish a snapshot, restore without changing the public version", async t => {
   const {call}=await fixture(t);
   const guest=(await call("/api/session")).cookie;
@@ -360,9 +412,20 @@ test("multiple provider keys are independent; usage and project filters are rest
     .bind(crypto.randomUUID(),id,"zai","glm-4.7","personal","success",null,0,new Date().toISOString()).run();
   const report=(await call("/api/account/usage?projectId="+id,{cookie:account})).data.usage;
   assert.equal(report.length,1);assert.equal(report[0].outputTokens,0);assert.equal(report[0].inputTokens,null);
+  assert.equal(report[0].costCny,null);
+  const path="/api/projects/"+id, jobId=(await call(path,{cookie:account})).data.task.id;
+  const usageId=crypto.randomUUID(), amount="0.000000000001";
+  await db.prepare(`INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,input_tokens,
+    output_tokens,cache_read_tokens,cache_write_tokens,pricing_state,cost_cny,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(usageId,id,id,jobId,"deepseek","deepseek-flash","personal","success",1,0,2,0,"priced",amount,new Date().toISOString()).run();
+  const attached=(await call("/api/account/usage?projectId="+id+"&thread="+id,{cookie:account})).data.usage.find(row=>row.id===usageId);
+  assert.deepEqual([attached.inputTokens,attached.totalInputTokens,attached.cacheReadTokens,attached.pricingState,attached.costCny],[1,"3",2,"priced",amount]);
+  const turn=(await call(path,{cookie:account})).data.usage[jobId];
+  assert.equal(turn.calls,1);assert.equal(turn.inputTokens,"3");assert.equal(turn.personal.costCny,amount);assert.equal(turn.platform,null);
   const outsider=(await call("/api/auth/register",{body:{email:"viewer@example.test",password:"another-password"},status:201})).cookie;
   assert.equal((await call("/api/account/usage",{cookie:outsider})).data.usage.length,0);
   await call("/api/account/usage?projectId="+id,{cookie:outsider,status:404});
+  await call(path+"?thread="+id,{cookie:outsider,status:404});
   await call("/api/account/usage",{status:401});
 });
 
@@ -614,6 +677,60 @@ test("two owners develop eight isolated conversations with two fair slots, durab
   assert.equal((await call(path+"/versions"+query,{cookie:own})).data.publication.versionId,second.head);
 });
 
+test("active jobs verify backend business assertions using only disposable state", async t => {
+  const secret = "generation-check-fixture".repeat(3);
+  const {call, db} = await fixture(t,{bindings:{DSH_PROJECT_SECRET:secret}});
+  const created = await call("/api/projects",{body:{prompt:"生成客户统计",requestId:crypto.randomUUID()},status:201});
+  const thread = created.data.project.id, job = (await call("/api/projects/"+thread,{cookie:created.cookie})).data.task;
+  const route = "/api/inference/"+thread+"/check";
+  const signing = createHmac("sha256",secret).update("lingchuang-harness:"+thread).digest("hex");
+  const token = createHmac("sha256",signing).update("lingchuang-inference/v1").digest("hex");
+  const headers = {Authorization:"Bearer "+token,"x-lingchuang-turn":job.messageId};
+  const bundle = runtime => ({format:"lengchuang.web.v1", runtime, files:{
+    "index.html":"<main>客户统计</main>","lengchuang.json":JSON.stringify({format:"lengchuang.web.v1",runtime}),
+    ...(runtime === "node" ? {"server.mjs":`export default (r,s) => r.method === 'POST'
+      ? {status:201,body:true,state:{count:(s.count||0)+1}} : {status:200,body:{count:s.count||0}}`} :
+      {"server.py":`def handle(r,s):
+    if r["method"] == "POST":
+        return {"status":201,"body":True,"state":{"count":s.get("count",0)+1}}
+    return {"status":200,"body":{"count":s.get("count",0)}}`}),
+  }});
+  const read = count => ({method:"GET",path:"/api/customers",expectStatus:200,expect:{at:["count"],equals:count}});
+  const body = {bundle:bundle("node"),cases:[{method:"POST",path:"/api/customers",expectStatus:201},read(1)]};
+  await call(route,{cookie:created.cookie,body,status:403});
+  await call(route,{headers,body,status:409});
+  await db.prepare("UPDATE jobs SET status='running' WHERE id=?").bind(job.id).run();
+  await call(route,{headers:{...headers,"x-lingchuang-turn":crypto.randomUUID()},body,status:409});
+  await call(route,{headers,body:{...body,cases:[{...read(0),path:"https://example.invalid/api/customers"}]},status:400});
+  const original = process.env.LC_APP_EXECUTOR_SOCKET;
+  const socket = process.env.LC_TEST_EXECUTOR_SOCKET;
+  if (!socket) {
+    const {createServer} = await import("node:http");
+    const path = "/tmp/lc-test-check-"+crypto.randomUUID()+".sock";
+    const server = createServer(async (req,res) => {
+      const chunks=[]; for await (const chunk of req) chunks.push(chunk);
+      const {request,state} = JSON.parse(Buffer.concat(chunks).toString());
+      const result = request.method === "POST" ? {status:201,body:true,state:{count:(state.count??0)+1}} :
+        {status:200,body:{count:state.count??0}};
+      res.end(JSON.stringify(result));
+    });
+    await new Promise((resolve,reject) => server.once("error",reject).listen(path,resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    process.env.LC_APP_EXECUTOR_SOCKET = path;
+  } else process.env.LC_APP_EXECUTOR_SOCKET = socket;
+  t.after(() => { if (original) process.env.LC_APP_EXECUTOR_SOCKET=original; else delete process.env.LC_APP_EXECUTOR_SOCKET; });
+  for (const runtime of ["node","python"]) {
+    const source = bundle(runtime);
+    assert.deepEqual((await call(route,{headers,body:{...body,bundle:source}})).data,{ok:true,code:"ok",passed:2,total:2});
+    const mismatch = await call(route,{headers,body:{bundle:source,cases:[read(1)]}});
+    assert.deepEqual(mismatch.data,{ok:false,code:"assertion",passed:0,total:1});
+  }
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM app_states WHERE project_id=?").bind(thread).first("n"),0);
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM app_requests WHERE project_id=?").bind(thread).first("n"),0);
+  await db.prepare("UPDATE jobs SET status='cancelled' WHERE id=?").bind(job.id).run();
+  await call(route,{headers,body,status:409});
+});
+
 test("full-stack versions, conditional publication, isolated data, racing writes and request replay", async t => {
   const {createServer} = await import("node:http");
   const {call} = await fixture(t);
@@ -700,4 +817,9 @@ test("full-stack versions, conditional publication, isolated data, racing writes
   const htmlOnly = (await call(versions,{cookie:account,body:{action:"save",base:privateVersion,html:"<p>编辑首页</p>"}})).data;
   assert.ok(htmlOnly.version);
   assert.equal((await call(versions,{cookie:account})).data.bundle.files["server.py"],"fixture backend");
+});
+
+test("thread goals preserve the original request, isolate branches and freeze queued handoffs", async t => {
+  const {threadGoalCheck} = await import("./thread-goal-check.mjs");
+  await threadGoalCheck(t, fixture);
 });
