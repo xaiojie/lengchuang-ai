@@ -26,7 +26,7 @@ if [[ $service == web ]]; then
   cp db/mysql/*.sql "$tmp/app/db/mysql/"
   cp scripts/verify-server-backup.sh "$tmp/app/scripts/"
 else
-  cp shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs "$tmp/"
+  cp shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs shared/browser-check.mjs "$tmp/"
   for file in Dockerfile .dockerignore package.json package-lock.json start.mjs profile.mjs project.mjs source.mjs access.mjs activity.mjs check-app.mjs source-check.mjs models.json local-broker.mjs editor-proxy.mjs isolated-units.mjs unit-entry.mjs; do
     cp "services/harness/$file" "$tmp/"
   done
@@ -35,7 +35,10 @@ dest="$base/releases/$tag/$service"
 ssh -o BatchMode=yes "$target" "set -eu; docker_name='lengchuang-${service}:${tag}'; if docker image inspect \"\$docker_name\" >/dev/null 2>&1; then echo 'Choose a new release tag or activate the existing image.' >&2; exit 1; fi; install -d -m 700 '$base/deploy' '$base/releases/$tag'; mkdir -m 700 '$dest'"
 rsync -a deploy/ "$target:$base/releases/$tag/deploy/"
 if [[ $service == web ]]; then
-  ssh -o BatchMode=yes "$target" "install -d -m 700 '$base/releases/$tag/services/app-runtime'"
+  ssh -o BatchMode=yes "$target" "install -d -m 700 '$base/releases/$tag/services/app-runtime' '$base/releases/$tag/services/browser-runtime' '$base/releases/$tag/shared' '$base/releases/$tag/public'"
+  rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' services/browser-runtime/ "$target:$base/releases/$tag/services/browser-runtime/"
+  rsync -a shared/browser-check.mjs "$target:$base/releases/$tag/shared/"
+  rsync -a public/lc-app-frame-v1.js "$target:$base/releases/$tag/public/"
   rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' services/app-runtime/ "$target:$base/releases/$tag/services/app-runtime/"
 fi
 if [[ $service == runner-vm ]]; then
@@ -48,7 +51,7 @@ fi
 rsync -az "$tmp/" "$target:$dest/"
 # Determine image name and Dockerfile path per service type
 if [[ $service == runner-vm ]]; then
-  ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=1280m --cpu-period=100000 --cpu-quota=150000 -f '$base/releases/$tag/services/runner-vm/Dockerfile' -t 'lengchuang-runner-vm:$tag' '$base/releases/$tag' >'$base/releases/$tag/runner-vm-build.log' 2>&1 || { tail -20 '$base/releases/$tag/runner-vm-build.log'; exit 1; }"
+  ssh -o BatchMode=yes "$target" "set -eu; LC_RUNNER_VM_DIR='$base/releases/$tag/vm-build' LC_RUNNER_VM_IMAGE='lengchuang-runner-vm:$tag' bash '$base/releases/$tag/deploy/runner-vm.sh' build >'$base/releases/$tag/runner-vm-build.log' 2>&1 || { tail -20 '$base/releases/$tag/runner-vm-build.log'; exit 1; }"
 else
   ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=850m --cpu-period=100000 --cpu-quota=150000 -t 'lengchuang-$service:$tag' '$dest' >'$base/releases/$tag/$service-build.log' 2>&1 || { tail -20 '$base/releases/$tag/$service-build.log'; exit 1; }"
 fi

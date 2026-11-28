@@ -83,3 +83,25 @@ deploy/release.sh runner 20261127-02
 MySQL 迁移 0004 和 0005 增加作品源码、业务数据、重复写入回执和项目写入锁。原有 HTML 继续单独保存在 `versions.html`。写入回执保留 24 小时，同一访客以相同请求标识重试时能取回原结果。默认每项目最多 2048 个数据空间及 16 MiB 状态，另有最多 4096 条、合计 16 MiB 的当天回执。前端只收到作品自己选择返回的 JSON。预览、版本历史和公开作品各自选取数据空间。
 
 首次升级前可用原来的只读服务保持静态作品在线。全栈版启用后，运行 `deploy/app-standby.sh <已经验证的主站标签>` 准备 18757 上的备用服务，再建立 `config/web-apps-live` 标记。备用账号可以读取执行所需的源码，写入权限集中在成品自己的数据、回执和锁表。更新期间，`public-window.sh enter` 继续转发公开网页、网页运行脚本和已发布作品的后端接口。先确认到达平台的生成任务已经收尾，再切换生成器和主站。恢复服务时运行 `public-window.sh leave`。主站和生成器的兼容镜像都带有 `io.lengchuang.web-apps=v1` 标记。
+
+## 云端浏览器验收
+
+生成器通过本轮任务的专用网关提交当前源码、屏幕尺寸和操作步骤。主站用正式作品的渲染函数生成页面，通过 `LC_BROWSER_EXECUTOR_SOCKET` 交给私有服务。每次验收启动一台离线 Linux 虚拟机，使用新浏览器和空的临时业务数据。后端请求只携带本轮源码，经过作品执行器运行 Node.js 或 Python。浏览器关闭后释放这份状态。取消任务、超时或失去连接时，网关丢弃迟到的回执并中止对应执行。
+
+服务器需要 Linux KVM 和 Docker。先用 `deploy/app-runtime.sh` 启动一个专供验收的后端执行器，再执行下列命令。两项服务各自绑定私有 Unix socket。示例使用私有站目录，应用执行器的目录应与实际启动配置相符。
+
+```sh
+export LC_BROWSER_DIR=/srv/lengchuang-ai/staging/browser-runtime
+export LC_BROWSER_APP_SOCKET_DIR=/srv/lengchuang-ai/staging/browser-runtime/app/socket
+export LC_BROWSER_IMAGE=lengchuang-browser:staging-v1
+export LC_BROWSER_NAME=lc-browser-staging
+bash deploy/browser-runtime.sh build
+bash deploy/browser-runtime.sh start
+bash deploy/browser-runtime.sh smoke
+```
+
+主站只读挂载 `$LC_BROWSER_DIR/socket` 并设置 `LC_BROWSER_EXECUTOR_SOCKET=/run/lc-browser/browser.sock`。单个检查服务同时执行一项，独立虚拟机超时后回收，名额已占用时返回忙碌。主站对并行与每分钟请求数另设全局和账号限额。生成器收到的结果只包含尺寸、通过步数和固定失败原因。工作台将结果绑定到受测源码，修改后的作品要重新检验。手机布局检查测量页面横向溢出，其他视觉要求仍由用户在预览中核对。
+
+验收专用的后端执行器在冷启动时偶尔会返回暂不可用。云浏览器收到完整的执行器忙碌或不可用回执后，用同一份临时业务状态最多重试两次。作品自己返回的 HTTP 状态会直接交给页面，连接丢失或执行超时会结束本次检查。工作台显示中断前完成的步数，生成器可在原版本上重新检查。
+
+正式配置使用 `/srv/lengchuang-ai/browser-runtime/socket`。升级时分别构建主站和生成器，使用通过私有验收的浏览器镜像，并为浏览器指定专用后端执行器。镜像和启动器可以从主站发布目录重新构建。工作台的目标、用量和执行记录使用 MySQL 迁移 0006 与 0007。

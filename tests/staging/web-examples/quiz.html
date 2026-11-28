@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>天文小测验</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#111c35;color:#edf3ff;font:18px/1.65 system-ui,sans-serif}main{max-width:38rem;margin:9vh auto;padding:1.5rem}h1{font-size:clamp(2rem,6vw,3rem);line-height:1.2}button{display:block;width:100%;margin:.7rem 0;padding:.8rem 1rem;background:#203251;color:inherit;border:1px solid #7799c7;border-radius:.7rem;font:inherit;text-align:left}button:focus-visible{outline:3px solid #a3dfeb}
+</style>
+<main><h1>天文小测验</h1><h2 id="prompt"></h2><div id="choices"></div></main>
+<script>
+  const questions = [
+    {title:"太阳系最大的行星是哪一颗？", choices:["木星","地球"], answer:"木星"},
+    {title:"月球围绕哪颗行星公转？", choices:["地球","火星"], answer:"地球"}
+  ];
+  let index = 0, score = 0;
+  const title = document.querySelector("#prompt"), list = document.querySelector("#choices");
+  function button(label, action) {
+    const item = document.createElement("button");
+    item.textContent = label; item.onclick = action; list.append(item);
+  }
+  function show() {
+    list.replaceChildren();
+    const q = questions[index];
+    if (!q) {
+      title.textContent = "答对 " + score + " / " + questions.length + " 题";
+      button("再玩一次", () => {index = 0; score = 0; show();});
+      return;
+    }
+    title.textContent = q.title;
+    q.choices.forEach(choice => button(choice, () => {
+      if (choice === q.answer) score++;
+      index++; show();
+    }));
+  }
+  show();
+</script></html>

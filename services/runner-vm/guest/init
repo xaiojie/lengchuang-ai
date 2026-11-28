@@ -41,4 +41,4 @@ export DSH_TELEMETRY_MODE=DISABLED
 export NARB_DISABLE_NATIVE_CACHE=1
 export NODE_ENV=production
 
-exec /usr/bin/node /opt/lingchuang/vm-guest.mjs
+exec /usr/local/bin/node /opt/lingchuang/vm-guest.mjs

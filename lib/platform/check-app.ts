@@ -4,6 +4,7 @@ import { allowsInference } from "@/lib/runner/project-token";
 import { MAX_HANDOFF_BYTES } from "@/shared/web-bundle.mjs";
 import { parseAppRequest } from "./app-backend";
 import { executeApp, withRuntimeSlot } from "./app-executor";
+import { checkBrowser } from "./browser-check";
 import { ApiError, readObject, reply } from "./http";
 import { submittedBundle } from "./version-source";
 
@@ -45,12 +46,18 @@ export async function checkApp(db: PlatformDatabase, req: Request, thread: strin
   const turn = req.headers.get("x-lingchuang-turn");
   if (!secret || secret.length < 32 || !uuid.test(thread) || !turn || !uuid.test(turn) ||
       !await allowsInference(secret, thread, token)) throw new ApiError(403, "生成任务凭据无效。");
-  const activeJob = () => db.prepare(`SELECT project_id FROM jobs
-    WHERE message_id=? AND COALESCE(thread_id,project_id)=? AND status='running' AND created_at>=?`)
-    .bind(turn, thread, queueStart()).first<string>("project_id");
-  const project = await activeJob();
-  if (!project) throw new ApiError(409, "这个生成任务已经停止。");
+  const activeJob = () => db.prepare(`SELECT j.id,j.project_id AS project,COALESCE(o.account_id,o.id) AS tenant
+    FROM jobs j JOIN projects p ON p.id=j.project_id JOIN owners o ON o.id=p.owner_id
+    WHERE j.message_id=? AND COALESCE(j.thread_id,j.project_id)=? AND j.status='running' AND j.created_at>=?`)
+    .bind(turn, thread, queueStart()).first<{id: string; project: string; tenant: string}>();
+  const job = await activeJob();
+  if (!job || req.signal.aborted) throw new ApiError(409, "这个生成任务已经停止。");
   const raw = await readObject(req, MAX_HANDOFF_BYTES);
+  if (raw.mode === "browser") return checkBrowser(raw, job.tenant, req.signal, async () => {
+    const current = await activeJob();
+    return current?.id === job.id && current.tenant === job.tenant && current.project === job.project;
+  });
+  if (raw.mode !== undefined && raw.mode !== "api") throw new ApiError(400, "检查模式无效。");
   const bundle = submittedBundle(raw.bundle);
   if (!Array.isArray(raw.cases) || !raw.cases.length || raw.cases.length > 4) throw new ApiError(400, "一次可验收一至四个接口步骤。");
   const cases = raw.cases.map(parseCase);
@@ -64,7 +71,7 @@ export async function checkApp(db: PlatformDatabase, req: Request, thread: strin
     const { method, path, body } = step;
     let result;
     try {
-      result = await withRuntimeSlot(project, viewer, () => executeApp(bundle, { method, path, body, viewer }, state));
+      result = await withRuntimeSlot(job.project, viewer, () => executeApp(bundle, { method, path, body, viewer }, state));
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 502) throw error;
       return reply({ ok:false, code:"execution", passed, total:cases.length });

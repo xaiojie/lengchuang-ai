@@ -144,7 +144,7 @@ test("the live request shows its plan and file activity, then links both immutab
   await current.locator(".ws-activity-toggle").click();
   assert.equal(await files.count(), 0);
   await pin.click(); await files.waitFor();
-  assert.equal(await current.locator(".ws-activity-toggle").evaluate(el => el === document.activeElement), true);
+  await current.locator(".ws-activity-toggle:focus").waitFor();
   if (process.env.ACTIVITY_SCREENSHOT) {
     await mkdir(dirname(process.env.ACTIVITY_SCREENSHOT), {recursive: true});
     await page.getByLabel("补充需求").focus();
@@ -245,4 +245,49 @@ test("a new execution check supersedes completed file activity, and a backend pa
   assert.equal(await page.locator(".ws-current-progress .ws-progress-total").count(), 0);
   data.finish();
   await page.getByText("本版源码检查发现问题，后端检查已通过").waitFor();
+});
+
+test("each width keeps its most recent check on the delivered source beside the backend result", async t => {
+  const data = state();
+  data.active.activity = { revision: 8, plan: [], events: [], checks: [
+    { id: 1, kind: "browser", viewport: "desktop", status: "failed", code: "browser", reason: "missing", passed: 1, total: 5, current: false },
+    { id: 2, kind: "browser", viewport: "desktop", status: "done", code: "ok", passed: 8, total: 8, current: true },
+    { id: 3, kind: "browser", viewport: "mobile", status: "done", code: "ok", passed: 3, total: 3, current: true },
+    { id: 4, kind: "api", status: "done", code: "ok", passed: 2, total: 2, current: true },
+    { id: 5, kind: "browser", viewport: "mobile", status: "failed", code: "browser", reason: "overflow", passed: 4, total: 5, current: true },
+  ] };
+  const {page} = await setup(t, data, true);
+  const current = page.locator(".ws-conversation-turn").filter({hasText: data.job.prompt});
+  const list = current.getByRole("list", {name: "实际检查"});
+  assert.match(await list.getByRole("listitem").nth(0).innerText(), /桌面浏览器[\s\S]*修改前/);
+  assert.match(await list.getByRole("listitem").nth(4).innerText(), /手机浏览器[\s\S]*4\/5[\s\S]*横向溢出/);
+  assert.match(await page.locator(".ws-current-progress").innerText(), /手机浏览器[\s\S]*横向溢出/);
+  data.finish();
+  await versionButton(current, 2).waitFor();
+  const summary = current.locator(".ws-version-checks");
+  assert.match(await summary.innerText(), /桌面浏览器通过/);
+  assert.match(await summary.innerText(), /手机浏览器未通过/);
+  assert.match(await summary.innerText(), /后端.*通过/);
+  assert.doesNotMatch(await summary.innerText(), /手机浏览器通过|找不到控件/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test("older browser checks and earlier successes cannot stand in for a missing or unavailable current run", async t => {
+  const data = state();
+  data.active.activity = { revision: 7, plan: [], events: [], checks: [
+    { id: 1, kind: "browser", viewport: "mobile", status: "done", code: "ok", passed: 8, total: 8, current: false },
+    { id: 2, kind: "browser", viewport: "desktop", status: "done", code: "ok", passed: 6, total: 6, current: true },
+    { id: 3, kind: "browser", viewport: "desktop", status: "failed", code: "unavailable", reason: "runtime", passed: 2, total: 6, current: true },
+  ] };
+  data.finish();
+  const {page} = await setup(t, data);
+  const turn = page.locator(".ws-conversation-turn").filter({hasText: data.job.prompt});
+  const toggle = turn.getByRole("button", {name: /生成过程/});
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  const unavailable = turn.getByRole("list", {name: "实际检查"}).getByRole("listitem").last();
+  assert.match(await unavailable.innerText(), /2\/6[\s\S]*检查服务暂不可用/);
+  const summary = turn.locator(".ws-version-checks");
+  assert.match(await summary.innerText(), /桌面浏览器未能运行/);
+  assert.match(await summary.innerText(), /手机浏览器待检查/);
+  assert.doesNotMatch(await summary.innerText(), /通过/);
 });

@@ -33,14 +33,14 @@ class Fault(Exception):
         self.status = status
 
 
-def qemu_args():
+def qemu_args(memory="320M"):
     if ACCEL not in ("kvm", "tcg"):
         raise RuntimeError("unsupported accelerator")
     return [
         QEMU, "-no-user-config", "-nodefaults", "-machine",
         "microvm,acpi=off,pcie=off,isa-serial=off,usb=off,graphics=off,rtc=on,mem-merge=off",
         "-accel", "kvm" if ACCEL == "kvm" else "tcg,thread=single",
-        "-cpu", "Nehalem-v1", "-smp", "1", "-m", "320M",
+        "-cpu", "Nehalem-v1", "-smp", "1", "-m", memory,
         "-display", "none", "-monitor", "none", "-serial", "none", "-parallel", "none",
         "-nic", "none", "-no-reboot",
         "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
@@ -52,11 +52,11 @@ def qemu_args():
     ]
 
 
-def child_limits():
+def child_limits(cpu_seconds=TIME_LIMIT):
     # SIGKILL if the service disappears, including outside Docker's PID namespace teardown.
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != SERVICE_PID:
         os._exit(1)
-    resource.setrlimit(resource.RLIMIT_CPU, (TIME_LIMIT, TIME_LIMIT + 1))
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 
@@ -108,12 +108,12 @@ async def exchange(proc, raw):
     return validate_result(packet["result"])
 
 
-async def read_request(reader):
+async def read_request(reader, path=b"/execute", limit=FRAME_LIMIT):
     try:
         async with asyncio.timeout(2):
             head = await reader.readuntil(b"\r\n\r\n")
             lines = head[:-4].split(b"\r\n")
-            if lines[0] not in (b"POST /execute HTTP/1.1", b"POST /execute HTTP/1.0"):
+            if lines[0] not in (b"POST " + path + b" HTTP/1.1", b"POST " + path + b" HTTP/1.0"):
                 raise Fault(404)
             fields = {}
             for line in lines[1:]:
@@ -126,7 +126,7 @@ async def read_request(reader):
             if b"transfer-encoding" in fields or not length.isdigit() or len(length) > 9:
                 raise Fault(400)
             size = int(length)
-            if not 0 < size <= FRAME_LIMIT:
+            if not 0 < size <= limit:
                 raise Fault(413)
             if fields.get(b"content-type", b"").split(b";")[0].lower() != b"application/json":
                 raise Fault(400)
@@ -273,7 +273,7 @@ class PrivateService:
                 writer.transport.abort()
 
 
-def check_environment():
+def check_environment(images=("vmlinuz", "initramfs.zst")):
     if os.geteuid() == 0 or ACCEL not in ("kvm", "tcg"):
         raise RuntimeError("unprivileged Linux executor required")
     if ACCEL == "kvm":
@@ -284,7 +284,7 @@ def check_environment():
     if not os.access(QEMU, os.X_OK):
         raise RuntimeError("incomplete guest")
     sums = {line.split()[1]: line.split()[0] for line in (ASSETS / "SHA256SUMS").read_text().splitlines()}
-    for name in ("vmlinuz", "initramfs.zst"):
+    for name in images:
         with (ASSETS / name).open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != sums.get(name):
                 raise RuntimeError("invalid guest image")

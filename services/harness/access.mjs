@@ -68,7 +68,8 @@ export function guardTool(root, sessionId, execution) {
   if (execution.agent?.id !== sessionId) return "此工具未在当前网站项目开放。";
   const args = execution.arguments;
   if (execution.name === "check_app") {
-    if (!args || Object.keys(args).some(key => key !== "mode" && key !== "cases")) return "作品检查只接收检查模式和接口测试步骤。";
+    const fields = args?.mode === "browser" ? ["mode", "viewport", "steps"] : ["mode", "cases"];
+    if (!args || Object.keys(args).some(key => !fields.includes(key))) return "请只传入所选检查模式支持的参数。";
     return;
   }
   if (execution.name === "todo_write") {

@@ -11,7 +11,9 @@ if (
 
 const network = globalThis.fetch.bind(globalThis);
 const providers = new Set(["api.deepseek.com", "api.openai.com", "api.moonshot.cn", "open.bigmodel.cn"]);
-const tokenPattern = /^Bearer fixture-(a|b)-[a-f0-9-]+$/;
+const tokenPattern = /^Bearer fixture-(a|b)-([a-f0-9-]+)$/;
+const webExamples = process.env.LC_STAGE_WEB_EXAMPLES === "1" ? await import("./web-examples/fixture.mjs") : null;
+const crmFixture = process.env.LC_STAGE_BROWSER_CRM === "1" ? await import("./crm-browser/fixture.mjs") : null;
 
 function notePage(marker) {
   return (
@@ -25,9 +27,9 @@ function notePage(marker) {
   );
 }
 
-function streamBlock(block) {
+function streamBlock(block, cacheUsage = {}) {
   const events = [
-    { type: "message_start", message: { role: "assistant", usage: { input_tokens: 12 } } },
+    { type: "message_start", message: { role: "assistant", usage: { input_tokens: 12, ...cacheUsage } } },
     { type: "content_block_start", index: 0, content_block: block },
     { type: "content_block_stop", index: 0 },
     {
@@ -54,6 +56,10 @@ globalThis.fetch = async function stagedFetch(input, init) {
   if (url.pathname === "/models") return Response.json({ data: [{ id: "deepseek-flash" }] });
   if (url.pathname !== "/anthropic/v1/messages") return new Response(null, { status: 404 });
   const body = await request.json();
+  const example = webExamples?.exampleTurn(body, identity[1], identity[2]);
+  if (example) return streamBlock(example, { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+  const crm = crmFixture?.crmBrowserTurn(body, identity[1], identity[2]);
+  if (crm) return streamBlock(crm, { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
   const generated = fullstackTurn(body, identity[1]);
   if (generated) return streamBlock(generated);
   const markers = JSON.stringify(body.messages).match(/lc-fixture-[ab]-[0-9a-f-]{36}/g) || [];

@@ -1,9 +1,26 @@
 import { Activity, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardCheck, FilePenLine, FilePlus2, FileSearch, ListChecks, X } from "lucide-react";
+import { BROWSER_VIEWPORTS } from "@/shared/browser-check.mjs";
+import type { AppCheck } from "@/shared/job-activity.mjs";
 import type { TurnTask } from "./thread-state";
 
 const verbs = {read: "读取", write: "写入", edit: "编辑"};
 const fileIcons = {read: FileSearch, write: FilePlus2, edit: FilePenLine};
-const checkResults = {ok: "通过", syntax: "语法错误", structure: "结构有误", cases: "未通过", unavailable: "未能运行"};
+const checkResults = {ok: "通过", syntax: "语法错误", structure: "结构有误", cases: "未通过", browser: "未通过", unavailable: "未能运行"};
+const devices = {desktop: "桌面浏览器", mobile: "手机浏览器"};
+const browserReasons = {missing: "未找到控件", ambiguous: "多个控件同名", interaction: "控件操作失败", assertion: "结果与预期不符",
+  overflow: "页面横向溢出", navigation: "页面跳转失败", runtime: "应用运行出错", timeout: "操作超时"};
+
+function checkLabel(check: AppCheck, apiLabel: string) {
+  if (check.kind === "browser") return devices[check.viewport];
+  return check.kind === "api" ? apiLabel : "源码检查";
+}
+
+function checkOutcome(check: AppCheck) {
+  const result = checkResults[check.code];
+  if (check.kind === "browser" && check.code === "unavailable" && check.reason)
+    return check.reason === "timeout" ? "检查服务等待超时" : "检查服务暂不可用";
+  return check.kind === "browser" && check.reason ? result + " · " + browserReasons[check.reason] : result;
+}
 
 export function hasActivity(task: TurnTask) {
   return Boolean(task.activity && (task.activity.plan.length || task.activity.events.length || task.activity.checks?.length));
@@ -19,7 +36,7 @@ function currentStep(task: TurnTask) {
   const event = events.findLast(item => item.status === "running") ?? events.at(-1);
   const check = task.activity?.checks?.at(-1);
   if (check && (!event || (event.status !== "running" && check.id > event.id)))
-    return (check.kind === "api" ? "后端业务检查" : "源码检查") + " · " + checkResults[check.code];
+    return checkLabel(check, "后端业务检查") + " · " + checkOutcome(check);
   if (event) {
     const verb = verbs[event.kind];
     return event.status === "failed" ? `${verb}失败 · ${event.path}`
@@ -63,10 +80,10 @@ export function GenerationActivity({task, open, toggle}: {task: TurnTask; open: 
         <h4>实际检查</h4><ol aria-label="实际检查">{checks.map(check =>
           <li key={check.id} data-state={check.status}>
             <ClipboardCheck size={14} aria-hidden="true"/>
-            <span>{check.kind === "api" ? "后端业务步骤" : "源码检查"}{check.total ? ` · ${check.passed}/${check.total}` : ""}
+            <span>{checkLabel(check, "后端业务步骤")}{check.total ? ` · ${check.passed}/${check.total}` : ""}
               {check.current === false && "（修改前）"}
-              {check.path && <code> {check.path}{check.line ? ` 第 ${check.line} 行` : ""}</code>}</span>
-            <small>{checkResults[check.code]}</small>
+              {check.kind !== "browser" && check.path && <code> {check.path}{check.line ? ` 第 ${check.line} 行` : ""}</code>}</span>
+            <small>{checkOutcome(check)}</small>
           </li>)}</ol>
       </div>}
       {events.length > 0 && <div className="ws-file-activity">
@@ -84,12 +101,22 @@ export function GenerationActivity({task, open, toggle}: {task: TurnTask; open: 
 }
 
 export function VersionChecks({task}: {task?: TurnTask}) {
-  const current = task?.activity?.checks?.filter(check => check.current === true) ?? [];
+  const history = task?.activity?.checks ?? [];
+  const current = history.filter(check => check.current === true);
   const api = current.findLast(check => check.kind === "api");
   const source = current.findLast(check => check.kind === "source");
-  if (source?.status === "failed" && source.code !== "unavailable")
-    return <small className="ws-version-checks">本版源码检查发现问题{api?.status === "done" && "，后端检查已通过"}</small>;
-  return <small className="ws-version-checks">{api?.status === "done" ? "本版最近一次后端检查通过" + (api.total ? ` · ${api.passed}/${api.total} 步` : "") :
-    api && api.code !== "unavailable" ? "本版有未通过的后端验收步骤" :
-    source?.status === "done" ? "本版已通过源码检查，业务操作待试用" : "本版业务操作待试用"}</small>;
+  const results: string[] = [];
+  if (history.some(check => check.kind === "browser")) {
+    for (const viewport of BROWSER_VIEWPORTS) {
+      const last = current.findLast(check => check.kind === "browser" && check.viewport === viewport);
+      results.push(devices[viewport] + (last ? checkResults[last.code] : "待检查"));
+    }
+  }
+  if (source?.status === "failed")
+    results.push(source.code === "unavailable" ? "源码检查未能运行" : "源码检查发现问题");
+  if (api?.status === "done")
+    results.push(results.length ? "后端检查已通过" : "最近一次后端检查通过" + (api.total ? ` · ${api.passed}/${api.total} 步` : ""));
+  else if (api) results.push(api.code === "unavailable" ? "后端检查未能运行" : "有未通过的后端验收步骤");
+  if (!results.length) results.push(source?.status === "done" ? "已通过源码检查，业务操作待试用" : "业务操作待试用");
+  return <small className="ws-version-checks">本版{results.join("，")}</small>;
 }

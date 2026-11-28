@@ -33,9 +33,27 @@ Nginx 将 `/runtime/<runtime UUID>/` 转发给生成服务。每次 HTTP 请求�
 
 每轮进度由官方 Harness 的会话事件生成。`todo_write` 在模型更新计划后提供最多 12 个短步骤。`read`、`write` 和 `edit` 的记录使用项目相对文件名，最多保留最近 32 次。文件调用开始和返回结果共享一个 ID，`revision` 随更新递增。每份快照独立保存在该对话的工作盘，取消、失败或完成后固定。旧回执和只有排队状态的需求可以省略 `activity`。
 
-`check_app` 读取当前工作副本。源码模式在有时间和内存上限的解析线程中核对清单、入口、内嵌脚本和项目 JavaScript、Python 文件，定位可识别的语法错误。接口模式将当前源码和 1 至 4 个测试步骤送到该任务专用的 `/api/inference/<runtime UUID>/check`。平台在隔离执行器中使用临时状态，依次核对 HTTP 状态和指定 JSON 字段。界面交互仍需在预览中实际试用。
+`check_app` 读取当前工作副本。源码模式在有时间和内存上限的解析线程中核对清单、入口、内嵌脚本和项目 JavaScript、Python 文件，定位可识别的语法错误。接口模式将当前源码和 1 至 4 个测试步骤送到该任务专用的 `/api/inference/<runtime UUID>/check`。平台在隔离执行器中使用临时状态，依次核对 HTTP 状态和指定 JSON 字段。
 
-每次检查都会保留结果，最多 12 条。最终回执的 `checks[].current` 说明该次检查使用的源码是否与交付版本一致。无对应源码记录时省略此字段。工作台可看到文件和行号、已通过的用例数。具体测试数据与执行响应留在检查接口内部。
+浏览器模式通过同一接口运行 `index.html` 或完整的 Node.js、Python 源码包。每次在 `desktop` 或 `mobile` 宽度下从空数据开始，连续执行 1 至 20 步，至少包含一项可见文本、输入值或横向溢出断言。根据本轮目标选择动作。下面的展览手册检查章节切换，测验可检查计分与重置，计算器可验证换算结果，保存记录的作品则可以刷新读回。两种宽度分别运行。
+
+```json
+{
+  "mode": "browser",
+  "viewport": "mobile",
+  "steps": [
+    {"action": "click", "target": "展厅导览"},
+    {"action": "expectText", "target": "一层纸本，二层陶器"},
+    {"action": "click", "target": "开放时间"},
+    {"action": "expectText", "target": "最后入馆时间为 17:30。"},
+    {"action": "layout"}
+  ]
+}
+```
+
+`click` 使用可见控件名，`fill`、`select` 和 `expectValue` 使用字段标签。`select.value` 对应用户看到的选项文字，`expectValue.value` 对应字段实际保存的值。`expectText.target` 对应完整的可见文本。`layout` 检查页面能否在当前窗口宽度内显示。[步骤与回执格式](../../shared/browser-check.mjs)
+
+每轮保留最近 12 条检查结果。最终回执的 `checks[].current` 说明该次检查使用的源码是否与交付版本一致。无对应源码记录时省略此字段。源码检查可标出文件和行号。浏览器回执只公开设备类别、结果、已通过和总步数，以及固定的失败原因。工作台分别显示交付版本的桌面与手机结果，修改前的结果仍可在生成过程中查阅。
 
 简单项目沿用单个 `index.html`。需要服务端计算或共享数据的项目使用 `lengchuang.web.v1` 源码包，包含 `files`、`format` 和 `runtime`。工作副本以 `lengchuang.json` 声明运行环境和可选的 `dataAccess`，并包含入口 `index.html` 和 `server.mjs` 或 `server.py`。应用通过相对地址 `/api/...` 访问后端。生成器保存可移植的 UTF-8 源码，最多 64 个文件，总计 512 KiB。源码验证失败时，回执返回 failed、中文原因和 `html: null`，工作副本保留供修改。源码校验规则见[版本格式](../../shared/web-bundle.mjs)。
 
@@ -49,4 +67,4 @@ npm test
 npm run test:upstream
 ```
 
-本机测试使用开发用子进程，覆盖四家供应商的工具读写和流式响应、消息去重、进程意外退出后的恢复，以及实例回收。测试还通过真实 Harness 生成 Node 和 Python 项目、恢复指定分支、切回旧版 HTML，并通过临时文件核对模型工具的读取和写入范围。Linux 容器、磁盘配额与系统权限在服务器的独立验收中检查。指定 `LC_SMOKE_BROWSER` 为 Playwright 模块绝对路径、`LC_SMOKE_CHROME` 为 Chrome 可执行文件路径，可一并检查原生编辑器的历史、WebSocket 和消息发送。
+本机测试使用开发用子进程，覆盖四家供应商的工具读写和流式响应、消息去重、进程意外退出后的恢复，以及实例回收。测试还通过真实 Harness 生成 Node 和 Python 项目、恢复指定分支、切回旧版 HTML，并通过临时文件核对模型工具的读取和写入范围。浏览器工具协议测试使用回环检查服务的固定响应，验证参数传递、修改后重查、桌面与手机回执及重启恢复。云端浏览器的实际执行由独立验收覆盖。Linux 容器、磁盘配额与系统权限在服务器的独立验收中检查。指定 `LC_SMOKE_BROWSER` 为 Playwright 模块绝对路径、`LC_SMOKE_CHROME` 为 Chrome 可执行文件路径，可一并检查原生编辑器的历史、WebSocket 和消息发送。

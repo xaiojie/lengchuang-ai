@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { BROWSER_ACTIONS, BROWSER_VIEWPORTS, parseBrowserResult, parseBrowserScenario } from "../../shared/browser-check.mjs";
 import { completionResult, sourceDigest } from "./source.mjs";
 
 const modelDetails = {
@@ -10,6 +11,15 @@ const modelDetails = {
   input: "请提交一至四个本作品 /api/ 路径的测试步骤，每步给出预期 HTTP 状态和可选的 JSON 字段断言。",
   status: "接口的 HTTP 状态与本步预期不符。", assertion: "返回的 JSON 字段与本步预期不符。",
   execution: "作品后端执行或返回结果失败。", unavailable: "本次检查服务未能运行，请稍后重试。",
+  browserInput: "请选择 desktop 或 mobile，提交 1 至 20 个步骤，并至少使用一次 expectText、expectValue 或 layout 断言。",
+  browser: "浏览器步骤未通过，请核对当前源码与测试预期。",
+};
+
+const browserDetails = {
+  missing: "找不到指定的可见控件。请核对页面当前状态和控件名称。", ambiguous: "多个可见控件使用同一名称。请区分控件后重试。",
+  interaction: "控件未能执行指定操作。请检查控件状态和交互逻辑。", assertion: "页面文本或控件值与预期不符。",
+  overflow: "页面横向溢出。请调整该宽度下的布局。", navigation: "页面跳转未能完成。请检查应用内的导航。",
+  runtime: "页面或后端运行出错。请核对相关源码。", timeout: "浏览器等待操作或结果超时。",
 };
 
 function failed(code, detail, extra = {}) {
@@ -39,28 +49,59 @@ function parseSources(files, signal) {
   });
 }
 
-export async function runAppCheck({ mode, cases }, { workspace, endpoint, token, messageId, signal, onSnapshot }) {
+async function readReceipt(response) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > 4096) throw Error("Invalid check receipt");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+}
+
+export async function runAppCheck(args, { workspace, endpoint, token, messageId, signal, onSnapshot }) {
+  const { mode, cases } = args;
+  const browser = mode === "browser";
+  const device = browser && BROWSER_VIEWPORTS.includes(args.viewport) ? { viewport: args.viewport } : {};
+  const unavailable = (detail = "unavailable") => failed("unavailable", detail, device);
   const source = completionResult(workspace, "");
-  if (source.state !== "ready") return failed("structure", "bundle");
-  if (!source.html?.trim()) return failed("structure", "html", { path: "index.html" });
+  if (source.state !== "ready") return browser ? unavailable("bundle") : failed("structure", "bundle");
+  if (!source.html?.trim()) return browser ? unavailable("html") : failed("structure", "html", { path: "index.html" });
   if (onSnapshot) onSnapshot(sourceDigest(source.html, source.bundle));
   if (mode === "source") return parseSources(source.bundle?.files ?? { "index.html": source.html }, signal);
-  if (!source.bundle) return failed("structure", "bundle");
-  if (!Array.isArray(cases) || !cases.length || cases.length > 4) return failed("cases", "input");
-  if (!endpoint || !token || !messageId) return failed("unavailable", "unavailable");
+  let body, scenario;
+  if (browser) {
+    scenario = parseBrowserScenario(args);
+    if (!scenario) return unavailable("browserInput");
+    body = { mode, ...scenario, ...(source.bundle ? { bundle: source.bundle } : { html: source.html }) };
+  } else {
+    if (mode !== "api") return unavailable();
+    if (!source.bundle) return failed("structure", "bundle");
+    if (!Array.isArray(cases) || !cases.length || cases.length > 4) return failed("cases", "input");
+    body = { bundle: source.bundle, cases };
+  }
+  if (!endpoint || !token || !messageId) return unavailable();
   try {
-    // The endpoint is bound by the unit configuration. No HTTP target or header
-    // from a case is ever used as a transport destination or credential.
+    // Only the unit configuration supplies the transport destination and credentials.
     const response = await fetch(endpoint, {
-      method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(80_000)]),
+      method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(browser ? 150_000 : 80_000)]),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "x-lingchuang-turn": messageId },
-      body: JSON.stringify({ bundle: source.bundle, cases }),
+      body: JSON.stringify(body),
     });
-    if (!response.ok) {
+    const unavailableReceipt = browser && (response.status === 503 || response.status === 504);
+    if (!response.ok && !unavailableReceipt) {
       await response.body?.cancel();
-      return response.status === 400 ? failed("cases", "input") : failed("unavailable", "unavailable");
+      if (response.status === 400) return browser ? unavailable("browserInput") : failed("cases", "input");
+      return unavailable();
     }
-    const result = await response.json();
+    const result = await readReceipt(response);
+    if (browser) {
+      const receipt = parseBrowserResult(result, scenario);
+      if (!receipt || (!response.ok && receipt.code !== "unavailable")) return unavailable();
+      const { ok, code, ...evidence } = receipt;
+      return ok ? { status: "done", code, ...evidence } : failed(code, code, evidence);
+    }
     const { passed, total } = result;
     if (total !== cases.length || !Number.isInteger(passed) || passed < 0 || passed > total) return failed("unavailable", "unavailable");
     if (result.ok === true && result.code === "ok" && passed === total) return { status: "done", code: "ok", passed, total };
@@ -69,11 +110,22 @@ export async function runAppCheck({ mode, cases }, { workspace, endpoint, token,
     const actual = result.actualStatus;
     return failed("cases", result.code, { passed, total,
       ...(Number.isInteger(actual) && actual >= 200 && actual <= 599 && { actualStatus: actual }) });
-  } catch { return failed("unavailable", "unavailable"); }
+  } catch { return unavailable(); }
 }
 
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 function describe(kind, result) {
+  if (kind === "browser") {
+    const label = result.viewport === "mobile" ? "手机浏览器" : result.viewport === "desktop" ? "桌面浏览器" : "浏览器";
+    if (result.status === "done") return `${label}实测通过，共 ${result.total} 步。`;
+    if (result.code === "unavailable" && result.reason) {
+      const completed = result.total ? `已完成 ${result.passed}/${result.total} 步。` : "";
+      const cause = result.reason === "timeout" ? "检查服务等待超时" : "检查服务暂不可用";
+      return label + " · " + completed + cause + "，稍后用同一份源码重新检查。";
+    }
+    const progress = result.code === "browser" && result.total ? `第 ${result.passed + 1}/${result.total} 步。` : "";
+    return label + " · " + progress + (browserDetails[result.reason] ?? modelDetails[result.detail] ?? modelDetails.unavailable);
+  }
   if (result.status === "done") return kind === "source" ? "源码结构与语法检查通过。本次未执行页面交互或业务用例。" :
     `隔离接口验收通过，共 ${result.total} 步。测试数据已丢弃。`;
   const location = result.path ? result.path + (result.line ? " 第 " + result.line + " 行。" : "。") : "";
@@ -87,10 +139,10 @@ export async function registerAppChecks(ctx, inbox) {
   const endpoint = process.env.LC_PLATFORM_ORIGIN && process.env.LC_PLATFORM_ORIGIN + "/api/inference/" + inbox.config.projectId + "/check";
   ctx.tools.register(defineTool({
     name: "check_app",
-    description: "Check the actual project files after changes. source checks the current HTML, JavaScript, Python syntax and bundle structure. api runs 1–4 ordered API cases against the current Node/Python source with disposable empty state. Inspect failures, fix files, and rerun. No browser is run.",
+    description: "Test the current project files. source checks structure and syntax. api runs 1–4 backend cases with disposable state. browser runs an ordered user journey in an isolated browser with fresh data at one viewport. Use visible controls and assert the result at each viewport. Fix failed checks and rerun on the final source.",
     parameters: {
-      mode: { type: "string", required: true, enum: ["source", "api"] },
-      cases: { type: "array", description: "API mode only. Test user-visible behavior using a synthetic write followed by a read and concrete response assertions.",
+      mode: { type: "string", required: true, enum: ["source", "api", "browser"] },
+      cases: { type: "array", description: "API mode only. Assert concrete responses for this project’s goal, such as a calculation or a query. For persistent changes, write synthetic data and read it back in the same scenario.",
         items: { type: "object", additionalProperties: false, properties: {
           method: { type: "string", required: true, enum: methods }, path: { type: "string", required: true, description: "Relative /api/... route" },
           body: { type: "json" }, expectStatus: { type: "integer", required: true },
@@ -99,8 +151,15 @@ export async function registerAppChecks(ctx, inbox) {
             equals: { type: "json", required: true, description: "Expected string, number, boolean or null" },
           } },
         } } },
+      viewport: { type: "string", enum: BROWSER_VIEWPORTS, description: "Required for browser mode. Each run tests one viewport." },
+      steps: { type: "array", description: "Browser mode only. Provide 1–20 ordered steps using synthetic data. Include expectText, expectValue or layout. reload and layout take no arguments. layout checks horizontal overflow.",
+        items: { type: "object", additionalProperties: false, properties: {
+          action: { type: "string", required: true, enum: BROWSER_ACTIONS },
+          target: { type: "string", description: "Exact visible control name for click, exact field label for fill/select/expectValue, or exact visible text for expectText. Maximum 120 characters." },
+          value: { type: "string", description: "Only fill, select and expectValue take a value. Use the visible option label for select and the actual field value for expectValue. Maximum 240 characters." },
+        } } },
     },
-    timeoutMs: 85_000,
+    timeoutMs: 155_000,
     output: { schema: { type: "object", additionalProperties: true }, render: (args, result) => [{ type: "text", text: describe(args.mode, result) }] },
     async execute(args, execution) {
       const turn = inbox.current;
@@ -111,7 +170,8 @@ export async function registerAppChecks(ctx, inbox) {
       execution.signal.throwIfAborted();
       if (inbox.current !== turn || turn.closed) throw Error("本轮生成已结束。");
       const check = { kind: args.mode, status: result.status, code: result.code };
-      for (const field of ["path", "line", "passed", "total"]) {
+      const fields = args.mode === "browser" ? ["viewport", "reason", "passed", "total"] : ["path", "line", "passed", "total"];
+      for (const field of fields) {
         if (Object.hasOwn(result, field)) check[field] = result[field];
       }
       // Keep the digest out of the SDK journal, model context and public API.

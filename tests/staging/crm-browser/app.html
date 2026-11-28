@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>客户管理</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 16px/1.65 system-ui, sans-serif; color: #16342e; background: #f4f7f6 }
+  main { width: 760px; margin: 0 auto; padding: 20px }
+  section { padding: 16px; margin: 12px 0; background: white; border: 1px solid #dbe4df; border-radius: 8px }
+  label, input, select, button { display: block }
+  input, select, button { max-width: 100%; font: inherit; margin: 4px 0 10px }
+  button { background: #276454; color: white; padding: 3px 16px; border: 0; border-radius: 4px }
+</style>
+<main>
+  <h1>客户管理</h1>
+  <label for="date">业务日期</label><input id="date" type="date" value="2026-11-08">
+  <section>
+    <h2>登记与跟进</h2>
+    <form id="register"><label for="name">客户姓名</label><input id="name" required maxlength="80"><button>登记客户</button></form>
+    <label for="chosen">当前客户</label><select id="chosen"></select>
+    <form id="follow"><label for="note">跟进内容</label><input id="note" required maxlength="160"><button>记录跟进</button></form>
+    <form id="deal"><label for="amount">成交金额</label><input id="amount" type="number" min="0.01" step="0.01" required><button>记录成交</button></form>
+    <ul id="customers"></ul>
+  </section>
+  <section>
+    <h2>按月统计</h2>
+    <label for="month">统计月份</label>
+    <select id="month"><option value="2026-11">2026年11月</option><option value="2026-10">2026年10月</option></select>
+    <output id="summary">正在读取</output>
+  </section>
+  <p role="alert" id="error"></p>
+</main>
+<script>
+  const field = id => document.getElementById(id);
+  let customers = [];
+  function monthTotals() {
+    const month = field("month").value;
+    const fresh = customers.filter(row => row.date.startsWith(month)).length;
+    const cents = customers.flatMap(row => row.deals).filter(deal => deal.date.startsWith(month)).reduce((sum, deal) => sum + deal.cents, 0);
+    field("summary").textContent = "新增 " + fresh + " 位，成交 " + cents / 100 + " 元";
+  }
+  function render(body) {
+    customers = body.customers;
+    const choice = field("chosen"), selected = choice.value, list = field("customers");
+    choice.replaceChildren();
+    list.replaceChildren();
+    for (const row of customers) {
+      choice.add(new Option(row.name, row.id));
+      const item = document.createElement("li");
+      for (const text of [row.name, ...row.notes.map(note => note.text)]) {
+        const line = document.createElement("p");
+        line.textContent = text;
+        item.append(line);
+      }
+      list.append(item);
+    }
+    if (customers.some(row => row.id === selected)) choice.value = selected;
+    if (!customers.length) list.textContent = "暂无客户";
+    monthTotals();
+  }
+  async function request(data) {
+    const init = data ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)} : {};
+    const response = await fetch("/api/customers", init);
+    if (!response.ok) throw Error("客户记录读取或保存失败");
+    render(await response.json());
+  }
+  for (const action of ["register", "follow", "deal"]) {
+    field(action).onsubmit = async event => {
+      event.preventDefault();
+      try {
+        await request({ action, date: field("date").value, name: field("name").value,
+          id: field("chosen").value, note: field("note").value, amount: Number(field("amount").value) });
+        field(action).reset();
+        field("error").textContent = "";
+      } catch (error) { field("error").textContent = error.message; }
+    };
+  }
+  field("month").onchange = monthTotals;
+  request().catch(error => { field("error").textContent = error.message; });
+</script>
+</html>

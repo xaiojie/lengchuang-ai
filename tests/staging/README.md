@@ -17,6 +17,38 @@
 
 `PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs` 只接受私有的 18754 入口。从两个测试账号生成 Node.js 与 Python 留言簿，检查对方项目不可读，在真实预览写入并点击发布，从两个新的浏览器上下文写入和读取共享数据，再改后端、同址重发、回滚并核对源码 ZIP。独立运行下载包的测试是 `node --test tests/browser/full-stack-download.mjs`，平台事务、越权、默认访客数据范围和重复提交在独立 MySQL 测试库通过 `npm test` 验证。
 
+## CRM 云浏览器整机验收
+
+私有测试主站使用独立的 `*_test` 库、`LC_SITE_ORIGIN=http://127.0.0.1:18754`、`NODE_OPTIONS=--import=/fixture/provider.mjs` 和 `LC_STAGE_BROWSER_CRM=1`。将本目录的 `provider.mjs`、`fullstack-fixture.mjs`、`crm-browser/` 一起挂载到 `/fixture`。主站通过 `LC_BROWSER_EXECUTOR_SOCKET` 连接已启动的云浏览器执行器，通过 `LC_APP_EXECUTOR_SOCKET` 连接作品后端执行器。要核对具体金额，可在这套测试主站配置测试费率，例如 `LC_MODEL_PRICING_CNY='{"deepseek/deepseek-flash":{"input":"1","output":"2","cacheRead":"0","cacheWrite":"0"}}'`。
+
+私有站的代理支持 4 MiB 正文和至少 150 秒的读取超时。建立开发机到 18754 的 SSH 转发后，从仓库根目录运行以下命令。
+
+```sh
+APP_BASE_URL=http://127.0.0.1:18754 PLAYWRIGHT_CHANNEL=chrome node tests/staging/crm-browser/verify.mjs
+```
+
+脚本创建独立测试账号，从首页发送录屏中的原始需求。模拟供应商根据官方 Harness 返回的实际手机回执修正固定宽度，再在最终源码上执行后端、手机和桌面检查。每个宽度下都会登记虚构客户、记录跟进与 1,200 元成交、刷新读回数据，再查看空月份。工作台须显示修改前的失败和最终两种宽度的通过结果，预览和本测试站的发布页从空数据开始。最后输出本次任务的用量和配置费率算出的参考成本。可选设定 `LC_STAGE_SCREENSHOT_DIR`，保存展开回执与用量后的 `crm-browser-workbench.png`，以及初次打开测试站作品时的 `crm-browser-published-empty.png`。
+
+开发机可用 `PLAYWRIGHT_CHANNEL=chrome node --test tests/staging/crm-browser/local.test.mjs` 预演同一组模型响应。该测试使用真实官方 Harness 和 Chromium，从临时目录读取实际生成的源码。CRM 后端使用本机的临时内存状态，服务器的 MySQL、虚拟机、工作台验收与发布页由上面的私有站脚本核对。
+
+针对静态 HTML、Node.js、Python 的独立验收可直接在服务器的测试容器内只读挂载浏览器 socket，也可使用 SSH 转发到本机私有目录的 socket。此脚本使用内存测试任务、主站的实际检查路由和云端虚拟机，验证六种运行环境与尺寸组合、错误金额和手机布局修复。
+
+```sh
+LC_STAGE_BROWSER_SOCKET=/tmp/lc-stage/browser.sock node tests/staging/browser-vm.mjs
+```
+
+## 内容导航、互动测验与后端计算
+
+在同一个私有主站将本目录的 `web-examples/` 加入 `/fixture`，并开启 `LC_STAGE_WEB_EXAMPLES=1`。测试账号从首页分别发送展览手册、天文测验和 Python 烘焙配方换算的需求。三项通过同一生成器、浏览器工具和发布接口。脚本核对各自的目标、源码类型、两种宽度下的实际操作，再在发布页独立切换章节、选择不同答案、输入不同份量。展览手册还在工作台预览中核对原生页内链接。预设的模型响应和样例源码只在测试进程中加载。
+
+```sh
+APP_BASE_URL=http://127.0.0.1:18754 PLAYWRIGHT_CHANNEL=chrome LC_STAGE_SCREENSHOT_DIR=output/playwright node tests/staging/web-examples/verify.mjs
+```
+
+命令末尾可加 `guide`、`quiz` 或 `recipe` 单独复验一项。设置截图目录时同时保存工作台的本轮检查、用量和预览，以及发布页的独立试用结果。整机脚本在提交后关闭浏览器，用同一账号重新打开已完成的项目。可用 `PLAYWRIGHT_EXECUTABLE_PATH` 选择专用的 Chromium 可执行文件。
+
+使用 Python 3.11 或更新版本运行 `python3 -B tests/staging/browser-backend-retry.py`，可用临时 socket 验证检查服务的冷启动重试。测试覆盖连续不可用、用同一份临时状态重试、作品自己的 HTTP 503、连接丢失与超时。
+
 ## VM 隔离生成器（vm-v1）
 
 vm-v1 运行单元把 DSH 跑在 QEMU microVM 独立内核里，不与宿主共享内核。以下步骤在上述整机验收**之前**单独执行，仅需服务器 root 权限和 KVM，不需要浏览器或测试 MySQL 库。
@@ -40,11 +72,9 @@ bash /srv/lengchuang-ai/releases/<tag>/deploy/verify-vm-permissions.sh \
 
 ### 二、切换测试站并跑现有多用户验收
 
-```sh
-# 激活测试站（已构建完的情况下）
-bash /srv/lengchuang-ai/releases/<tag>/deploy/activate.sh runner-vm <tag>
+确认测试队列已收尾，在私有管理器的配置中把 `image` 指向候选 `lengchuang-runner-vm:<tag>`，让私有 broker 使用同一标签并只连接测试站。重启对应的测试服务，核对独立的 scope、通道目录、回环端口和测试数据库，再从开发机运行整机验收。
 
-# 然后在本机执行现有整机验收，步骤与上方相同
+```sh
 PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs
 PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs
 ```
@@ -63,4 +93,3 @@ multiuser.mjs 的八任务并发、中断重启和账号权限检查在 vm-v1 �
 | 作品执行超时情况 | `app-runtime` 容器日志中的 `guest_reaped` 事件 |
 
 当前配置：最多同时生成 2 项（`LC_MAX_INSTANCES=2`），作品后端每次独占 1 台 VM 请求名额（`app-runtime` 单槽）。如实测显示资源充足，可在 `runner.env` 调整 `LC_MAX_INSTANCES`，在 `config/units.json` 调整 `max_units`；作品后端名额调整见 `app-runtime/executor.py` 中的 `MAX_WAITING`。
-

@@ -12,11 +12,18 @@ services:
       PORT: "18753"
       LC_REQUIRE_JOB_INFERENCE: "1"
       LC_APP_EXECUTOR_SOCKET: /run/lc-app-runtime/executor.sock
+      LC_BROWSER_EXECUTOR_SOCKET: /run/lc-browser/browser.sock
     volumes:
       - type: bind
         source: /srv/lengchuang-ai/app-runtime/socket
         target: /run/lc-app-runtime
         read_only: true
+      - type: bind
+        source: /srv/lengchuang-ai/browser-runtime/socket
+        target: /run/lc-browser
+        read_only: true
+        bind:
+          create_host_path: true
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=48m,mode=1777

@@ -11,8 +11,21 @@ const policy = [
   "base-uri 'none'",
   "frame-src 'none'",
 ].join("; ");
+// A srcdoc frame inherits the workbench or published URL as its base. Point
+// fragment-only links at the embedded document while the browser follows them.
+const fragmentLinks = `<script>window.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+  const fragment = link?.getAttribute("href");
+  if (!fragment?.startsWith("#") || link.hasAttribute("download") || (link.target && link.target.toLowerCase() !== "_self")) return;
+  const destination = "about:srcdoc" + fragment;
+  link.setAttribute("href", destination);
+  setTimeout(() => {
+    if (link.getAttribute("href") === destination) link.setAttribute("href", fragment);
+  }, 0);
+});</script>`;
 const frameHead =
-  '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">';
+  '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">' + fragmentLinks;
 
 // Browsers require allow-forms to dispatch submit. The document's form-action policy blocks navigation.
 export function appFrameSandbox(downloads = false) {

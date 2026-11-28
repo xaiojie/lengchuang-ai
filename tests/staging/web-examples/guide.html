@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>周末展览手册</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; color: #283326; background: #f5f2e8; font: 18px/1.7 system-ui, sans-serif }
+main { max-width: 48rem; margin: auto; padding: clamp(1.5rem, 7vw, 5rem) }
+h1, h2 { font-family: Georgia, "Songti SC", serif; line-height: 1.2 }
+h1 { font-size: clamp(2.75rem, 8vw, 5rem); margin: 0.2em 0 }
+a { color: #66402d; text-underline-offset: 0.3em }
+nav { display: flex; flex-wrap: wrap; gap: 1.4rem; border-block: 1px solid #969c86; padding: 0.8rem 0 }
+section { display: none; padding-block: 1.25rem }
+section:target { display: block }
+</style>
+<main>
+  <h1>周末展览手册</h1>
+  <p>河岸工作室开放两间展厅，展出纸本、陶器与植物染作品。</p>
+  <nav aria-label="参观信息">
+    <a href="#rooms">展厅导览</a>
+    <a href="#hours">开放时间</a>
+  </nav>
+  <section id="rooms"><h2>一层纸本，二层陶器</h2><p>入口处可取纸本导览，楼梯旁设有座椅。</p></section>
+  <section id="hours"><h2>周六与周日 10:00 至 18:00</h2><p>最后入馆时间为 17:30。</p></section>
+</main>
+</html>

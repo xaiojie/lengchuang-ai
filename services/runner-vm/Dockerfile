@@ -14,23 +14,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /srv/lengchuang/services/harness
 COPY services/harness/package.json services/harness/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
-COPY shared/web-bundle.mjs /srv/lengchuang/shared/web-bundle.mjs
+COPY shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs shared/browser-check.mjs /srv/lengchuang/shared/
 COPY services/harness/start.mjs services/harness/profile.mjs \
      services/harness/project.mjs services/harness/source.mjs \
-     services/harness/access.mjs services/harness/models.json \
+     services/harness/access.mjs services/harness/models.json services/harness/activity.mjs \
+     services/harness/check-app.mjs services/harness/source-check.mjs \
      services/harness/local-broker.mjs services/harness/editor-proxy.mjs \
      services/harness/isolated-units.mjs services/harness/unit-entry.mjs ./
 # Guest entry: init + mux bridge. start.mjs is imported by vm-guest.mjs.
 COPY services/runner-vm/guest/init /init
-COPY services/runner-vm/guest/vm-guest.mjs /opt/lingchuang/vm-guest.mjs
+COPY services/runner-vm/guest/vm-guest.mjs /srv/lengchuang/services/harness/vm-guest.mjs
 # Within the packed rootfs the harness lives at /opt/lingchuang (see init).
 RUN ln -s /srv/lengchuang/services/harness /opt/lingchuang \
     && chmod 755 /init /opt/lingchuang/vm-guest.mjs \
     && mkdir -p /work /run /dev /proc /sys /tmp \
     && chmod 1777 /tmp
 # Tar the rootfs for the pack stage. (docker build cannot tar a stage directly.)
-RUN cd / && find . -xdev | LC_ALL=C sort \
-      | tar --null -T - --numeric-owner --format=gnu -cf /rootfs.tar
+RUN tar --one-file-system --exclude=./rootfs.tar --numeric-owner --format=gnu -cf /rootfs.tar -C / .
 
 # ---- kernel + modules from Alpine linux-virt ------------------------------
 FROM scratch AS alpine-minirootfs
@@ -49,6 +49,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv/lengchuang/services/harness
 COPY --from=guest-rootfs /srv/lengchuang/services/harness /srv/lengchuang/services/harness
+COPY --from=guest-rootfs /srv/lengchuang/shared /srv/lengchuang/shared
+RUN ln -s /srv/lengchuang/services/harness /opt/lingchuang
 COPY services/runner-vm/vm-host.mjs /opt/lingchuang-vm/vm-host.mjs
 COPY --from=kernel-stage /out/ /opt/lingchuang-vm/
 LABEL io.lengchuang.isolation="vm-v1" io.lengchuang.web-apps="v1"

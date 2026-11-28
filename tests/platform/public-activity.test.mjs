@@ -17,3 +17,17 @@ test("public plans and relative source actions are bounded and have an allowlist
   assert.equal(many.events.length,MAX_FILE_EVENTS);
   assert.equal(many.events[0].id,100-MAX_FILE_EVENTS);
 });
+
+test("public browser evidence separates widths and revisions and keeps only bounded counts and reasons", () => {
+  const base = { kind: "browser", viewport: "desktop", status: "done", code: "ok", passed: 20, total: 20 };
+  const older = { id: 10, ...base, current: false };
+  const failure = { id: 14, kind: "browser", viewport: "mobile", status: "failed", code: "browser", passed: 4, total: 8, reason: "overflow", current: true };
+  const unavailable = { id: 15, kind: "browser", viewport: "desktop", status: "failed", code: "unavailable", current: true };
+  const raw = { path: "form.html", line: 42, url: "https://private.invalid", target: "保存", value: "虚构客户", steps: ["fixture"], digest: "private" };
+  const activity = sanitizeActivity({ revision: 19, plan: [], events: [], checks: [
+    { ...failure, ...raw }, { ...older, ...raw }, { ...unavailable, ...raw },
+    { id: 20, ...base, passed: 19 }, { id: 21, ...base, total: 21, passed: 21 }, { id: 22, ...base, viewport: "wide" },
+    { ...failure, id: 23, passed: 8 }, { ...failure, id: 24, reason: "private text" }, { id: 25, ...base, reason: "assertion" },
+  ] });
+  assert.deepEqual(activity.checks, [older, failure, unavailable]);
+});

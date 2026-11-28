@@ -6,8 +6,10 @@ import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { guardTool } from "./access.mjs";
 import { runAppCheck } from "./check-app.mjs";
 import { isolatedUnits } from "./isolated-units.mjs";
+import { sourceDigest } from "./source.mjs";
 
 test("the private unit forwards checks to the configured site through its own gateway", async t => {
   const channels = await mkdtemp(join(tmpdir(), "lc-gate-"));
@@ -102,4 +104,73 @@ test("an unavailable checker and invalid API assertions cannot be reported as a 
     const result = await runAppCheck({ mode: "api", cases }, context);
     assert.deepEqual(result, { status: "failed", code: "unavailable", detail: "unavailable" });
   }
+});
+
+test("browser checks send the captured static or full-stack source to the bound gateway and return only its receipt", async t => {
+  const workspace = await mkdtemp(join(tmpdir(), "lc-browser-check-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const html = "<label>客户<input></label><button>保存</button>";
+  await writeFile(join(workspace, "index.html"), html);
+  const steps = [
+    { action: "fill", target: "客户", value: "虚构客户" }, { action: "click", target: "保存" },
+    { action: "reload" }, { action: "expectText", target: "虚构客户" }, { action: "layout" },
+  ];
+  const valid = { ok: true, code: "ok", passed: 5, total: 5, viewport: "desktop" };
+  let reply = valid, httpStatus = 200;
+  const requests = [], digests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ path: req.url, token: req.headers.authorization, turn: req.headers["x-lingchuang-turn"],
+      payload: JSON.parse(Buffer.concat(chunks)) });
+    res.writeHead(httpStatus, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(done => server.close(done)));
+  const context = { workspace, signal: AbortSignal.timeout(20_000), endpoint: "http://127.0.0.1:" + server.address().port + "/api/inference/unit-a/check",
+    token: "fixture-token", messageId: "turn-b", onSnapshot: digest => digests.push(digest) };
+  const input = { mode: "browser", viewport: "desktop", steps };
+  const guard = args => guardTool(workspace, "session-a", { name: "check_app", agent: { id: "session-a" }, arguments: args });
+  assert.equal(guard(input), undefined);
+  for (const extra of [{ url: "https://elsewhere.invalid" }, { cases: [] }, { headers: {} }])
+    assert.equal(typeof guard({ ...input, ...extra }), "string");
+  for (const bad of [
+    { ...input, viewport: "other" }, { ...input, steps: [] }, { ...input, steps: Array(21).fill({action:"layout"}) },
+    { ...input, steps: [{action:"click",target:"保存"}] }, { ...input, steps: [{action:"reload",target:"/"}, {action:"layout"}] },
+    { ...input, steps: [{action:"fill",target:"客户"}, {action:"layout"}] }, { ...input, steps: [{action:"script",value:"1"}, {action:"layout"}] },
+  ]) assert.equal((await runAppCheck(bad, context)).status, "failed");
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await runAppCheck(input, context), { status: "done", code: "ok", viewport: "desktop", passed: 5, total: 5 });
+  assert.deepEqual(requests[0], { path: "/api/inference/unit-a/check", token: "Bearer fixture-token", turn: "turn-b", payload: { ...input, html } });
+  assert.equal(digests.at(-1), sourceDigest(html, null));
+
+  const manifest = '{"format":"lengchuang.web.v1","runtime":"python"}';
+  const backend = "def handle(request, state):\n    return {'status': 200, 'body': []}\n";
+  await writeFile(join(workspace, "lengchuang.json"), manifest);
+  await writeFile(join(workspace, "server.py"), backend);
+  const mobile = { ...input, viewport: "mobile" };
+  reply = { ok: false, code: "browser", viewport: "mobile", passed: 4, total: 5, reason: "overflow" };
+  assert.deepEqual(await runAppCheck(mobile, context), { status: "failed", code: "browser", detail: "browser",
+    viewport: "mobile", passed: 4, total: 5, reason: "overflow" });
+  const bundle = { format: "lengchuang.web.v1", runtime: "python", files: { "index.html": html, "lengchuang.json": manifest, "server.py": backend } };
+  assert.deepEqual(requests[1].payload, { ...mobile, bundle });
+  assert.equal(digests.at(-1), sourceDigest(html, bundle));
+  for (const malformed of [
+    null, { ...valid, viewport: "mobile" }, { ...valid, total: 4, passed: 4 }, { ...valid, passed: 4 },
+    { ...valid, ok: false }, { ...valid, code: "browser" }, { ...valid, reason: "assertion" },
+    { ...valid, ok: false, code: "browser", passed: 2, reason: "private response" }, { ...valid, passed: "5" },
+    { ...valid, diagnostics: "x".repeat(8_000) },
+  ]) {
+    reply = malformed;
+    assert.deepEqual(await runAppCheck(input, context), { status: "failed", code: "unavailable", detail: "unavailable", viewport: "desktop" });
+  }
+  reply = { ok: false, code: "unavailable", passed: 1, total: 5, viewport: "desktop", reason: "timeout" };
+  for (httpStatus of [200, 503, 504]) {
+    assert.deepEqual(await runAppCheck(input, context), { status: "failed", code: "unavailable", detail: "unavailable",
+      passed: 1, total: 5, viewport: "desktop", reason: "timeout" });
+  }
+  reply = valid;
+  for (httpStatus of [400, 401, 429, 503])
+    assert.equal((await runAppCheck(input, context)).code, "unavailable");
 });

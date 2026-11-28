@@ -1,4 +1,5 @@
 import { validateSourcePath } from "./web-bundle.mjs";
+import { BROWSER_VIEWPORTS, parseBrowserReceipt } from "./browser-check.mjs";
 
 // Only deliberate public plan labels and structured file actions cross the runner boundary.
 // Conversation text, command output and tool arguments are never used as fallbacks.
@@ -21,6 +22,33 @@ function publicFile(value) {
   try { validateSourcePath(value); return true; } catch { return false; }
 }
 
+function publicCheck(check) {
+  if (!Number.isSafeInteger(check?.id) || check.id < 0 || !["done", "failed"].includes(check.status)) return null;
+  const { id, kind, status, code, viewport, passed, total } = check;
+  const output = { id, kind, status, code };
+  if (typeof check.current === "boolean") output.current = check.current;
+  if (kind === "browser") {
+    if (!BROWSER_VIEWPORTS.includes(viewport)) return null;
+    output.viewport = viewport;
+    // A locally rejected plan or unavailable gateway has no measured step count.
+    if (status === "failed" && code === "unavailable" && passed === undefined && total === undefined && check.reason === undefined)
+      return output;
+    const receipt = parseBrowserReceipt({ ...check, ok: status === "done" }, viewport, total);
+    if (!receipt) return null;
+    output.passed = receipt.passed;
+    output.total = receipt.total;
+    if (receipt.reason) output.reason = receipt.reason;
+    return output;
+  }
+  if (!["source", "api"].includes(kind) || !["ok", "structure", "syntax", "cases", "unavailable"].includes(code) ||
+      (status === "done") !== (code === "ok")) return null;
+  if (publicFile(check.path)) output.path = check.path;
+  if (Number.isSafeInteger(check.line) && check.line > 0 && check.line <= 1_000_000) output.line = check.line;
+  if (Number.isInteger(total) && total >= 1 && total <= 4 && Number.isInteger(passed) && passed >= 0 && passed <= total)
+    Object.assign(output, { passed, total });
+  return output;
+}
+
 export function sanitizeActivity(value) {
   if (!value || !Number.isInteger(value.revision) || value.revision < 1 || value.revision > 0xffffffff ||
       !Array.isArray(value.plan) || !Array.isArray(value.events)) return null;
@@ -37,16 +65,8 @@ export function sanitizeActivity(value) {
   }
   const checks = new Map();
   for (const check of (Array.isArray(value.checks) ? value.checks.slice(-MAX_APP_CHECKS) : [])) {
-    if (!Number.isSafeInteger(check?.id) || check.id < 0 || !["source", "api"].includes(check.kind) ||
-        !["done", "failed"].includes(check.status) || !["ok","structure","syntax","cases","unavailable"].includes(check.code) ||
-        (check.status === "done") !== (check.code === "ok")) continue;
-    const output = { id:check.id, kind:check.kind, status:check.status, code:check.code };
-    if (typeof check.current === "boolean") output.current = check.current;
-    if (publicFile(check.path)) output.path = check.path;
-    if (Number.isSafeInteger(check.line) && check.line > 0 && check.line <= 1_000_000) output.line = check.line;
-    if (Number.isInteger(check.total) && check.total >= 1 && check.total <= 4 && Number.isInteger(check.passed) &&
-        check.passed >= 0 && check.passed <= check.total) Object.assign(output, { passed:check.passed, total:check.total });
-    checks.set(check.id, output);
+    const output = publicCheck(check);
+    if (output) checks.set(output.id, output);
   }
   return { revision: value.revision, plan, events: [...events.values()].sort((a, b) => a.id - b.id),
     ...(checks.size && {checks: [...checks.values()].sort((a, b) => a.id - b.id)}) };

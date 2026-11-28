@@ -8,6 +8,7 @@
 !web-bundle.mjs
 !job-activity.mjs
 !thread-goal.mjs
+!browser-check.mjs
 !access.mjs
 !activity.mjs
 !check-app.mjs

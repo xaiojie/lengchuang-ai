@@ -1,4 +1,4 @@
-// Exercise the published DSH server and Web API locally. Only the model response is scripted.
+// Exercise the published DSH server and Web API with local model and private check-service fixtures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -59,14 +59,23 @@ const model = createServer(async (req, res) => {
   if (scenario) {
     const turn = scenario;
     if (req.url === `/api/inference/${projectId}/check`) {
-      // This is a protocol fixture. Only the platform's separate executor
-      // tests run the business handlers; this service never runs project code.
+      // The separate executor and browser suites exercise generated applications.
+      // Here the fixture verifies the official SDK's request and receipt contract.
       try {
         assert.equal(req.method, "POST");
         assert.equal(req.headers.authorization, "Bearer " + derived);
         assert.equal(req.headers["x-lingchuang-turn"], turn.source);
-        assert.deepEqual(contents.cases, turn.checkCases);
         const attempt = turn.checks++;
+        if (turn.browserChecks) {
+          const check = turn.browserChecks[attempt];
+          assert.ok(check, "unexpected browser check");
+          assert.deepEqual(contents, check.request);
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            ...check.reply, diagnostics: "private-browser-observation-not-for-model",
+          }));
+          return;
+        }
+        assert.deepEqual(contents.cases, turn.checkCases);
         assert.ok(attempt < 2);
         assert.equal(contents.bundle.files["server.mjs"], turn.sources[attempt]);
         const result = attempt === 0 ? { ok: false, passed: 1, total: 2, code: "assertion" } :
@@ -85,7 +94,14 @@ const model = createServer(async (req, res) => {
       assert.equal(contents.stream, true);
       assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
       assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "todo_write"));
-      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "check_app"));
+      const appCheck = contents.tools.find(tool => (tool.function?.name ?? tool.name) === "check_app");
+      const checkSchema = messages ? appCheck?.input_schema : appCheck?.function?.parameters;
+      assert.deepEqual(checkSchema?.properties.mode.enum, ["source", "api", "browser"]);
+      assert.deepEqual(checkSchema.properties.viewport.enum, ["desktop", "mobile"]);
+      const browserStep = checkSchema.properties.steps.items;
+      assert.deepEqual(browserStep.properties.action.enum, ["click", "fill", "select", "expectText", "expectValue", "reload", "layout"]);
+      assert.equal(browserStep.properties.target.type, "string");
+      assert.equal(browserStep.properties.value.type, "string");
       if (!messages) assert.equal(contents.stream_options.include_usage, true);
       const actions = turn.actions ?? [{ name: "write", input: { file_path: "index.html", content: turn.html } }];
       const step = turn.calls.length;
@@ -98,7 +114,7 @@ const model = createServer(async (req, res) => {
         assert.ok(messages ? last.content.some(item => item.type === "tool_result") : last.role === "tool",
           "follow-up requests must contain the actual Harness tool result");
         const expected = actions[step - 1].expected;
-        if (expected) assert.ok(JSON.stringify(last).includes(expected), "native read did not return the restored source");
+        if (expected) assert.ok(JSON.stringify(last).includes(expected), "unexpected Harness result for " + actions[step - 1].name);
         if (turn.provider === "moonshotai")
           assert.equal(contents.messages.findLast(item => item.role === "assistant").reasoning_content, "fixture-tool-selection");
       }
@@ -324,6 +340,54 @@ async function checkModelValidation() {
   assert.equal(result.activity.events.filter(event => event.kind === "edit" && event.status === "done").length, 2);
   assert.ok(!JSON.stringify(scenario.calls).includes("private-check-response-not-for-model"));
   assert.ok(!JSON.stringify(result.activity).includes("/api/count"));
+  return { messageId, activity: result.activity };
+}
+
+async function checkBrowserReceipts() {
+  const messageId = randomUUID();
+  const html = '<main style="width:900px"><label>客户姓名<input></label><button>登记</button><p></p></main><script>const list=document.querySelector("p");list.textContent=localStorage.getItem("name");document.querySelector("button").onclick=()=>{const name=document.querySelector("input").value;localStorage.setItem("name",name);list.textContent=name}</script>';
+  const fixed = html.replace("width:900px", "max-width:900px");
+  const steps = [
+    { action: "fill", target: "客户姓名", value: "虚构姓名甲" }, { action: "click", target: "登记" },
+    { action: "reload" }, { action: "expectText", target: "虚构姓名甲" }, { action: "layout" },
+  ];
+  const tool = (viewport, expected) => ({ name: "check_app", input: { mode: "browser", viewport, steps }, expected });
+  const checks = [
+    { request: { mode: "browser", viewport: "mobile", html, steps },
+      reply: { ok: false, code: "browser", viewport: "mobile", passed: 4, total: 5, reason: "overflow" } },
+    { request: { mode: "browser", viewport: "mobile", html: fixed, steps },
+      reply: { ok: true, code: "ok", viewport: "mobile", passed: 5, total: 5 } },
+    { request: { mode: "browser", viewport: "desktop", html: fixed, steps },
+      reply: { ok: true, code: "ok", viewport: "desktop", passed: 5, total: 5 } },
+  ];
+  const turn = { projectId, messageId, prompt: "检查手机和桌面能否登记客户、刷新读回，以及页面宽度。", provider: "deepseek",
+    model: "deepseek-flash", base: { id: randomUUID(), html } };
+  const actions = [
+    tool("mobile", "横向溢出"), { name: "read", input: { file_path: "index.html" }, expected: "width:900px" },
+    { name: "edit", input: { file_path: "index.html", old_string: "width:900px", new_string: "max-width:900px" } },
+    tool("mobile", "手机浏览器实测通过"), tool("desktop", "桌面浏览器实测通过"),
+  ];
+  scenario = { ...turn, source: messageId, calls: [], browserChecks: checks, checks: 0, actions };
+  assert.deepEqual(await (await api("managed-handoff", turn)).json(), receipt);
+  const result = await waitFor("browser checks and repair retained in the same official DSH turn", async () => {
+    const payload = await (await api("receipt", { projectId, messageId })).json();
+    return payload.state === "ready" && payload;
+  });
+  assert.equal(result.html, fixed);
+  assert.equal(scenario.checks, 3);
+  const receipts = result.activity.checks.map(({id, ...check}) => {
+    assert.ok(Number.isSafeInteger(id));
+    return check;
+  });
+  assert.deepEqual(receipts, [
+    { kind: "browser", viewport: "mobile", status: "failed", code: "browser", passed: 4, total: 5, reason: "overflow", current: false },
+    { kind: "browser", viewport: "mobile", status: "done", code: "ok", passed: 5, total: 5, current: true },
+    { kind: "browser", viewport: "desktop", status: "done", code: "ok", passed: 5, total: 5, current: true },
+  ]);
+  assert.ok(!JSON.stringify(scenario.calls).includes("private-browser-observation-not-for-model"));
+  const activity = JSON.stringify(result.activity);
+  for (const secret of ["虚构姓名甲", "登记", "客户姓名", "localStorage", "private-browser-observation", "127.0.0.1"])
+    assert.ok(!activity.includes(secret));
   return { messageId, activity: result.activity };
 }
 
@@ -659,9 +723,12 @@ try {
   await checkProjectToolBoundary();
   const publicTurn = await checkPublicActivity();
   const checkedTurn = await checkModelValidation();
+  const browserTurn = await checkBrowserReceipts();
   await checkFullStack();
   assert.deepEqual((await (await api("receipt", { projectId, messageId: publicTurn.messageId })).json()).activity, publicTurn.activity);
   assert.deepEqual((await (await api("receipt", { projectId, messageId: checkedTurn.messageId })).json()).activity, checkedTurn.activity);
+  assert.deepEqual((await (await api("receipt", { projectId, messageId: browserTurn.messageId })).json()).activity, browserTurn.activity);
+  console.log("Official DSH sent a mobile and desktop browser plan to a scripted private check service, repaired the old source, and retained version-bound receipts after restart.");
   console.log("Official DSH ran the source checker, located a real syntax error and retested the repair. A scripted private API gateway verified business-case transport, repair and retry.");
   console.log("Official DSH plan updates and real file starts, successes and failures produced public progress, isolated from editor turns and retained after restart.");
   await stop();

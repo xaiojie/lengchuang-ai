@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>烘焙配方换算</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#fcf4e5;color:#442c24;font:18px/1.6 system-ui,sans-serif}main{max-width:36rem;margin:7vh auto;padding:1.5rem}h1{font-family:serif}label{display:block;margin:.6rem 0}input,button{font:inherit;border-radius:.4rem;padding:.35rem .65rem}input{display:block;width:100%;border:1px solid #a9927d}button{margin:.8rem 0;border:0;background:#793925;color:#fff}output{display:block;min-height:2rem;font-weight:bold}
+</style>
+<main><h1>烘焙配方换算</h1><form>
+  <label>原料克数<input type="number" step="any" name="grams" required></label>
+  <label>原份数<input type="number" name="original" required></label>
+  <label>目标份数<input type="number" name="target" required></label>
+  <button>换算</button></form><output aria-live="polite"></output></main>
+<script>
+  document.querySelector("form").onsubmit = async event => {
+    event.preventDefault();
+    const output = document.querySelector("output");
+    const body = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      const response = await fetch("/api/scale", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+      const result = await response.json();
+      output.textContent = response.ok ? "需要 " + result.grams + " 克" : result.error;
+    } catch { output.textContent = "暂时无法换算"; }
+  };
+</script></html>
