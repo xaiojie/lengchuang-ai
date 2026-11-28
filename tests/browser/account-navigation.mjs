@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
+import { modelPicker } from "../workspace-controls.mjs";
 
 test("the native landing form preserves early input and model through sign-in navigation, reload and hydration", async t => {
   const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
@@ -25,7 +26,7 @@ test("the native landing form preserves early input and model through sign-in na
   await context.unroute(chunks);
   const hydrated = page.waitForResponse(response => new URL(response.url()).pathname === "/api/models");
   await page.reload(); await hydrated;
-  assert.equal(await input.inputValue(),draft); assert.equal(await picker.inputValue(),model);
+  assert.equal(await input.inputValue(),draft); assert.equal(await modelPicker(page,"生成模型").getAttribute("value"),model);
 });
 
 // Run against the production build; Vinext's development router behaves differently.
@@ -61,6 +62,19 @@ test("a visitor can open account pages from the built site and retain the projec
   await page.getByRole("link", { name: "我的项目", exact: true }).click();
   await page.getByRole("heading", { name: "我的项目", exact: true }).waitFor();
   assert.equal(await page.locator(".project-card").first().getAttribute("href"), new URL(project).pathname);
+  await page.goto(base + "/workspace?view=profile");
+  await page.getByRole("button", { name: "编辑资料" }).click();
+  await page.getByLabel("昵称").fill("活动工作室");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText("昵称已更新。").waitFor();
+  await page.getByRole("button", { name: "深色", exact: true }).click();
+  await page.reload();
+  await page.getByRole("heading", { name: "活动工作室" }).waitFor();
+  assert.equal(await page.locator(".ws-app").getAttribute("data-theme"), "dark");
+  const plans = page.getByRole("button", { name: "查看方案" });
+  await plans.click(); await page.getByRole("dialog", { name: "购买方案" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await plans.evaluate(el => el === document.activeElement), true);
   assert.deepEqual(errors, []);
 });
 

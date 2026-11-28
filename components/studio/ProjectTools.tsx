@@ -1,5 +1,6 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   Check,
@@ -11,6 +12,8 @@ import {
   FileCode2,
   History,
   Monitor,
+  PanelRightClose,
+  PanelRightOpen,
   Rocket,
   RotateCcw,
   Save,
@@ -93,6 +96,11 @@ export function ProjectTools({
   title,
   tool,
   setTool,
+  expanded,
+  onSelect,
+  onCollapse,
+  backButton,
+  divider,
   data,
   load,
   live,
@@ -102,7 +110,6 @@ export function ProjectTools({
   harnessReady,
   size,
   setSize,
-  onReturnChat,
   model,
   signedIn,
 }: {
@@ -110,8 +117,13 @@ export function ProjectTools({
   threadId: string;
   onBranch: (version: string) => void;
   title: string;
-  tool: Tool;
+  tool: Tool | null;
   setTool: (v: Tool) => void;
+  expanded: boolean;
+  onSelect: (v: Tool) => void;
+  onCollapse: () => void;
+  backButton: RefObject<HTMLButtonElement | null>;
+  divider: ReactNode;
   data: Versions;
   load: () => Promise<Versions>;
   live: string | null;
@@ -121,7 +133,6 @@ export function ProjectTools({
   harnessReady: boolean;
   size: string;
   setSize: (v: string) => void;
-  onReturnChat: () => void;
   model: ModelSelection;
   signedIn: boolean;
 }) {
@@ -181,8 +192,9 @@ export function ProjectTools({
     }
   }
   function switchTool(t: Tool) {
-    setNotice("");
-    setTool(t);
+    if (expanded && tool === t) { onCollapse(); return; }
+    if (tool !== t) setNotice("");
+    onSelect(t);
   }
   function button(t: Tool, label: string, Icon: typeof Monitor) {
     return (
@@ -191,7 +203,8 @@ export function ProjectTools({
         type="button"
         title={label}
         aria-label={label}
-        aria-pressed={tool === t}
+        aria-controls="ws-tool-panel"
+        aria-expanded={expanded && tool === t}
         onClick={() => switchTool(t)}
       >
         <Icon size={18} />
@@ -289,8 +302,9 @@ export function ProjectTools({
   );
   return (
     <section className="ws-output" aria-label="项目工具">
-      <div className={"ws-tool-body tool-" + tool}>
-        <button onClick={onReturnChat} className="ws-back-chat">
+      {divider}
+      <div id="ws-tool-panel" className={"ws-tool-body tool-" + (tool ?? "closed")} hidden={!expanded}>
+        <button ref={backButton} onClick={onCollapse} className="ws-back-chat">
           返回项目对话
         </button>
         {notice && (
@@ -433,7 +447,6 @@ export function ProjectTools({
             ))}
           </div>
         )}
-        {trial && <TrialFrame html={trial.html} backend={trial.backend} onResult={trialDone} />}
         {tool === "history" && !comparing && (
           <div className="ws-pane">
             <h2>版本历史</h2>
@@ -533,8 +546,14 @@ export function ProjectTools({
         )}
       </div>
       <nav className="ws-rail" aria-label="项目面板">
+        <button type="button" className="ws-rail-toggle" aria-controls="ws-tool-panel" aria-expanded={expanded}
+          aria-label={expanded ? "收起工具面板" : "展开工具面板"} title={expanded ? "收起工具面板" : "展开工具面板"}
+          onClick={() => expanded ? onCollapse() : onSelect(tool ?? "preview")}>
+          {expanded ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+        </button>
         {tools.map(([t,label,Icon]) => button(t,label,Icon))}
       </nav>
+      {trial && createPortal(<TrialFrame html={trial.html} backend={trial.backend} onResult={trialDone} />, document.body)}
     </section>
   );
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BrandMark } from "@/components/BrandMark";
 import {
   ArrowUpRight,
@@ -41,6 +41,8 @@ export function Sidebar({
   onLogout,
   collapsed,
   onCollapse,
+  onOpenPricing,
+  divider,
   open,
   onOpen,
 }: {
@@ -53,11 +55,14 @@ export function Sidebar({
   onLogout: () => void;
   collapsed: boolean;
   onCollapse: () => void;
+  onOpenPricing: () => void;
+  divider: ReactNode;
   open: boolean;
   onOpen: (v: boolean) => void;
 }) {
   const [account, setAccount] = useState(false);
   const foot = useRef<HTMLDivElement>(null);
+  const accountButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!account) return;
     function click(e: PointerEvent) {
@@ -85,7 +90,7 @@ export function Sidebar({
         <Menu size={19} />
       </button>
       {open && <button className="ws-scrim" aria-label="关闭工作台导航" onClick={() => onOpen(false)} />}
-      <aside className={"ws-sidebar" + (open ? " is-open" : "")} aria-label="工作台导航">
+      <aside id="ws-navigation" className={"ws-sidebar" + (open ? " is-open" : "")} aria-label="工作台导航">
         <div className="ws-sidebar-head">
           <a href="/" className="ws-brand" aria-label="棱创AI 首页">
             <BrandMark className="ws-brand-icon" />
@@ -95,7 +100,8 @@ export function Sidebar({
           </a>
           <button
             className="ws-collapse"
-            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-label={open || !collapsed ? "收起侧栏" : "展开侧栏"}
+            aria-expanded={open || !collapsed}
             onClick={() => {
               if (open) onOpen(false);
               else onCollapse();
@@ -135,15 +141,16 @@ export function Sidebar({
           )}
         </div>
         <div className="ws-side-foot" ref={foot}>
-          <a className="ws-price-link" title="价格方案" href="/#pricing">
+          <button className="ws-price-link" title="价格方案" aria-label="价格方案" aria-haspopup="dialog"
+            onClick={event => { event.currentTarget.focus({preventScroll: true}); setAccount(false); onOpenPricing(); }}>
             <span className="ws-tile">
               <Wallet size={17} />
             </span>
             <span>
-              价格方案<small>模型用量与自带密钥</small>
+              价格方案<small>查看购买方案</small>
             </span>
             <ChevronRight size={14} />
-          </a>
+          </button>
           {account && (
             <div className="ws-account-menu">
               <strong>{label}</strong>
@@ -156,10 +163,14 @@ export function Sidebar({
                 <KeyRound />
                 模型密钥
               </a>
-              <a href="/#pricing">
+              <button className="ws-account-item" aria-haspopup="dialog" onClick={() => {
+                accountButton.current?.focus({preventScroll: true});
+                setAccount(false);
+                onOpenPricing();
+              }}>
                 <Wallet />
-                价格与用量
-              </a>
+                价格方案
+              </button>
               <a href="/">
                 <Globe />
                 官网首页
@@ -217,6 +228,7 @@ export function Sidebar({
             </div>
           )}
           <button
+            ref={accountButton}
             className="ws-account-trigger"
             aria-expanded={account}
             aria-label="账户菜单"
@@ -230,6 +242,7 @@ export function Sidebar({
             <ChevronsUpDown size={14} />
           </button>
         </div>
+        {divider}
       </aside>
     </>
   );

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
+import { openTool } from "../workspace-controls.mjs";
 
 const origin = process.env.APP_BASE_URL || "http://127.0.0.1:18754";
 if (new URL(origin).origin !== "http://127.0.0.1:18754") throw Error("Requires the private full-stack staging origin.");
@@ -49,6 +50,7 @@ try {
     await call(plans[1-i].owner,project+"/backend?version="+first.thread.headVersionId,{method:"GET",path:"/api/notes"},404);
     const work=await owner.newPage();
     await work.goto("/workspace/"+id);
+    await openTool(work,"应用预览");
     const preview=work.frameLocator('iframe[title="网页运行预览"]');
     await displayed(preview,"revision-1");
     await preview.getByRole("textbox").fill("预览数据");

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
+import { chooseModel, modelPicker, openTool } from "../workspace-controls.mjs";
 import { publishedDocument, publishedPolicy } from "../../components/studio/preview.ts";
 import { createSourceArchive } from "../../components/studio/source-archive.ts";
 
@@ -163,7 +164,7 @@ async function save(page, text) {
   await page.getByText("源码已保存为新版本。").waitFor();
 }
 async function publish(page) {
-  await panel(page,"发布").click();
+  await openTool(page,"发布");
   await page.getByRole("button",{name:/试跑并(重新)?发布/}).click();
 }
 async function published(page) { await page.getByText("已发布，可以打开或复制作品链接。").waitFor(); }
@@ -173,7 +174,8 @@ test("eight project routes open concurrently and keep their selected model, prev
   const pages=await Promise.all(projects.map(async (p,i)=>{
     const page=await context.newPage(); await page.goto(url(p.id));
     await heading(page,p.title).waitFor();
-    assert.equal(await page.getByLabel("下一轮模型").inputValue(),encoded(models[i%models.length]));
+    assert.equal(await modelPicker(page,"下一轮模型").getAttribute("value"),encoded(models[i%models.length]));
+    await openTool(page,"应用预览");
     await heading(page.frameLocator('iframe[title="网页运行预览"]'),`作品 ${i+1}`).waitFor();
     await page.getByLabel("补充需求").fill(`未发出的想法 ${i+1}`);
     await panel(page,"源码").click(); assert.ok((await page.getByLabel("网页源码").inputValue()).includes(`<h1>作品 ${i+1}</h1>`));
@@ -203,13 +205,13 @@ test("two tabs branch from a version, keep both drafts through a publishing conf
   const branch=new URL(b.url()).searchParams.get("thread"); assert.notEqual(branch,project);
   assert.equal(threads.get(branch).baseVersionId,original);
   await b.getByLabel("补充需求").fill("备选未发送内容");
-  await b.getByLabel("下一轮模型").selectOption(encoded(models[1]));
+  await chooseModel(b,"下一轮模型",encoded(models[1]));
   await panel(b,"源码").click(); await b.getByLabel("网页源码").fill(html("乙方案"));
   await b.getByLabel("切换对话").selectOption(project); await b.waitForURL(url(project,project));
   assert.equal(await b.getByLabel("补充需求").inputValue(),"");
   await b.getByLabel("切换对话").selectOption(branch); await b.waitForURL(url(project,branch));
   await b.reload(); assert.equal(await b.getByLabel("补充需求").inputValue(),"备选未发送内容");
-  assert.equal(await b.getByLabel("下一轮模型").inputValue(),encoded(models[1]));
+  assert.equal(await modelPicker(b,"下一轮模型").getAttribute("value"),encoded(models[1]));
   await panel(b,"源码").click(); assert.equal(await b.getByLabel("网页源码").inputValue(),html("乙方案"));
   await button(b,"保存新版本").click(); await b.getByText("源码已保存为新版本。").waitFor();
   const download=b.waitForEvent("download"); await button(b,"下载源码").click();
@@ -248,7 +250,7 @@ test("mobile queues, cancels and explicitly resumes the original job after its v
   const {context,projects,tasks,calls,draft,threads}=await setup(t,{viewport:{width:375,height:812},hasTouch:true,isMobile:true});
   const page=await context.newPage(), id=projects[0].id;
   await page.goto(url(id,id));
-  await page.getByLabel("下一轮模型").selectOption(encoded(models[1]));
+  await chooseModel(page,"下一轮模型",encoded(models[1]));
   await page.getByLabel("补充需求").fill("等待专用模型的修改"); await button(page,"发送").click();
   await page.getByText("等待模型密钥",{exact:true}).waitFor();
   const job=tasks.get(id)[0];
@@ -261,7 +263,7 @@ test("mobile queues, cancels and explicitly resumes the original job after its v
   assert.equal(calls.filter(c=>c.post?.action==="resume").length,0);
   await button(page,"继续此任务").click(); await page.getByText("排队中 · 第 3 位",{exact:true}).waitFor();
   assert.equal(calls.find(c=>c.post?.action==="resume").post.jobId,job.id);
-  await page.getByLabel("下一轮模型").selectOption(encoded(models[0]));
+  await chooseModel(page,"下一轮模型",encoded(models[0]));
   await page.getByLabel("补充需求").fill("排队中的第二项"); await button(page,"发送").click();
   const second=page.locator(".ws-task").filter({hasText:"排队中的第二项"}); await button(second,"取消任务").click();
   await page.getByText("任务已取消",{exact:true}).waitFor();
@@ -327,15 +329,15 @@ test("reloading after lost acknowledgements reuses each thread or message reques
   assert.equal(creates.length,2); assert.deepEqual(creates[0].post,creates[1].post);
   assert.equal([...threads.values()].filter(x=>x.projectId===project).length,2);
   const send=button(page,"发送"), field=page.getByLabel("补充需求");
-  await page.getByLabel("下一轮模型").selectOption(encoded(models[1])); await field.fill("保留任务记录"); dropped.add("messages");
+  await chooseModel(page,"下一轮模型",encoded(models[1])); await field.fill("保留任务记录"); dropped.add("messages");
   await send.click(); await page.getByText("未收到消息确认。").waitFor();
   Object.assign(thread,models[3]); // A different tab changed the saved selection while this response was lost.
   await page.reload(); assert.equal(await field.inputValue(),"保留任务记录");
-  assert.equal(await page.getByLabel("下一轮模型").inputValue(),encoded(models[1]));
+  assert.equal(await modelPicker(page,"下一轮模型").getAttribute("value"),encoded(models[1]));
   await send.click(); await page.waitForFunction(()=>document.querySelector('.ws-composer textarea')?.value==='');
   const posts=()=>calls.filter(c=>c.path.endsWith("/messages"));
   assert.deepEqual(posts()[0].post,posts()[1].post); assert.equal(tasks.get(id).length,1);
-  await page.getByLabel("下一轮模型").selectOption(encoded(models[0])); await field.fill("第二个并行提交"); await send.click();
+  await chooseModel(page,"下一轮模型",encoded(models[0])); await field.fill("第二个并行提交"); await send.click();
   const old=page.locator(".ws-task").filter({hasText:"保留任务记录"});
   const newer=page.locator(".ws-task").filter({hasText:"第二个并行提交"});
   await button(newer,"取消任务").waitFor(); keys.add(models[1].provider);
@@ -343,7 +345,7 @@ test("reloading after lost acknowledgements reuses each thread or message reques
   assert.equal(calls.find(c=>c.post?.action==="resume").post.jobId,tasks.get(id)[0].id);
   await button(old,"取消任务").click(); await newer.getByText("排队中 · 第 3 位",{exact:true}).waitFor();
   assert.equal(tasks.get(id)[0].status,"cancelled"); assert.equal(tasks.get(id)[1].status,"queued");
-  await page.getByLabel("下一轮模型").selectOption(encoded(models[1])); await field.fill("保留任务记录"); await send.click();
+  await chooseModel(page,"下一轮模型",encoded(models[1])); await field.fill("保留任务记录"); await send.click();
   await page.waitForFunction(()=>document.querySelector('.ws-composer textarea')?.value==='');
   assert.notEqual(posts().at(-1).post.requestId,posts()[0].post.requestId); assert.equal(tasks.get(id).length,3);
 });
@@ -351,6 +353,7 @@ test("reloading after lost acknowledgements reuses each thread or message reques
 test("a running branch opens its own live preview, native session and sign-in return URL",async t=>{
   const {context,projects,threads,runtime,tasks,calls}=await setup(t);
   const page=await context.newPage(), project=projects[0].id; await page.goto(url(project));
+  await openTool(page,"应用预览");
   const layer=page.locator('iframe[title="网页运行预览"]');
   const originalNote=page.frameLocator('iframe[title="网页运行预览"]').getByLabel("笔记");
   await originalNote.evaluate(input=>{
@@ -378,6 +381,7 @@ test("a running branch opens its own live preview, native session and sign-in re
   assert.equal(calls.filter(call=>call.path.endsWith("/threads") && call.post).length,1);
   const source=html("正在生成的备选网页"); runtime.set(id,source); tasks.get(id).push({id:randomUUID(),status:"running",prompt:"自己的预览"});
   await page.reload();
+  await openTool(page,"应用预览");
   const preview=page.frameLocator('iframe[title="网页运行预览"]');
   await heading(preview,"正在生成的备选网页").waitFor();
   await preview.getByLabel("笔记").fill("只属于备选方案");
@@ -388,6 +392,7 @@ test("a running branch opens its own live preview, native session and sign-in re
   const open=page.waitForEvent("popup"); await page.getByRole("link",{name:"在新标签页打开此对话"}).click();
   const shared=await open; await shared.waitForURL(url(project,id)); assert.equal(await shared.getByLabel("切换对话").inputValue(),id);
   await shared.getByLabel("切换对话").selectOption(project); await shared.waitForURL(url(project,project));
+  await openTool(shared,"应用预览");
   const mainPreview=shared.frameLocator('iframe[title="网页运行预览"]'); await heading(mainPreview,"作品 1").waitFor();
   assert.equal(await mainPreview.getByLabel("笔记").inputValue(),"默认对话自己的笔记");
   await shared.getByLabel("切换对话").selectOption(id); await shared.waitForURL(url(project,id));
@@ -441,6 +446,7 @@ test("backend previews, trials and published pages bind each opaque frame to its
   const id = projects[0].id, thread = threads.get(id), prior = online.get(id), bundle = bundledWeb();
   const active = draft(thread, bundle.files["index.html"], "全栈草稿", false, bundle);
   let broken = false;
+  let pendingTrial;
   const requests = [];
   await context.route("**/backend?**", async route => {
     const url = new URL(route.request().url()), pub = url.pathname === "/api/apps/" + id + "/backend";
@@ -453,6 +459,7 @@ test("backend previews, trials and published pages bind each opaque frame to its
     let status = 200;
     if (call.path === "/api/health") status = 404;
     if (call.path === "/api/notes" && broken) status = 503;
+    if (call.path === "/api/notes" && pendingTrial) await pendingTrial.promise;
     if (call.path === "/api/created") status = 201;
     if (call.path === "/api/empty") status = 204;
     if (call.path === "/api/slow") await new Promise(resolve=>setTimeout(resolve,80));
@@ -460,6 +467,7 @@ test("backend previews, trials and published pages bind each opaque frame to its
   });
   const page = await context.newPage();
   await page.goto(url(id));
+  await openTool(page,"应用预览");
   await page.getByText("Node.js 后端 · 访客共享业务数据",{exact:true}).waitFor();
   const iframe = page.locator('iframe[title="网页运行预览"]'), inside = page.frameLocator('iframe[title="网页运行预览"]');
   await inside.getByText("草稿 " + active,{exact:true}).waitFor();
@@ -481,7 +489,14 @@ test("backend previews, trials and published pages bind each opaque frame to its
   assert.ok(requests.every(item=>!item.pub && item.version===active && item.call.method!=="TRACE" && item.call.path!=="/api/../other"));
   broken=true; await publish(page); await page.getByText(/试跑未通过/).waitFor();
   assert.equal(online.get(id),prior); assert.ok(requests.every(item=>!item.pub));
-  broken=false; await publish(page); await published(page); assert.equal(online.get(id),active);
+  broken=false;
+  pendingTrial=Promise.withResolvers();
+  const committed=page.waitForResponse(response=>response.url().includes("/versions") && response.request().postDataJSON()?.action==="publish");
+  await publish(page); await button(page,"收起工具面板").click();
+  pendingTrial.resolve(); pendingTrial=undefined;
+  await committed;
+  assert.equal(online.get(id),active);
+  await openTool(page,"发布"); await published(page);
   const site=await context.newPage(), publicResponse=await site.goto(base+"/p/"+id);
   const wrapper=await publicResponse.text();
   assert.ok(!wrapper.includes("only-in-server") && !wrapper.includes("dataAccess") && !wrapper.includes("server.mjs"));
@@ -490,7 +505,7 @@ test("backend previews, trials and published pages bind each opaque frame to its
   assert.ok(requests.every(item=>item.call.path!=="/api/health"),"the page already warmed the backend on load");
   const onClick=structuredClone(bundle); onClick.files["index.html"]="<h1>只在点击后读取</h1>";
   const noStartup=draft(thread,onClick.files["index.html"],"没有启动请求",false,onClick);
-  await page.reload(); await panel(page,"发布").click(); await button(page,"只试跑").click();
+  await page.reload(); await openTool(page,"发布"); await button(page,"只试跑").click();
   await page.getByText("试跑完成，页面和草稿后端都已响应。").waitFor();
   assert.deepEqual(requests.filter(item=>item.version===noStartup).map(item=>item.call.path),["/api/health"]);
   assert.equal(online.get(id),active);

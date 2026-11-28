@@ -1,7 +1,7 @@
 "use client";
 
-import { ChevronDown, CircuitBoard } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, ChevronDown, CircuitBoard } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "@/lib/browser-api";
 import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, isProvider, modelGroups, validSelection, type ModelSelection, type Provider } from "@/lib/models";
@@ -47,22 +47,162 @@ function sourceLabel(source: CatalogGroup["keySource"]) {
   return "配置待查";
 }
 
+// The server-rendered select also serves browsers without top-layer popovers.
+const subscribeToBrowser = () => () => {};
+const canUseMenu = () => typeof HTMLElement.prototype.showPopover === "function";
+const nativeOnServer = () => false;
+
+function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement) {
+  const anchor = trigger.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft ?? 0;
+  const top = viewport?.offsetTop ?? 0;
+  const width = viewport?.width ?? document.documentElement.clientWidth;
+  const height = viewport?.height ?? window.innerHeight;
+  const edge = 10;
+  const gap = 6;
+  menu.style.width = Math.min(266, width - edge * 2) + "px";
+  const below = top + height - anchor.bottom - gap - edge;
+  const above = anchor.top - gap - top - edge;
+  const desiredHeight = Math.min(384, menu.scrollHeight + menu.offsetHeight - menu.clientHeight);
+  const opensUp = below < desiredHeight && above > below;
+  menu.style.maxHeight = Math.max(0, Math.min(384, opensUp ? above : below)) + "px";
+  menu.style.left = Math.max(left + edge, Math.min(anchor.left, left + width - edge - menu.offsetWidth)) + "px";
+  const menuTop = opensUp ? anchor.top - gap - menu.offsetHeight : anchor.bottom + gap;
+  menu.style.top = Math.max(top + edge, Math.min(menuTop, top + height - edge - menu.offsetHeight)) + "px";
+}
+
 export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false, separateKeys = false }: {
   catalog: ReturnType<typeof useModelCatalog>;
   value: ModelSelection;
   onChange: (selection: ModelSelection) => void;
   label?: string;
   native?: boolean;
-  disabled?: boolean; separateKeys?: boolean;
+  disabled?: boolean;
+  separateKeys?: boolean;
 }) {
+  const enhanced = useSyncExternalStore(subscribeToBrowser, canUseMenu, nativeOnServer);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const search = useRef({ query: "", time: 0 });
+  const [active, setActive] = useState<string | null>(null);
+  const open = enhanced && !disabled && active !== null;
+  const choices = catalog.groups.flatMap(item => item.models.map(model => ({
+    provider: item.provider, model: model.id, name: model.name, code: item.provider + ":" + model.id,
+  })));
+  const code = value.provider + ":" + value.model;
+  const selected = choices.find(choice => choice.code === code);
+  const highlighted = choices.find(choice => choice.code === active) ?? selected ?? choices[0];
   const group = catalog.groups.find(item => item.provider === value.provider);
   const source = group?.keySource;
   const status = catalog.failed && source === undefined ? "状态暂不可读" : sourceLabel(source);
+
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const list = menu.current;
+    if (!open || !button || !list) return;
+    list.showPopover();
+    const reposition = () => placeMenu(button, list);
+    reposition();
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !list.contains(event.target) && !button.contains(event.target)) {
+        setActive(null);
+      }
+    };
+    const dismiss = () => setActive(null);
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+        button.focus({ preventScroll: true });
+      }
+    };
+    const onScroll = (event: Event) => {
+      if (event.target !== list) reposition();
+    };
+    const resize = new ResizeObserver(reposition);
+    resize.observe(button);
+    const visible = new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) dismiss(); });
+    visible.observe(button);
+    const events = new AbortController();
+    const listen = { signal: events.signal };
+    const capture = { ...listen, capture: true };
+    window.addEventListener("resize", reposition, listen);
+    window.addEventListener("blur", dismiss, listen);
+    window.visualViewport?.addEventListener("resize", reposition, listen);
+    window.visualViewport?.addEventListener("scroll", reposition, listen);
+    document.addEventListener("scroll", onScroll, capture);
+    document.addEventListener("pointerdown", dismissOutside, capture);
+    document.addEventListener("focusin", dismissOutside, capture);
+    document.addEventListener("keydown", onEscape, listen);
+    return () => {
+      resize.disconnect();
+      visible.disconnect();
+      events.abort();
+    };
+  }, [open]);
+
+  const activeId = open && highlighted ? id + "-" + highlighted.code : undefined;
+  useLayoutEffect(() => {
+    const list = menu.current;
+    const row = activeId && document.getElementById(activeId);
+    if (!list || !row) return;
+    const bounds = list.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < bounds.top + 6) list.scrollTop += item.top - bounds.top - 6;
+    if (item.bottom > bounds.bottom - 6) list.scrollTop += item.bottom - bounds.bottom + 6;
+  }, [activeId]);
+
+  function choose(option: (typeof choices)[number]) {
+    onChange({ provider: option.provider, model: option.model });
+    setActive(null);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  function handleKeys(event: KeyboardEvent<HTMLElement>) {
+    if (!highlighted || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return;
+    const index = choices.indexOf(highlighted);
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp": {
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const next = open ? Math.max(0, Math.min(choices.length - 1, index + step)) : index;
+        setActive(choices[next].code);
+        break;
+      }
+      case "Home":
+      case "End":
+        setActive(choices[event.key === "Home" ? 0 : choices.length - 1].code);
+        break;
+      case "Enter":
+      case " ":
+        if (open) choose(highlighted);
+        else setActive(highlighted.code);
+        break;
+      case "Tab":
+        if (open) choose(highlighted);
+        return;
+      default: {
+        if (event.altKey || event.key.length !== 1) return;
+        const key = event.key.toLowerCase();
+        const query = event.timeStamp - search.current.time < 600 ? search.current.query + key : key;
+        search.current = { query, time: event.timeStamp };
+        // Repeated letters move through models with the same initial.
+        const prefix = [...query].every(letter => letter === key) ? key : query;
+        const ordered = [...choices.slice(index + 1), ...choices.slice(0, index + 1)];
+        const match = ordered.find(choice => choice.name.toLowerCase().startsWith(prefix));
+        if (match) setActive(match.code);
+      }
+    }
+    event.preventDefault();
+  }
+
   return <div className="model-picker" data-key-source={source === null ? "missing" : source ?? "unknown"}>
-    <label className="model-control" title={label}>
-      <CircuitBoard size={16} aria-hidden="true" />
-      <select disabled={disabled} aria-label={label} name={native ? "modelChoice" : undefined}
-        value={value.provider + ":" + value.model} onChange={event => {
+    <span className="model-native" hidden={enhanced}>
+      <CircuitBoard className="model-icon" size={15} aria-hidden="true" />
+      <select disabled={disabled} aria-label={enhanced ? undefined : label} name={native ? "modelChoice" : undefined}
+        value={code} onChange={event => {
           const chosen = readModelChoice(event.target.value);
           if (chosen) onChange(chosen);
         }}>
@@ -70,10 +210,39 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
           {item.models.map(model => <option key={model.id} value={item.provider + ":" + model.id}>{model.name}</option>)}
         </optgroup>)}
       </select>
-      <ChevronDown size={13} aria-hidden="true" />
-    </label>
-    {source === null ? <a href={keySettingsLink(value.provider)} className="model-readiness" target={separateKeys ? "_blank" : undefined} rel={separateKeys ? "noreferrer" : undefined}>配置密钥</a>
-      : <span className="model-readiness">{status}</span>}
+      <ChevronDown className="model-chevron" size={13} aria-hidden="true" />
+    </span>
+    {enhanced && <button ref={trigger} type="button" role="combobox" className="model-trigger"
+      disabled={disabled} value={code} aria-label={label} aria-describedby={id + "-value " + id + "-status"}
+      aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? id : undefined}
+      aria-activedescendant={activeId} onKeyDown={handleKeys} onClick={() => {
+        trigger.current?.focus({ preventScroll: true });
+        setActive(open ? null : selected?.code ?? choices[0]?.code ?? null);
+      }}>
+      <CircuitBoard className="model-icon" size={15} aria-hidden="true" />
+      <span className="model-value" id={id + "-value"}>{selected?.name ?? value.model}</span>
+      <ChevronDown className="model-chevron" size={13} aria-hidden="true" />
+    </button>}
+    {open && <div ref={menu} id={id} className="model-menu" popover="manual" role="listbox" aria-label={label} onKeyDown={handleKeys}>
+      {catalog.groups.map(item => <div className="model-group" role="group" aria-labelledby={id + "-" + item.provider} key={item.provider}>
+        <div className="model-group-title" id={id + "-" + item.provider}>
+          <strong>{item.name}</strong>
+          {item.keySource !== undefined && <span>{sourceLabel(item.keySource)}</span>}
+        </div>
+        {choices.filter(choice => choice.provider === item.provider).map(choice => <button
+          key={choice.code} id={id + "-" + choice.code} className="model-option" type="button" role="option"
+          tabIndex={-1} aria-selected={code === choice.code} data-value={choice.code}
+          data-active={choice === highlighted} onPointerMove={event => {
+            if (event.pointerType === "mouse") setActive(choice.code);
+          }} onMouseDown={event => event.preventDefault()} onClick={() => choose(choice)}>
+          <span>{choice.name}</span>
+          {code === choice.code && <Check size={15} aria-hidden="true" />}
+        </button>)}
+      </div>)}
+    </div>}
+    {source === null ? <a id={id + "-status"} href={keySettingsLink(value.provider)} className="model-readiness"
+      target={separateKeys ? "_blank" : undefined} rel={separateKeys ? "noreferrer" : undefined}>配置密钥</a>
+      : <span id={id + "-status"} className="model-readiness">{status}</span>}
     {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} /></>}
   </div>;
 }

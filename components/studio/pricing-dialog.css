@@ -1,0 +1,178 @@
+.ws-pricing-dialog {
+  width: min(448px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--w-ink);
+  font: inherit;
+  box-shadow: 0 22px 70px light-dark(#171b3633, #03051180);
+}
+
+.ws-pricing-dialog::backdrop {
+  background: rgb(17 22 44 / 43%);
+  backdrop-filter: blur(4px);
+}
+
+.ws-pricing-sheet {
+  max-height: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(18px, 4vw, 26px);
+  border: 1px solid var(--w-line);
+  border-radius: inherit;
+  background: var(--w-card);
+}
+
+.ws-pricing-header,
+.ws-pricing-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ws-pricing-header {
+  justify-content: space-between;
+  margin: -4px -6px 15px 0;
+}
+
+.ws-pricing-header h2 {
+  font-size: 23px;
+  line-height: 1.3;
+  letter-spacing: -.035em;
+}
+
+.ws-pricing-header button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--w-muted);
+}
+
+.ws-pricing-ticket {
+  --ticket-edge: color-mix(in srgb, var(--w-accent) 23%, var(--w-card));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26%;
+  overflow: hidden;
+  border: 1px solid var(--ticket-edge);
+  border-radius: 14px;
+  background: linear-gradient(110deg,
+    color-mix(in srgb, var(--w-accent) 6%, var(--w-card)),
+    color-mix(in srgb, var(--w-accent) 14%, var(--w-card)));
+}
+
+.ws-pricing-ticket p {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  min-height: 111px;
+  padding: 16px 20px;
+}
+
+.ws-pricing-ticket span {
+  font-size: 13px;
+  color: var(--w-muted);
+}
+
+.ws-pricing-ticket strong {
+  font-size: clamp(26px, 5vw, 32px);
+  letter-spacing: -.035em;
+  line-height: 1.25;
+}
+
+.ws-pricing-stub {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-inline-start: 1px dashed var(--ticket-edge);
+  background: repeating-linear-gradient(-48deg, transparent 0 8px,
+    color-mix(in srgb, var(--w-accent) 5%, transparent) 8px 9px);
+}
+
+.ws-pricing-stub::before,
+.ws-pricing-stub::after {
+  content: "";
+  position: absolute;
+  left: -7px;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--ticket-edge);
+  border-radius: 50%;
+  background: var(--w-card);
+}
+
+.ws-pricing-stub::before { top: -7px; }
+.ws-pricing-stub::after { bottom: -7px; }
+.ws-pricing-mark { width: 39px; height: auto; }
+
+.ws-pricing-keys {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  margin: 12px -5px;
+  padding: 10px 5px;
+  border-radius: 10px;
+}
+
+.ws-pricing-key-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--w-soft);
+  color: var(--w-accent);
+}
+
+.ws-pricing-keys strong,
+.ws-pricing-keys small { display: block; }
+.ws-pricing-keys strong { font-size: 14px; }
+.ws-pricing-keys small { margin-top: 3px; font-size: 12px; color: var(--w-muted); }
+.ws-pricing-keys > svg { color: var(--w-muted); }
+
+.ws-pricing-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-top: 16px;
+  border-top: 1px solid var(--w-line);
+}
+
+.ws-pricing-actions button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border: 1px solid var(--w-line);
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ws-pricing-return { background: var(--w-card); }
+.ws-pricing-actions .ws-pricing-purchase:disabled {
+  opacity: 1;
+  border-color: transparent;
+  background: var(--w-soft);
+  color: var(--w-muted);
+}
+
+@media (hover: hover) {
+  .ws-pricing-header button:hover,
+  .ws-pricing-keys:hover,
+  .ws-pricing-return:hover { background: var(--w-soft); }
+}
+
+@media (max-width: 400px) {
+  .ws-pricing-actions button { flex: 1 1 auto; }
+}

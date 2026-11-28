@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
+import { openTool } from "../workspace-controls.mjs";
 
 const host = "sub2api-US";
 const gate = "/srv/lengchuang-ai/staging/multiuser/fixture/signals/release";
@@ -49,7 +50,7 @@ async function until(label, check, timeout = 360_000) {
 }
 const panel = (page, name) => page.getByRole("button", { name, exact: true }).last();
 async function publish(page) {
-  await panel(page, "发布").click();
+  await openTool(page, "发布");
   await page.getByRole("button", { name: /试跑并(重新)?发布/ }).click();
 }
 const published = (page) => page.getByText("已发布，可以打开或复制作品链接。").waitFor();
@@ -179,6 +180,7 @@ try {
     [a, first],
     [b, second],
   ]) {
+    await openTool(page, "应用预览");
     await page.frameLocator('iframe[title="网页运行预览"]').getByRole("heading", { name: p.marker }).waitFor();
   }
   await publish(a);

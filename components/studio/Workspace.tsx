@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -28,6 +28,8 @@ import { taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Deta
 import { useThreadData } from "./useThreadData";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
+import { PricingDialog } from "./PricingDialog";
+import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
 
@@ -83,14 +85,24 @@ export function Workspace({
   const [sending, setSending] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
-  const [tool, setTool] = useState<Tool>("preview"),
-    [mobilePanel, setMobilePanel] = useState(false),
+  const [tool, setTool] = useState<Tool | null>(null),
+    [toolsOpen, setToolsOpen] = useState(false),
+    [showPricing, setShowPricing] = useState(false),
     [drawer, setDrawer] = useState(false);
   const { theme, setTheme } = useBrandTheme();
   const [color, setColor] = usePreference("lc-studio-color", "indigo");
   const [inputSize, setInputSize] = usePreference("lc-workspace-input", "标准");
   const [fold, setFold] = usePreference("lc-workspace-collapsed", "false");
   const collapsed = fold === "true";
+  const widths = useWorkspaceWidths(collapsed);
+  const mobileToolsButton = useRef<HTMLButtonElement>(null);
+  const backToChatButton = useRef<HTMLButtonElement>(null);
+  const moveMobileFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!moveMobileFocus.current) return;
+    moveMobileFocus.current = false;
+    (toolsOpen ? backToChatButton : mobileToolsButton).current?.focus({preventScroll: true});
+  }, [toolsOpen]);
   const catalog = useModelCatalog();
   const selected = threadId ?? projectId ?? "";
   const scope = projectId ? `lc:workspace:${projectId}:${selected}:` : "lc:workspace:new:";
@@ -211,8 +223,13 @@ export function Workspace({
     window.location.assign(r.url);
   }
   function selectTool(t: Tool) {
+    if (!toolsOpen) moveMobileFocus.current = window.matchMedia("(max-width: 660px)").matches;
     setTool(t);
-    setMobilePanel(true);
+    setToolsOpen(true);
+  }
+  function closeTools() {
+    moveMobileFocus.current = window.matchMedia("(max-width: 660px)").matches;
+    setToolsOpen(false);
   }
   const composer = (
     <form className={"ws-composer size-" + inputSize} onSubmit={send}>
@@ -268,6 +285,7 @@ export function Workspace({
       className={"ws-app" + (collapsed ? " is-collapsed" : "")}
       data-theme={appearance.theme}
       data-color={appearance.color}
+      style={{"--ws-nav-width": widths.left.value + "px", "--ws-tools-width": widths.right.value + "px"} as CSSProperties}
     >
       <Sidebar
         id={projectId}
@@ -280,6 +298,8 @@ export function Workspace({
         onOpen={setDrawer}
         collapsed={collapsed}
         onCollapse={() => setFold(String(!collapsed))}
+        onOpenPricing={() => setShowPricing(true)}
+        divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
         onLogout={() =>
           void api("/api/auth/logout", {})
             .then(() => location.replace("/"))
@@ -301,7 +321,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} />
+          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing(true)} />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <h1>我的项目</h1>
@@ -329,12 +349,11 @@ export function Workspace({
             )}
           </section>
         ) : !projectId ? (
-          <section className="ws-welcome">
-            <div>
+          <section className="ws-welcome" aria-label="新应用对话">
+            <div className="ws-welcome-intro">
               <BrandMark className="ws-welcome-mark" />
               <h1>想做什么？说一句话就行</h1>
               <p>告诉棱创AI，你想做一个怎样的网页。</p>
-              {composer}
               <div className="ws-suggestions">
                 {suggestions.map(({ icon: Icon, title, prompt: text }) => (
                   <button key={title} onClick={() => choose(text)}>
@@ -353,13 +372,14 @@ export function Workspace({
                 </button>
               )}
             </div>
+            <div className="ws-reply">{composer}</div>
           </section>
         ) : loading || !detail || !versions ? (
           <div role="status" className="ws-empty">
             正在打开项目…
           </div>
         ) : (
-          <div className={"ws-project" + (mobilePanel ? " show-tools" : "")}>
+          <div className={"ws-project" + (toolsOpen ? " show-tools" : "")}>
             <section className="ws-chat" aria-label="项目对话">
               <div className="ws-chat-head">
                 <a href="/workspace?view=projects" className="ws-project-index">
@@ -367,13 +387,13 @@ export function Workspace({
                   我的项目
                 </a>
                 <h1 title={detail.project.title}>{detail.project.title}</h1>
-                <button aria-label="打开会话设置" onClick={() => selectTool("settings")}>
+                <button aria-label="打开会话设置" aria-controls="ws-tool-panel" aria-expanded={toolsOpen && tool === "settings"} onClick={() => selectTool("settings")}>
                   <SlidersHorizontal size={17} />
                 </button>
               </div>
               <ThreadPicker project={projectId} current={detail.thread} threads={threads} onCreate={() => setNewThread({base: null})}/>
               <div className="ws-mobile-tools">
-                <button onClick={() => selectTool("preview")}>
+                <button ref={mobileToolsButton} aria-controls="ws-tool-panel" aria-expanded={toolsOpen} onClick={() => selectTool(tool ?? "preview")}>
                   <Monitor size={14} />
                   预览与工具
                 </button>
@@ -425,6 +445,11 @@ export function Workspace({
               title={detail.project.title}
               onBranch={base => setNewThread({base})}
               tool={tool}
+              expanded={toolsOpen}
+              onSelect={selectTool}
+              onCollapse={closeTools}
+              backButton={backToChatButton}
+              divider={toolsOpen && <PanelDivider side="right" width={widths.right} />}
               setTool={setTool}
               data={versions}
               load={loadVersions}
@@ -436,7 +461,6 @@ export function Workspace({
               size={inputSize}
               setSize={setInputSize}
               model={model} signedIn={Boolean(user)}
-              onReturnChat={() => setMobilePanel(false)}
             />
           </div>
         )}
@@ -444,6 +468,7 @@ export function Workspace({
       {newThread && projectId && versions && <NewThread root={root} project={projectId} versions={versions} starting={newThread.base}
         count={threads.length} close={() => setNewThread(null)}/>}
       {showImport && <ImportSource onClose={() => setShowImport(false)} />}
+      {showPricing && <PricingDialog onClose={() => setShowPricing(false)} />}
     </main>
   );
 }

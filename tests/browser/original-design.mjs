@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
+import { chooseModel, modelPicker } from "../workspace-controls.mjs";
 
 const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url)));
 const first = groups[0];
@@ -95,7 +96,7 @@ test("classic landing keeps its centred brief, orbit, twelve gallery cases and c
   assert.match(await page.getByLabel("描述你想创建的网页").inputValue(),/耳机/);
   const order = await page.locator("main section[id]").evaluateAll(items=>items.map(el=>el.id));
   assert.deepEqual(order,["how","cases","workbench","services","about","tutorials","pricing"]);
-  await page.getByLabel("生成模型").selectOption(encoded(altModel));
+  await chooseModel(page,"生成模型",encoded(altModel));
   assert.equal(await page.locator('input[name="provider"]').inputValue(),altModel.provider);
   assert.match(await page.locator(".model-readiness").first().textContent(),/配置密钥/);
   await page.goto(base+"/login");
@@ -133,12 +134,12 @@ test("mobile reduced-motion layout retains original guides, static orbits and wo
 test("workspace keeps a draft model during polling and shows actual project usage", async t => {
   const {page,calls} = await setup(t);
   await page.goto(base+"/workspace/"+projectId);
-  const picker = page.getByLabel("下一轮模型");
-  await picker.waitFor(); await picker.selectOption(encoded(altModel));
+  const picker = modelPicker(page,"下一轮模型");
+  await chooseModel(page,"下一轮模型",encoded(altModel));
   await page.getByLabel("补充需求").fill("增加归还日期");
   await page.waitForResponse(response => new URL(response.url()).pathname === "/api/projects/"+projectId);
   assert.ok(calls.details >= 2);
-  assert.equal(await picker.inputValue(), encoded(altModel));
+  assert.equal(await picker.getAttribute("value"), encoded(altModel));
   assert.equal(await page.getByLabel("补充需求").inputValue(),"增加归还日期");
   assert.equal(calls.messages.length,0);
   await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/messages")),
@@ -158,7 +159,7 @@ test("workspace creates with the chosen model and account settings isolate vendo
   const {page,calls} = await setup(t);
   await page.goto(base+"/workspace");
   await page.getByRole("button",{name:"做一个公司官网"}).click();
-  await page.getByLabel("生成模型").selectOption(encoded(altModel));
+  await chooseModel(page,"生成模型",encoded(altModel));
   await page.getByRole("button",{name:"开始创作"}).click();
   await page.waitForURL("**/workspace/"+projectId);
   assert.deepEqual([calls.created[0].provider,calls.created[0].model],[altModel.provider,altModel.model]);
@@ -194,25 +195,119 @@ test("native start form preserves an alternate model choice before hydration", a
   assert.equal(body.get("prompt"),"做一张排练表");
 });
 
-test("classic workspace retains its collapsible left navigation, split editor and mobile panel switch", async t => {
+async function dragDivider(page, name, distance) {
+  const handle = page.getByRole("separator", {name});
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y); await page.mouse.down();
+  await page.mouse.move(x + distance, y, {steps:8}); await page.mouse.up();
+}
+
+test("the conversation opens first, each desktop pane resizes and a mobile user can return to chat", async t => {
   const {page} = await setup(t);
   await page.goto(base+"/workspace");
   await page.getByRole("heading",{name:"想做什么？说一句话就行"}).waitFor();
   const side = page.getByRole("complementary",{name:"工作台导航"});
-  const initial = await side.boundingBox();
+  const initial = (await side.boundingBox()).width;
+  await dragDivider(page,"调整项目导航宽度",54);
+  const wider = (await side.boundingBox()).width;
+  assert.equal(wider,initial+54);
   await page.getByRole("button",{name:"收起侧栏"}).click();
-  await page.waitForFunction(() => document.querySelector(".ws-app").classList.contains("is-collapsed"));
-  assert.ok((await side.boundingBox()).width < initial.width);
+  assert.ok((await side.boundingBox()).width < initial);
   await page.getByRole("button",{name:"展开侧栏"}).click();
+  assert.equal((await side.boundingBox()).width,wider);
+
   await page.goto(base+"/workspace/"+projectId);
-  await page.getByLabel("下一轮模型").waitFor();
-  const chat = await page.getByRole("region",{name:"项目对话"}).boundingBox();
-  const preview = await page.getByRole("region",{name:"项目工具"}).boundingBox();
-  const rail = await page.getByRole("navigation",{name:"项目面板"}).boundingBox();
-  assert.ok(chat.x >= initial.width - 1 && preview.x >= chat.x+chat.width-1);
-  assert.ok(rail.x > preview.x && rail.width < 60 && rail.height > 350);
+  await modelPicker(page,"下一轮模型").waitFor();
+  const chat = page.getByRole("region",{name:"项目对话"});
+  const tools = page.getByRole("region",{name:"项目工具"});
+  const rail = tools.getByRole("navigation",{name:"项目面板"});
+  const preview = rail.getByRole("button",{name:"应用预览"});
+  assert.equal(await preview.getAttribute("aria-expanded"),"false");
+  assert.equal(await page.locator(".ws-output iframe").count(),0);
+  assert.ok((await tools.boundingBox()).width < 60 && (await chat.boundingBox()).width > 900);
+  assert.equal((await side.boundingBox()).width,wider);
+  await preview.click();
+  await page.frameLocator(".ws-frame").getByRole("heading",{name:"今日预订"}).waitFor();
+  const first = (await tools.boundingBox()).width;
+  await dragDivider(page,"调整工具面板宽度",86);
+  assert.equal((await tools.boundingBox()).width,first-86);
+  const splitter = page.getByRole("separator",{name:"调整工具面板宽度"});
+  await splitter.press("ArrowLeft");
+  const resized = (await tools.boundingBox()).width;
+  assert.equal(resized,first-70);
+  await preview.click(); assert.equal(await preview.getAttribute("aria-expanded"),"false");
+  await rail.getByRole("button",{name:"展开工具面板"}).click();
+  assert.equal((await tools.boundingBox()).width,resized);
+  await page.reload(); await modelPicker(page,"下一轮模型").waitFor();
+  assert.equal(await preview.getAttribute("aria-expanded"),"false");
+  await preview.click(); assert.equal((await tools.boundingBox()).width,resized);
+
+  await chat.getByRole("button",{name:"源码",exact:true}).click();
+  const editor = tools.getByRole("textbox",{name:"网页源码"});
+  await editor.fill("<h1>还在编辑</h1>");
+  await rail.getByRole("button",{name:"收起工具面板"}).click();
+  await chat.getByRole("button",{name:"源码",exact:true}).click();
+  assert.equal(await editor.inputValue(),"<h1>还在编辑</h1>");
+  for (const width of [1024,851,700]) {
+    await page.setViewportSize({width,height:800});
+    assert.ok((await chat.boundingBox()).width >= 300);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth &&
+      document.querySelector(".ws-log").scrollWidth <= document.querySelector(".ws-log").clientWidth));
+  }
+  await rail.getByRole("button",{name:"收起工具面板"}).click();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole("button",{name:"预览与工具"}).click();
+  await rail.getByRole("button",{name:"应用预览"}).click();
+  await page.frameLocator(".ws-frame").getByRole("heading").waitFor();
   await page.getByRole("button",{name:"返回项目对话"}).click();
-  await page.getByLabel("补充需求").waitFor();
+  await page.getByRole("textbox",{name:"补充需求"}).waitFor();
+  assert.ok(await page.evaluate(()=>document.activeElement?.textContent?.includes("预览与工具")));
+});
+
+test("workspace pricing opens in place, restores focus and preserves the draft on desktop and mobile", async t => {
+  const {page} = await setup(t);
+  const address = base+"/workspace/"+projectId;
+  await page.goto(address);
+  const input = page.getByLabel("补充需求");
+  await input.fill("还没发送的需求");
+  const purchase = page.getByRole("dialog",{name:"购买方案"}), entry = page.getByRole("button",{name:"价格方案",exact:true});
+  await entry.click(); await purchase.waitFor();
+  assert.equal(await purchase.getByRole("button",{name:"暂未开放购买"}).isDisabled(),true);
+  await purchase.getByText("待公布",{exact:true}).waitFor();
+  await page.keyboard.press("Escape"); await purchase.waitFor({state:"hidden"});
+  assert.equal(await entry.evaluate(el => el === document.activeElement),true);
+  assert.equal(page.url(),address); assert.equal(await input.inputValue(),"还没发送的需求");
+  const account = page.getByRole("button",{name:"账户菜单"});
+  await account.click();
+  await page.locator(".ws-account-menu").getByRole("button",{name:"价格方案"}).click();
+  await purchase.getByRole("button",{name:"返回工作台"}).click();
+  assert.equal(await account.evaluate(el => el === document.activeElement),true);
+  await page.setViewportSize({width:360,height:720});
+  await page.getByRole("button",{name:"打开工作台导航"}).click();
+  await entry.click();
+  const box=await purchase.boundingBox();
+  assert.ok(box.x>=0 && box.x+box.width<=360);
+  await page.mouse.click(2,2); await purchase.waitFor({state:"hidden"});
+  await page.getByRole("button",{name:"收起侧栏"}).click();
+  assert.equal(page.url(),address); assert.equal(await input.inputValue(),"还没发送的需求");
+});
+
+test("the branded model list fits a phone and supports keyboard selection without submitting",async t=>{
+  const {page,calls}=await setup(t,{viewport:{width:360,height:740},hasTouch:true});
+  await page.goto(base);
+  const prompt=page.getByLabel("描述你想创建的网页"), picker=modelPicker(page,"生成模型");
+  await prompt.focus();
+  assert.equal(await prompt.evaluate(el=>getComputedStyle(el).outlineStyle),"none");
+  await picker.press("Enter");
+  const menu=page.getByRole("listbox",{name:"生成模型"});
+  const bounds=await menu.boundingBox();
+  assert.ok(bounds.x>=0 && bounds.y>=0 && bounds.x+bounds.width<=360 && bounds.y+bounds.height<=740);
+  assert.equal(await menu.getByRole("group").count(),groups.length);
+  const last=groups.at(-1);
+  await picker.press("End"); await picker.press("Enter");
+  assert.equal(await picker.getAttribute("value"),last.provider+":"+last.models.at(-1).id);
+  await picker.press("ArrowDown"); await picker.press("Home"); await picker.press("Escape");
+  assert.equal(await picker.getAttribute("value"),last.provider+":"+last.models.at(-1).id);
+  assert.equal(calls.created.length,0);
 });

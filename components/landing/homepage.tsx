@@ -363,17 +363,19 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   onKeyDown={handleComposerKey}
                 />
                 <div className="lc-composer-tools">
-                  <ModelPicker catalog={catalog} value={model}
-                    onChange={choice => saveDraftModel(choice.provider + ":" + choice.model)} native />
-                  {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
-                  <button type="submit" className="lc-start" disabled={creating}>
-                    {creating ? "正在创建" : "开始创作"}
-                    {creating ? (
-                      <LoaderCircle className="lc-spin" aria-hidden="true" size={17} />
-                    ) : (
-                      <ArrowUp aria-hidden="true" size={16} />
-                    )}
-                  </button>
+                  <ModelPicker catalog={catalog} value={model} disabled={creating} native
+                    onChange={choice => saveDraftModel(choice.provider + ":" + choice.model)} />
+                  <div className="lc-submit-tools">
+                    {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
+                    <button type="submit" className="lc-start" disabled={creating}>
+                      <span>{creating ? "正在创建" : "开始创作"}</span>
+                      {creating ? (
+                        <LoaderCircle className="lc-spin" aria-hidden="true" size={16} />
+                      ) : (
+                        <ArrowUp aria-hidden="true" size={16} />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </form>
               {error && (

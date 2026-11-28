@@ -267,62 +267,80 @@
 .lc-composer {
   display: flex;
   flex-direction: column;
+  gap: 15px;
   width: 100%;
+  min-width: 0;
   text-align: left;
-  min-height: 135px;
+  min-height: 152px;
   background: var(--m-card);
-  border: 1px solid color-mix(in srgb, var(--m-accent) 24%, var(--m-card));
+  border: 1px solid color-mix(in srgb, var(--m-accent) 18%, var(--m-line));
   border-radius: 20px;
-  padding: 17px 15px 12px 22px;
-  box-shadow: 0 16px 46px -15px rgb(56 51 139 / 25%), 0 2px 8px rgb(40 46 105 / 4%);
+  padding: 18px 17px 15px;
+  box-shadow: 0 14px 36px -13px light-dark(rgb(47 47 103 / 22%), rgb(4 6 18 / 52%));
+  transition: border-color 150ms ease;
 }
 .lc-composer:focus-within {
-  border-color: var(--m-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--m-accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--m-accent) 75%, var(--m-line));
 }
 .lc-composer textarea {
+  display: block;
   width: 100%;
-  flex: 1;
-  min-height: 60px;
+  flex: 1 0 auto;
+  min-height: 58px;
   max-height: 180px;
-  padding: 0;
+  field-sizing: content;
+  padding: 1px 4px;
   border: 0;
   resize: none;
-  outline: none;
   background: transparent;
   color: var(--m-ink);
   font: inherit;
-  line-height: 1.5;
-  font-size: 18px;
+  line-height: 1.55;
+  font-size: 17px;
+}
+.lc-composer textarea:focus-visible {
+  outline: none;
 }
 .lc-composer textarea::placeholder {
   color: var(--m-muted);
-  opacity: 0.88;
+  opacity: .88;
 }
 .lc-composer-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+}
+.lc-composer-tools .model-picker {
+  --picker-accent: var(--m-accent);
+  justify-self: start;
+}
+.lc-submit-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
-.lc-cloud-note,
 .lc-count {
   color: var(--m-muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.lc-start {
-  gap: 7px;
+.lc-composer .lc-start {
+  min-height: 40px;
+  gap: 9px;
   justify-content: center;
-  flex-direction: row-reverse;
   border: 0;
-  margin-left: auto;
-  padding: 11px 20px;
+  padding: 9px 16px;
   background: var(--brand-action);
   color: var(--brand-on-action);
-  border-radius: 99px;
-  font-weight: 620 !important;
-  font-size: 14px !important;
+  border-radius: 11px;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 620;
+  white-space: nowrap;
 }
-.lc-start:hover {
+.lc-composer .lc-start:hover:enabled {
   background: light-dark(var(--brand-indigo-hover), #ccc8ff);
 }
 .lc-start:disabled {
@@ -780,17 +798,11 @@
     margin-bottom: 24px;
   }
   .lc-composer {
-    min-height: 134px;
-    padding: 15px 11px 10px 17px;
+    min-height: 142px;
+    padding: 16px 13px 13px;
   }
   .lc-composer textarea {
     font-size: 16px;
-  }
-  .lc-start {
-    padding: 10px 14px;
-  }
-  .lc-cloud-note {
-    font-size: 11px;
   }
   .mk-hero-baseline {
     display: flex;
@@ -890,9 +902,17 @@
   }
 }
 
-.lc-composer-tools .model-picker { --picker-ink:var(--m-accent); --picker-muted:var(--m-muted); }
-.lc-composer-tools .model-control select { height:32px; }
-@media(max-width:420px) {
-  .lc-composer-tools .model-picker { gap:4px; }
-  .lc-composer-tools .model-control select { max-width:132px; font-size:11px; }
+@media (max-width: 440px) {
+  .lc-composer-tools { align-items: start; gap: 9px; }
+  .lc-composer-tools .model-picker { flex-wrap: wrap; gap: 4px 10px; }
+  .lc-composer-tools :is(.model-trigger, .model-native select) { min-height: 40px; }
+  .lc-composer-tools .model-readiness { padding: 1px 3px; }
+  .lc-composer .lc-start { padding-inline: 11px; gap: 5px; }
+  .lc-submit-tools { flex-direction: column-reverse; align-items: flex-end; gap: 3px; }
+  .lc-count { font-size: 10px; }
+}
+@media (max-width: 360px) {
+  .lc-composer-tools .model-icon, .lc-start > svg:not(.lc-spin) { display: none; }
+  .lc-composer-tools .model-trigger { gap: 4px; padding-inline: 7px; font-size: 12px; }
+  .lc-composer-tools .model-native select { padding-left: 7px; padding-right: 24px; font-size: 12px; }
 }

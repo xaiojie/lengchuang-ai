@@ -66,7 +66,8 @@ const depthRatio = 0.91;
 
 function point(radius: number, degrees: number) {
   const radians = degrees * Math.PI / 180;
-  return [Math.cos(radians) * radius, Math.sin(radians) * radius];
+  // Trigonometric results can differ in the last digit between the server and the browser.
+  return [Math.cos(radians) * radius, Math.sin(radians) * radius].map(value => Number(value.toFixed(6)));
 }
 
 function tickPath(radius: number, count: number) {
