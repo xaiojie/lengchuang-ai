@@ -4,6 +4,10 @@ base=/srv/lengchuang-ai
 compose=$base/deploy/compose.yaml
 current_script=$(cd "$(dirname "$0")" && pwd)
 active=$base/config/releases.env
+service=${1:-}
+tag=${2:-}
+# Compose must resolve these from the selected release file, including during rollback.
+unset LC_RUNNER_IMAGE LC_RUNNER_RELEASE LC_WEB_RELEASE
 cd "$base/deploy"
 exec 9>"$base/config/deploy.lock"
 flock 9
@@ -113,6 +117,7 @@ compose_up() {
     runner_prefix=$(sed -n 's/^LC_RUNNER_IMAGE=//p' "$1")
     runner_prefix=${runner_prefix:-lengchuang-runner}
     guard_runner "$runner_prefix:$chosen" || return 1
+    bash "$base/deploy/configure-units.sh" "$chosen" "$runner_prefix" || return 1
   fi
   # runner-vm units still run under the "runner" compose service name
   local compose_svc=$service
@@ -120,7 +125,6 @@ compose_up() {
   docker compose --env-file "$1" -f "$compose" up -d --no-deps "$compose_svc"
 }
 docker compose --env-file "$candidate" -f "$compose" config --quiet
-if [[ $service == runner || $service == runner-vm ]]; then bash "$base/deploy/configure-units.sh" "$tag"; fi
 if compose_up "$candidate"; then
   healthy_svc=$service
   if [[ $healthy_svc == runner-vm ]]; then healthy_svc=runner; fi
@@ -130,10 +134,7 @@ if compose_up "$candidate"; then
   done
 fi
 if [[ -f $active ]] && ! grep -Fqx "$key=staged" "$active"; then
-  if [[ $service == runner || $service == runner-vm ]]; then
-    previous=$(sed -n 's/^LC_RUNNER_RELEASE=//p' "$active")
-    if bash "$base/deploy/configure-units.sh" "$previous"; then compose_up "$active"; fi
-  else compose_up "$active"; fi
+  compose_up "$active"
 fi
 echo "The new $service did not pass its loopback health check." >&2
 exit 1

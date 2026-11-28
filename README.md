@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://lengchuang.papaclaoud.top"><img src="https://img.shields.io/badge/官网-lengchuang.papaclaoud.top-6366f1?style=flat-square&logo=safari&logoColor=white" alt="官网" /></a>
   <img src="https://img.shields.io/badge/Node.js-≥24.9-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js" />
-  <img src="https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
+  <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
   <img src="https://img.shields.io/badge/MySQL-8.4-4479A1?style=flat-square&logo=mysql&logoColor=white" alt="MySQL" />
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Docker-隔离运行-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
@@ -50,7 +50,7 @@
             └─ unit-manager.py         # Docker / QEMU microVM 生命周期
 ```
 
-- **生成隔离**：每条活跃对话在独立容器（unix-v1）或 QEMU microVM（vm-v1，开发分支）中运行，工作文件存于独立 ext4 磁盘，推理流量经专属 Unix socket。
+- **生成隔离**  正式站为每条活跃对话启动独立容器（`unix-v1`），工作文件保存在独立 ext4 磁盘上，推理通过专属 Unix socket。主分支也包含可选的生成器 QEMU microVM（`vm-v1`），正式站的启用情况见 [开发交接](HANDOFF.md)。
 - **后端执行**：成品的 Node.js / Python 后端每次请求使用一次性离线 Linux 虚拟机（KVM），执行完毕立即回收。
 - **调度**：同一对话的消息顺序执行，不同对话可并行；按账号优先级分配名额，满载返回 429。
 
@@ -147,7 +147,7 @@ deploy/release.sh web <tag>
 # 发布生成服务（unix-v1 容器隔离）
 deploy/release.sh runner <tag>
 
-# 发布生成服务（vm-v1 QEMU microVM 隔离，开发分支）
+# 在已验收 VM 生成器的环境中发布可选镜像（vm-v1）
 deploy/release.sh runner-vm <tag>
 
 # 切换线上流量
@@ -171,7 +171,7 @@ bash /srv/lengchuang-ai/releases/<tag>/deploy/activate.sh web <tag>
 ├─ services/
 │   ├─ harness/          生成服务（DeepSeek Harness 封装）
 │   ├─ app-runtime/      成品后端执行器（QEMU microVM）
-│   └─ runner-vm/        VM 隔离生成容器（vm-v1，开发分支）
+│   └─ runner-vm/        可选的独立 VM 生成器（vm-v1）
 ├─ deploy/               部署脚本、Nginx 配置、unit-manager
 ├─ db/                   Schema、迁移、MySQL 连接
 └─ tests/                平台回归、浏览器测试、整机验收

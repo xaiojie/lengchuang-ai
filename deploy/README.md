@@ -19,7 +19,7 @@ deploy/release.sh runner 20261127-02
 
 仅准备镜像与验收时，在发布命令前设置 `LC_BUILD_ONLY=1`。候选部署文件保存在对应标签目录。切换时在服务器执行 `bash /srv/lengchuang-ai/releases/<标签>/deploy/activate.sh <web或runner> <标签>`。
 
-`config/releases.env` 记录已通过回环健康检查的主站和生成服务标签。需要恢复时，可用同样方式激活已有标签。生成服务要求镜像带有 `io.lengchuang.isolation=unix-v1`。主站数据、工作磁盘与镜像版本分别保存。
+`config/releases.env` 记录已通过回环健康检查的主站和生成服务标签。需要恢复时，可用同样方式激活已有标签。激活和自动回滚都按对应发布记录选择生成器镜像。`lengchuang-runner` 对应 `unix-v1`，`lengchuang-runner-vm` 对应 `vm-v1`。缺少镜像名前缀的历史发布记录按 `lengchuang-runner` 读取。主站数据、工作磁盘与镜像版本分别保存。
 
 ### 首次启用多对话时的发布与回滚
 

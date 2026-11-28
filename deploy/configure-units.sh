@@ -4,14 +4,20 @@ base=/srv/lengchuang-ai
 tag=${1:?built runner release required}
 [[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]
 
-# Accept both unix-v1 (container) and vm-v1 (VM-isolated) runner images.
-if docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "lengchuang-runner-vm:$tag" 2>/dev/null | grep -q '^vm-v1$'; then
-  image="lengchuang-runner-vm:$tag"
-elif docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "lengchuang-runner:$tag" 2>/dev/null | grep -q '^unix-v1$'; then
-  image="lengchuang-runner:$tag"
-else
-  echo "No runner image with a recognised isolation label found for tag $tag." >&2; exit 1
+# Older standalone callers supply only the tag. Activation supplies the exact repository.
+label() { docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$1" 2>/dev/null; }
+prefix=${2:-}
+if [[ -z $prefix ]]; then
+  if [[ $(label "lengchuang-runner-vm:$tag") == vm-v1 ]]; then prefix=lengchuang-runner-vm
+  else prefix=lengchuang-runner; fi
 fi
+case "$prefix" in
+  lengchuang-runner) expected=unix-v1 ;;
+  lengchuang-runner-vm) expected=vm-v1 ;;
+  *) echo "Unknown runner image repository." >&2; exit 1 ;;
+esac
+image="$prefix:$tag"
+[[ $(label "$image") == "$expected" ]] || { echo "Runner $image requires the $expected isolation label." >&2; exit 1; }
 install -d -m 700 "$base/config"
 install -d -m 700 -o 1000 -g 1000 "$base/broker-state"
 install -d -m 751 /run/lengchuang-units
