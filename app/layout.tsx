@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AccountDialogProvider } from "@/components/studio/AccountDialog";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body><AccountDialogProvider>{children}</AccountDialogProvider></body>
     </html>
   );
 }

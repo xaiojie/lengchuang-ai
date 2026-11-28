@@ -9,6 +9,7 @@ import { api, errorText } from "@/lib/browser-api";
 import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, modelGroups, type Provider } from "@/lib/models";
 import { ProfilePreferences } from "./ProfilePreferences";
+import { AccountLink } from "./AccountDialog";
 import { UsageRecords } from "./UsageRecords";
 import "./profile.css";
 
@@ -98,7 +99,6 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const hasKey = providers.includes(provider);
   const accountReturn = hash === "#usage" ? "/workspace?view=profile#usage"
     : initialProvider || hash === "#keys" ? keySettingsLink(initialProvider) : "/workspace?view=profile";
-  const authQuery = "?next=" + encodeURIComponent(accountReturn);
   const accountState = !info ? "loading" : account ? "member" : "guest";
 
   useEffect(() => {
@@ -183,8 +183,8 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
           <span className="profile-guest-mark"><CircleUserRound size={32} aria-hidden="true" /></span>
           <div><h2>登录你的工作台</h2><p>登录后可跨设备打开项目、管理个人模型密钥和查看调用记录。</p></div>
           <div className="profile-guest-actions">
-            <a className="ws-primary" href={"/login" + authQuery}>登录账号<ArrowRight size={15} aria-hidden="true" /></a>
-            <a className="ws-outlined" href={"/register" + authQuery}>注册账号</a>
+            <AccountLink className="ws-primary" mode="login" next={accountReturn}>登录账号<ArrowRight size={15} aria-hidden="true" /></AccountLink>
+            <AccountLink className="ws-outlined" mode="register" next={accountReturn}>注册账号</AccountLink>
           </div>
         </div>
       ) : (

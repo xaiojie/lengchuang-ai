@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
-import { modelPicker } from "../workspace-controls.mjs";
+import { chooseModel, modelPicker } from "../workspace-controls.mjs";
 
 test("the native landing form preserves early input and model through sign-in navigation, reload and hydration", async t => {
   const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
@@ -29,8 +29,108 @@ test("the native landing form preserves early input and model through sign-in na
   assert.equal(await input.inputValue(),draft); assert.equal(await modelPicker(page,"生成模型").getAttribute("value"),model);
 });
 
+for (const [device, viewport] of [["desktop", {width: 1440, height: 900}], ["phone", {width: 390, height: 844}]]) {
+  test(device + " account dialog keeps the landing draft and chosen model through sign-in", async t => {
+    const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
+    const browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL || undefined});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport, hasTouch: device === "phone", isMobile: device === "phone"});
+    page.setDefaultTimeout(10000);
+    const email = "dialog@example.invalid";
+    let attempts = 0;
+    await page.route("**/api/session", route => route.fulfill({json: {user: null}}));
+    await page.route("**/api/auth/login", route => {
+      attempts++;
+      return attempts === 1 ? route.fulfill({status: 401, json: {error: "邮箱或密码有误。"}})
+        : route.fulfill({json: {user: {email}}});
+    });
+    await page.goto(base);
+    const composer = page.getByLabel("描述你想创建的网页");
+    const draft = "  做一个书摘网页。\n保留我的原文。  ";
+    const model = "openai:gpt-4.1-mini";
+    await chooseModel(page, "生成模型", model);
+    await composer.fill(draft);
+    const login = page.getByRole("link", {name: "登录", exact: true});
+    const dialog = page.getByRole("dialog");
+    const url = page.url();
+    const documentId = await page.locator('input[name="requestId"]').inputValue();
+    await login.click();
+    await dialog.getByRole("heading", {name: "欢迎回来"}).waitFor();
+    assert.equal(page.url(), url);
+    const bounds = await dialog.boundingBox();
+    assert.ok(bounds && Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2) < 2);
+    assert.ok(Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2) < 2);
+    if (device === "desktop") {
+      await dialog.getByLabel("邮箱", {exact: true}).fill(email);
+      await dialog.getByLabel("密码", {exact: true}).fill("example-password");
+      await dialog.getByRole("button", {name: "显示密码"}).click();
+      assert.equal(await dialog.locator('[name="password"]').getAttribute("type"), "text");
+      await dialog.getByRole("button", {name: "注册账号"}).click();
+      await dialog.getByRole("heading", {name: "创建棱创AI账号"}).waitFor();
+      assert.equal(await dialog.getByLabel("邮箱", {exact: true}).inputValue(), email);
+      assert.equal(await dialog.getByLabel("密码", {exact: true}).inputValue(), "");
+      await dialog.getByRole("button", {name: "去登录"}).click();
+    }
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state: "hidden"});
+    assert.equal(await login.evaluate(link => link === document.activeElement), true);
+    await page.getByRole("link", {name: "注册", exact: true}).click();
+    await dialog.getByRole("heading", {name: "创建棱创AI账号"}).waitFor();
+    await page.mouse.click(4, 4);
+    await dialog.waitFor({state: "hidden"});
+    await login.click();
+    await dialog.getByLabel("邮箱", {exact: true}).fill(email);
+    await dialog.getByLabel("密码", {exact: true}).fill("example-password");
+    await dialog.getByRole("button", {name: "登录", exact: true}).click();
+    await dialog.getByRole("alert").waitFor();
+    assert.equal(await dialog.getByRole("alert").textContent(), "邮箱或密码有误。");
+    await dialog.getByRole("button", {name: "登录", exact: true}).click();
+    await page.getByRole("link", {name: "我的工作台"}).waitFor();
+    assert.equal(attempts, 2);
+    assert.equal(page.url(), url);
+    assert.equal(await composer.inputValue(), draft);
+    assert.equal(await modelPicker(page, "生成模型").getAttribute("value"), model);
+    assert.equal(await page.locator('input[name="requestId"]').inputValue(), documentId);
+    await page.route("**/api/projects", route => route.fulfill({json: {project: {id: "dialog-draft"}}}));
+    const creation = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/api/projects");
+    await page.getByRole("button", {name: "开始创作"}).click();
+    const submitted = (await creation).postDataJSON();
+    assert.equal(submitted.prompt, draft);
+    assert.equal(submitted.provider + ":" + submitted.model, model);
+    await page.waitForURL("**/workspace/dialog-draft");
+  });
+}
+
+test("workspace account menu and access prompt keep the requested project and thread", async t => {
+  const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
+  const browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1360, height: 860}});
+  page.setDefaultTimeout(10000);
+  const destination = "/workspace/sample-project?thread=second-thread";
+  await page.route("**/api/session", route => route.fulfill({json: {user: null}}));
+  await page.route("**/api/projects", route => route.fulfill({json: {projects: []}}));
+  await page.route("**/api/projects/sample-project**", route => route.fulfill({status: 404, json: {error: "请登录后打开项目。"}}));
+  await page.goto(base + destination);
+  const menu = page.getByRole("button", {name: "账户菜单"});
+  const login = page.getByRole("link", {name: "登录账号", exact: true});
+  const dialog = page.getByRole("dialog", {name: "欢迎回来"});
+  await login.waitFor();
+  await menu.click();
+  await page.locator(".ws-account-menu").getByRole("link", {name: "登录账号"}).click();
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('[name="next"]').inputValue(), destination);
+  await dialog.getByRole("button", {name: "关闭账号弹窗"}).click();
+  await dialog.waitFor({state: "hidden"});
+  assert.equal(await menu.evaluate(button => button === document.activeElement), true);
+  await login.click();
+  await dialog.waitFor();
+  assert.equal(page.url(), base + destination);
+  assert.equal(await dialog.locator('[name="next"]').inputValue(), destination);
+});
+
 // Run against the production build; Vinext's development router behaves differently.
-test("a visitor can open account pages from the built site and retain the project", async t => {
+test("a visitor can open account dialogs from the built site and retain the project", async t => {
   const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
   t.after(() => browser.close());
@@ -44,8 +144,11 @@ test("a visitor can open account pages from the built site and retain the projec
   await page.goto(base);
   await page.getByLabel("描述你想创建的网页").fill(prompt);
   await page.getByRole("link", { name: "登录", exact: true }).click();
-  await page.getByLabel("邮箱", { exact: true }).waitFor();
-  await page.getByRole("link", { name: "返回首页" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("邮箱", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "关闭账号弹窗" }).click();
+  await dialog.waitFor({state: "hidden"});
+  assert.equal(new URL(page.url()).pathname, "/");
   const input = page.getByLabel("描述你想创建的网页");
   await input.waitFor();
   assert.equal(await input.inputValue(), prompt);
@@ -56,8 +159,9 @@ test("a visitor can open account pages from the built site and retain the projec
   await page.getByRole("link", { name: "保存到账号" }).click();
   await page.getByLabel("邮箱", { exact: true }).fill("navigation-" + randomUUID() + "@example.invalid");
   await page.getByLabel("密码", { exact: true }).fill(randomBytes(24).toString("hex"));
-  await page.getByRole("button", { name: "注册并继续" }).click();
-  await page.waitForURL(project);
+  await Promise.all([page.waitForNavigation(), dialog.getByRole("button", { name: "注册并继续" }).click()]);
+  assert.equal(page.url(), project);
+  await page.getByRole("link", { name: "保存到账号" }).waitFor({state: "hidden"});
   assert.equal(await page.locator(".turn-content").first().textContent(), prompt);
   await page.getByRole("link", { name: "我的项目", exact: true }).click();
   await page.getByRole("heading", { name: "我的项目", exact: true }).waitFor();

@@ -31,6 +31,7 @@ import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, works
 import { useThreadData } from "./useThreadData";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
+import { AccountLink } from "./AccountDialog";
 import { PricingDialog } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
@@ -131,7 +132,6 @@ export function Workspace({
     followLog = useRef(true),
     lock = useRef(false), taskLocks = useRef(new Set<string>());
   const returnTo = projectId ? workspaceLink(projectId, threadId) : view === "new" ? "/workspace" : "/workspace?view=" + view;
-  const next = "?next=" + encodeURIComponent(returnTo);
   useEffect(() => {
     const c = new AbortController(),
       signal = c.signal;
@@ -348,9 +348,9 @@ export function Workspace({
               <button className="ws-outlined" onClick={() => setRetry((v) => v + 1)}>
                 重新加载
               </button>
-              <a href={"/login" + next} className="ws-link">
+              <AccountLink mode="login" next={returnTo} className="ws-link">
                 登录账号
-              </a>
+              </AccountLink>
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
@@ -465,10 +465,10 @@ export function Workspace({
               </div>
               <div className="ws-reply">
                 {!user && (
-                  <a className="ws-register-note" href={"/register" + next}>
+                  <AccountLink className="ws-register-note" mode="register" next={returnTo}>
                     <CircleUserRound size={14} />
                     保存到账号
-                  </a>
+                  </AccountLink>
                 )}
                 {progress && <CurrentProgress task={progress} reveal={() => revealProgress(progress.id)}/>}
                 {composer}

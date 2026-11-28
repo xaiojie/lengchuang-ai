@@ -29,22 +29,10 @@
     light-dark(#e3e8ff, #1a2041);
 }
 .account-panel { display: grid; place-items: center; padding: clamp(32px,5vw,64px); }
-.account-form-wrap { width: 100%; max-width: 380px; }
 .account-panel h1 { color: var(--brand-ink); font-size: clamp(29px,3vw,40px); line-height: 1.22; letter-spacing: -.065em; margin: 0 0 12px; }
 .account-panel h1 + p { font-size: 16px; color: var(--muted); line-height: 1.8; margin: 0 0 32px; }
-.account-form { display: flex; flex-direction: column; }
-.account-form label { font-size: 15px; font-weight: 620; margin: 0 0 7px; }
-.account-form > input, .password-field { border: 1px solid var(--brand-line); border-radius: 10px; min-height: 48px; margin: 0 0 20px; }
-.account-form input { background: var(--brand-surface); color: var(--ink); padding: 11px 13px; font-size: 16px; }
-.account-form input::placeholder { color: var(--brand-muted); }
-.password-field { display: flex; }
-.password-field input { border: none; border-radius: 10px; min-width: 0; flex: 1; }
-.password-field button { border: 0; color: var(--brand-muted); background: none; display: grid; place-items: center; min-width: 44px; border-radius: 8px; }
-.account-submit { margin-top: 4px; }
-.switch-mode { text-align: center; color: var(--muted); font-size: 15px; margin: 25px 0 0; }
-.switch-mode a, .standard-link, .text-button, .guest-note a { color: var(--brand-action); font-weight: 620; }
-.switch-mode a:hover, .standard-link:hover, .text-button:hover, .guest-note a:hover { text-decoration: underline; }
-.form-error { margin: 0 0 12px; color: light-dark(#ac2946, #ffb5c7); font-size: 14px; line-height: 1.6; }
+.standard-link, .text-button, .guest-note a { color: var(--brand-action); font-weight: 620; }
+.standard-link:hover, .text-button:hover, .guest-note a:hover { text-decoration: underline; }
 .user-email { display: block; max-width: 265px; overflow: hidden; text-overflow: ellipsis; font-size: 14px; color: var(--muted); }
 .projects { max-width: 1150px; margin: 0 auto; padding: 47px 30px 64px; }
 .projects-heading { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 30px; gap: 20px; }

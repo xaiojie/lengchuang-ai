@@ -1,5 +1,6 @@
 "use client";
 
+import { AccountLink } from "./AccountDialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, ChevronDown, Folder, RefreshCw } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
@@ -143,7 +144,7 @@ export function UsageRecords({ projectId, threadId, signedIn = true, controls }:
     return (
       <section className="ws-box usage-panel" id="usage">
         <h2><Activity size={18} aria-hidden="true" />{heading}</h2>
-        <a className="ws-link" href={"/login?next=" + encodeURIComponent(destination)}>登录查看用量</a>
+        <AccountLink className="ws-link" mode="login" next={destination}>登录查看用量</AccountLink>
       </section>
     );
   }

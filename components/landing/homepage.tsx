@@ -21,6 +21,7 @@ import {
   saveDraftModel,
   subscribeToDraft,
 } from "./draft";
+import { AccountLink } from "@/components/studio/AccountDialog";
 import { ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
 import { ChapterAccents } from "./chapter-accents";
 import { useBrandTheme } from "@/lib/local-preference";
@@ -47,11 +48,13 @@ function Brand() {
 function Header({
   user,
   hasDraft,
+  onSignedIn,
   dark,
   toggleTheme,
 }: {
   user: SessionUser | null;
   hasDraft: boolean;
+  onSignedIn: (user: SessionUser) => void;
   dark: boolean;
   toggleTheme: () => void;
 }) {
@@ -59,6 +62,11 @@ function Header({
   const [section, setSection] = useState<string>("#top");
   const header = useRef<HTMLElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+  const accountLink = {
+    next: hasDraft ? "/" : undefined,
+    onSignedIn: hasDraft ? onSignedIn : undefined,
+    onOpen: () => setOpen(false),
+  };
 
   useEffect(() => {
     const observer = new IntersectionObserver((entries) => {
@@ -124,12 +132,12 @@ function Header({
             </a>
           ) : (
             <>
-              <a className="mk-login" href={hasDraft ? "/login?next=%2F" : "/login"}>
+              <AccountLink className="mk-login" mode="login" {...accountLink}>
                 登录
-              </a>
-              <a className="mk-join" href={hasDraft ? "/register?next=%2F" : "/register"}>
+              </AccountLink>
+              <AccountLink className="mk-join" mode="register" {...accountLink}>
                 注册 <ArrowUpRight size={14} />
-              </a>
+              </AccountLink>
             </>
           )}
           <button
@@ -190,9 +198,10 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
     document.dispatchEvent(new Event(homeInteractive));
     let active = true;
     const refreshUser = () => {
-      void ensureSession()
+      const request = ensureSession();
+      void request
         .then(({ user: currentUser }) => {
-          if (active) setUser(currentUser);
+          if (active && sessionRequest.current === request) setUser(currentUser);
         })
         .catch(() => {});
     };
@@ -294,7 +303,12 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
       <a href="#create" className="lc-skip">
         跳到项目输入框
       </a>
-      <Header user={user} hasDraft={Boolean(draft.trim())} dark={dark} toggleTheme={toggleTheme} />
+      <Header user={user} hasDraft={Boolean(draft.trim())} dark={dark} toggleTheme={toggleTheme}
+        onSignedIn={member => {
+          sessionRequest.current = Promise.resolve({ user: member });
+          setUser(member);
+          requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+        }} />
       <main>
         <section className="mk-hero" aria-labelledby="lc-hero-title">
           <OrbitBackdrop />

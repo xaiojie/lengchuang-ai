@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AccountLink } from "./AccountDialog";
+import { validDestination } from "@/lib/destination";
 import { BrandMark } from "@/components/BrandMark";
 import {
   ArrowUpRight,
@@ -60,16 +62,16 @@ export function Sidebar({
   open: boolean;
   onOpen: (v: boolean) => void;
 }) {
-  const [account, setAccount] = useState(false);
+  const [accountReturn, setAccountReturn] = useState<string | null>(null);
   const foot = useRef<HTMLDivElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!account) return;
+    if (!accountReturn) return;
     function click(e: PointerEvent) {
-      if (e.target instanceof Node && !foot.current?.contains(e.target)) setAccount(false);
+      if (e.target instanceof Node && !foot.current?.contains(e.target)) setAccountReturn(null);
     }
     function escape(e: KeyboardEvent) {
-      if (e.key === "Escape") setAccount(false);
+      if (e.key === "Escape") setAccountReturn(null);
     }
     document.addEventListener("pointerdown", click);
     document.addEventListener("keydown", escape);
@@ -77,7 +79,7 @@ export function Sidebar({
       document.removeEventListener("pointerdown", click);
       document.removeEventListener("keydown", escape);
     };
-  }, [account]);
+  }, [accountReturn]);
   const label = name || user?.email.split("@")[0] || "访客";
   return (
     <>
@@ -142,7 +144,7 @@ export function Sidebar({
         </div>
         <div className="ws-side-foot" ref={foot}>
           <button className="ws-price-link" title="价格方案" aria-label="价格方案" aria-haspopup="dialog"
-            onClick={event => { event.currentTarget.focus({preventScroll: true}); setAccount(false); onOpenPricing(); }}>
+            onClick={event => { event.currentTarget.focus({preventScroll: true}); setAccountReturn(null); onOpenPricing(); }}>
             <span className="ws-tile">
               <Wallet size={17} />
             </span>
@@ -151,7 +153,7 @@ export function Sidebar({
             </span>
             <ChevronRight size={14} />
           </button>
-          {account && (
+          {accountReturn && (
             <div className="ws-account-menu">
               <strong>{label}</strong>
               <small>{user?.email || "本机访客"}</small>
@@ -165,7 +167,7 @@ export function Sidebar({
               </a>
               <button className="ws-account-item" aria-haspopup="dialog" onClick={() => {
                 accountButton.current?.focus({preventScroll: true});
-                setAccount(false);
+                setAccountReturn(null);
                 onOpenPricing();
               }}>
                 <Wallet />
@@ -220,19 +222,23 @@ export function Sidebar({
                   退出登录
                 </button>
               ) : (
-                <a href="/login">
+                <AccountLink mode="login" next={accountReturn} onOpen={() => {
+                  setAccountReturn(null);
+                  return accountButton.current;
+                }}>
                   <ArrowUpRight />
                   登录账号
-                </a>
+                </AccountLink>
               )}
             </div>
           )}
           <button
             ref={accountButton}
             className="ws-account-trigger"
-            aria-expanded={account}
+            aria-expanded={Boolean(accountReturn)}
             aria-label="账户菜单"
-            onClick={() => setAccount(!account)}
+            onClick={() => setAccountReturn(accountReturn ? null :
+              validDestination(window.location.pathname + window.location.search + window.location.hash) || "/workspace")}
           >
             <span className="ws-avatar">{label.slice(0, 1).toUpperCase()}</span>
             <span>
