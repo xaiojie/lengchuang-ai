@@ -28,7 +28,7 @@ guard_runner() {
   local contract
   guard_apps "$1" || return 1
   contract=$(docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$1" 2>/dev/null) || contract=
-  if [[ $contract != unix-v1 ]]; then
+  if [[ $contract != unix-v1 && $contract != vm-v1 ]]; then
     echo 'This runner lacks per-runtime container isolation. Keep the read-only public window until a verified isolated release is available.' >&2
     return 1
   fi
@@ -72,14 +72,14 @@ if [[ ${1:-} == publish && $# == 1 ]]; then
   echo "Public HTTPS studio did not become ready in the release window." >&2
   exit 1
 fi
-service=${1:-}
-tag=${2:-}
-if [[ $# != 2 || ! $service =~ ^(runner|web)$ || ! $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]; then
-  echo "Usage: activate.sh {web|runner} <built-release> | publish" >&2; exit 2
+if [[ $# != 2 || ! $service =~ ^(runner|runner-vm|web)$ || ! $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]; then
+  echo "Usage: activate.sh {web|runner|runner-vm} <built-release> | publish" >&2; exit 2
 fi
-docker image inspect "lengchuang-$service:$tag" >/dev/null
+# runner-vm uses a distinct image name but the same runner compose service
+image_name="lengchuang-${service}:${tag}"
+docker image inspect "$image_name" >/dev/null
 if [[ $service == web ]]; then guard_web "lengchuang-web:$tag"
-else guard_runner "lengchuang-runner:$tag"; fi
+else guard_runner "$image_name"; fi
 bundle=$base/releases/$tag/deploy
 if [[ -d $bundle && $current_script != "$bundle" ]]; then
   flock -u 9
@@ -90,30 +90,47 @@ umask 077
 candidate=$(mktemp "$base/config/.releases.XXXXXX")
 trap 'rm -f "$candidate"' EXIT
 if [[ -f $active ]]; then cp "$active" "$candidate"
-else echo -e 'LC_WEB_RELEASE=staged\nLC_RUNNER_RELEASE=staged' > "$candidate"; fi
-if [[ $service == runner ]]; then key=LC_RUNNER_RELEASE; else key=LC_WEB_RELEASE; fi
+else echo -e 'LC_WEB_RELEASE=staged\nLC_RUNNER_RELEASE=staged\nLC_RUNNER_IMAGE=lengchuang-runner' > "$candidate"; fi
+if [[ $service == runner || $service == runner-vm ]]; then key=LC_RUNNER_RELEASE; else key=LC_WEB_RELEASE; fi
+# For runner-vm, record which image prefix to use in the compose env file.
+runner_image_prefix="lengchuang-runner"
+if [[ $service == runner-vm ]]; then runner_image_prefix="lengchuang-runner-vm"; fi
 sed -i "s/^$key=.*/$key=$tag/" "$candidate"
+if [[ $service == runner || $service == runner-vm ]]; then
+  if grep -q '^LC_RUNNER_IMAGE=' "$candidate"; then
+    sed -i "s|^LC_RUNNER_IMAGE=.*|LC_RUNNER_IMAGE=$runner_image_prefix|" "$candidate"
+  else
+    echo "LC_RUNNER_IMAGE=$runner_image_prefix" >> "$candidate"
+  fi
+fi
 compose_up() {
-  local chosen
+  local chosen runner_prefix
   if [[ $service == web ]]; then
     chosen=$(sed -n 's/^LC_WEB_RELEASE=//p' "$1")
     guard_web "lengchuang-web:$chosen" || return 1
   else
     chosen=$(sed -n 's/^LC_RUNNER_RELEASE=//p' "$1")
-    guard_runner "lengchuang-runner:$chosen" || return 1
+    runner_prefix=$(sed -n 's/^LC_RUNNER_IMAGE=//p' "$1")
+    runner_prefix=${runner_prefix:-lengchuang-runner}
+    guard_runner "$runner_prefix:$chosen" || return 1
   fi
-  docker compose --env-file "$1" -f "$compose" up -d --no-deps "$service"
+  # runner-vm units still run under the "runner" compose service name
+  local compose_svc=$service
+  if [[ $compose_svc == runner-vm ]]; then compose_svc=runner; fi
+  docker compose --env-file "$1" -f "$compose" up -d --no-deps "$compose_svc"
 }
 docker compose --env-file "$candidate" -f "$compose" config --quiet
-if [[ $service == runner ]]; then bash "$base/deploy/configure-units.sh" "$tag"; fi
+if [[ $service == runner || $service == runner-vm ]]; then bash "$base/deploy/configure-units.sh" "$tag"; fi
 if compose_up "$candidate"; then
+  healthy_svc=$service
+  if [[ $healthy_svc == runner-vm ]]; then healthy_svc=runner; fi
   for _ in $(seq 1 35); do
-    if healthy "$service"; then mv -f "$candidate" "$active"; echo "$service $tag ready."; exit 0; fi
+    if healthy "$healthy_svc"; then mv -f "$candidate" "$active"; echo "$service $tag ready."; exit 0; fi
     sleep 1
   done
 fi
 if [[ -f $active ]] && ! grep -Fqx "$key=staged" "$active"; then
-  if [[ $service == runner ]]; then
+  if [[ $service == runner || $service == runner-vm ]]; then
     previous=$(sed -n 's/^LC_RUNNER_RELEASE=//p' "$active")
     if bash "$base/deploy/configure-units.sh" "$previous"; then compose_up "$active"; fi
   else compose_up "$active"; fi

@@ -6,8 +6,8 @@ target=${LC_SSH_HOST:-sub2api-US}
 base=/srv/lengchuang-ai
 service=${1:-}
 tag=${2:-}
-if [[ $# != 2 || ! $service =~ ^(runner|web)$ || ! $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ || ! $target =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
-  echo "Usage: deploy/release.sh {web|runner} <new-release-tag>" >&2; exit 2
+if [[ $# != 2 || ! $service =~ ^(runner|runner-vm|web)$ || ! $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ || ! $target =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+  echo "Usage: deploy/release.sh {web|runner|runner-vm} <new-release-tag>" >&2; exit 2
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -32,14 +32,26 @@ else
   done
 fi
 dest="$base/releases/$tag/$service"
-ssh -o BatchMode=yes "$target" "set -eu; if docker image inspect 'lengchuang-$service:$tag' >/dev/null 2>&1; then echo 'Choose a new release tag or activate the existing image.' >&2; exit 1; fi; install -d -m 700 '$base/deploy' '$base/releases/$tag'; mkdir -m 700 '$dest'"
+ssh -o BatchMode=yes "$target" "set -eu; docker_name='lengchuang-${service}:${tag}'; if docker image inspect \"\$docker_name\" >/dev/null 2>&1; then echo 'Choose a new release tag or activate the existing image.' >&2; exit 1; fi; install -d -m 700 '$base/deploy' '$base/releases/$tag'; mkdir -m 700 '$dest'"
 rsync -a deploy/ "$target:$base/releases/$tag/deploy/"
 if [[ $service == web ]]; then
   ssh -o BatchMode=yes "$target" "install -d -m 700 '$base/releases/$tag/services/app-runtime'"
   rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' services/app-runtime/ "$target:$base/releases/$tag/services/app-runtime/"
 fi
+if [[ $service == runner-vm ]]; then
+  # runner-vm needs harness + shared + runner-vm sources; Dockerfile is in services/runner-vm/
+  ssh -o BatchMode=yes "$target" "install -d -m 700 '$base/releases/$tag/services/runner-vm' '$base/releases/$tag/services/harness' '$base/releases/$tag/shared'"
+  rsync -a --exclude='.DS_Store' services/runner-vm/ "$target:$base/releases/$tag/services/runner-vm/"
+  rsync -a --exclude='.DS_Store' --exclude='node_modules/' services/harness/ "$target:$base/releases/$tag/services/harness/"
+  rsync -a --exclude='.DS_Store' shared/ "$target:$base/releases/$tag/shared/"
+fi
 rsync -az "$tmp/" "$target:$dest/"
-ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=850m --cpu-period=100000 --cpu-quota=150000 -t 'lengchuang-$service:$tag' '$dest' >'$base/releases/$tag/$service-build.log' 2>&1 || { tail -20 '$base/releases/$tag/$service-build.log'; exit 1; }"
+# Determine image name and Dockerfile path per service type
+if [[ $service == runner-vm ]]; then
+  ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=1280m --cpu-period=100000 --cpu-quota=150000 -f '$base/releases/$tag/services/runner-vm/Dockerfile' -t 'lengchuang-runner-vm:$tag' '$base/releases/$tag' >'$base/releases/$tag/runner-vm-build.log' 2>&1 || { tail -20 '$base/releases/$tag/runner-vm-build.log'; exit 1; }"
+else
+  ssh -o BatchMode=yes "$target" "set -eu; docker build --memory=850m --cpu-period=100000 --cpu-quota=150000 -t 'lengchuang-$service:$tag' '$dest' >'$base/releases/$tag/$service-build.log' 2>&1 || { tail -20 '$base/releases/$tag/$service-build.log'; exit 1; }"
+fi
 if [[ $service == runner ]]; then
   ssh -o BatchMode=yes "$target" "bash '$base/releases/$tag/deploy/verify-isolation.sh' '$tag'"
 fi
