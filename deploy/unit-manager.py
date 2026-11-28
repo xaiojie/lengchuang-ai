@@ -231,7 +231,7 @@ def reconcile(include_mounts=False):
     for uid, record in found.items():
         status, network, protocol, expires, pid, oom = record
         # A compatible unit can finish an already-admitted turn across a release. The next cold boot uses the chosen image.
-        if status != 'running' or expires <= time.time() or network != 'none' or protocol != 'unix-v1':
+        if status != 'running' or expires <= time.time() or network != 'none' or protocol not in ('unix-v1', 'vm-v1'):
             reason = 'exited' if status != 'running' else ('lifetime' if expires <= time.time() else 'invalid_unit')
             remove(uid,reason,record)
         else:
@@ -251,7 +251,6 @@ def start(uid, token, live):
         return
     if len(live) >= max_units:
         raise Capacity()
-    mount = prepare_disk(uid)
     channel = os.path.join(channels, uid)
     # Parent owned by root. Each unit sees only its own subdirectories, one read-only.
     if not os.path.isdir(channel):
@@ -259,26 +258,67 @@ def start(uid, token, live):
     os.chmod(channel, 0o751)
     for leaf in ('gate', 'unit'):
         private_dir(os.path.join(channel, leaf), 1000)
-    root = old_paths + '/' + uid
-    args = ['docker', 'run', '-d', '--name', name_of(uid), '--init', '--network', 'none',
-            '--user', '1000:1000', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--pids-limit', str(pids), '--cpus', str(cpu), '--memory', str(memory_mb) + 'm',
-            '--memory-swap', str(memory_mb) + 'm', '--ulimit', 'nofile=512:512', '--shm-size', '8m',
-            '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777', '--restart', 'no',
-            '--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=2',
-            '--label', label + '.scope=' + scope, '--label', label + '.id=' + uid,
-            '--label', label + '.expires=' + str(int(time.time()) + lifetime),
-            '--env', 'LC_PROJECT_TOKEN', '--env', 'LC_PROJECT_ID=' + uid, '--env', 'HOME=' + root + '/user',
-            '--env', 'DSH_HOME=' + root + '/state', '--env', 'LC_WORKSPACE=' + root + '/workspace',
-            '--env', 'LC_BIND_HOST=127.0.0.1', '--env', 'LC_PUBLIC_ORIGIN=http://127.0.0.1:3080',
-            '--env', 'LC_PLATFORM_ORIGIN=http://127.0.0.1:3081', '--env', 'LC_EDITOR_PATH=/runtime/' + uid + '/',
-            '--env', 'LC_EDITOR_SECURE=' + ('1' if cfg.get('secure', True) else '0'),
-            '--env', 'LC_TURN_SECONDS=' + str(turn_seconds), '--env', 'NARB_DISABLE_NATIVE_CACHE=1']
-    for leaf in ('workspace', 'state', 'user'):
-        args += ['--mount', 'type=bind,src=' + os.path.join(mount, leaf) + ',dst=' + root + '/' + leaf]
+    secure_flag = '1' if cfg.get('secure', True) else '0'
+    common = ['docker', 'run', '-d', '--name', name_of(uid), '--init', '--network', 'none',
+              '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+              '--restart', 'no',
+              '--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=2',
+              '--label', label + '.scope=' + scope, '--label', label + '.id=' + uid,
+              '--label', label + '.expires=' + str(int(time.time()) + lifetime)]
     for leaf, flag in [('gate', ',readonly'), ('unit', '')]:
-        args += ['--mount', 'type=bind,src=' + os.path.join(channel, leaf) + ',dst=/run/lc-' + leaf + flag]
-    args += [image, 'node', '/opt/lingchuang/unit-entry.mjs']
+        common += ['--mount', 'type=bind,src=' + os.path.join(channel, leaf) + ',dst=/run/lc-' + leaf + flag]
+    if vm_mode:
+        # vm-v1: ext4 work disk is handed to QEMU as virtio-blk; no loop-mount needed.
+        prepare_disk(uid)
+        unmount(uid)
+        disk = disk_path(uid)
+        # QEMU inside the container runs as UID 1000; the disk file must be group-readable.
+        os.chown(disk, 0, 1000)
+        os.chmod(disk, 0o660)
+        # Memory budget: VM guest gets memory_mb, the QEMU process itself needs ~192 MiB on top.
+        total_mb = memory_mb + 192
+        args = common + [
+            '--user', '1000:1000',
+            '--pids-limit', str(pids), '--cpus', str(cpu),
+            '--memory', str(total_mb) + 'm', '--memory-swap', str(total_mb) + 'm',
+            '--ulimit', 'nofile=512:512', '--shm-size', '8m',
+            '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
+            '--tmpfs', '/run/lc-serial:rw,nosuid,nodev,noexec,size=1m,mode=0700',
+            '--device', '/dev/kvm:/dev/kvm:rw',
+            '--env', 'LC_PROJECT_TOKEN', '--env', 'LC_PROJECT_ID=' + uid,
+            '--env', 'LC_DISK_PATH=/work/work.ext4',
+            '--env', 'LC_VM_MEMORY_MB=' + str(memory_mb),
+            '--env', 'LC_PUBLIC_ORIGIN=http://127.0.0.1:3080',
+            '--env', 'LC_EDITOR_SECURE=' + secure_flag,
+            '--env', 'LC_TURN_SECONDS=' + str(turn_seconds),
+            '--mount', 'type=bind,src=' + disk + ',dst=/work/work.ext4',
+            image,
+        ]
+    else:
+        # unix-v1: original Docker-container isolation (shared kernel).
+        mount = prepare_disk(uid)
+        root = old_paths + '/' + uid
+        args = common + [
+            '--user', '1000:1000',
+            '--pids-limit', str(pids), '--cpus', str(cpu),
+            '--memory', str(memory_mb) + 'm', '--memory-swap', str(memory_mb) + 'm',
+            '--ulimit', 'nofile=512:512', '--shm-size', '8m',
+            '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777',
+            '--env', 'LC_PROJECT_TOKEN', '--env', 'LC_PROJECT_ID=' + uid,
+            '--env', 'HOME=' + root + '/user',
+            '--env', 'DSH_HOME=' + root + '/state',
+            '--env', 'LC_WORKSPACE=' + root + '/workspace',
+            '--env', 'LC_BIND_HOST=127.0.0.1',
+            '--env', 'LC_PUBLIC_ORIGIN=http://127.0.0.1:3080',
+            '--env', 'LC_PLATFORM_ORIGIN=http://127.0.0.1:3081',
+            '--env', 'LC_EDITOR_PATH=/runtime/' + uid + '/',
+            '--env', 'LC_EDITOR_SECURE=' + secure_flag,
+            '--env', 'LC_TURN_SECONDS=' + str(turn_seconds),
+            '--env', 'NARB_DISABLE_NATIVE_CACHE=1',
+        ]
+        for leaf in ('workspace', 'state', 'user'):
+            args += ['--mount', 'type=bind,src=' + os.path.join(mount, leaf) + ',dst=' + root + '/' + leaf]
+        args += [image, 'node', '/opt/lingchuang/unit-entry.mjs']
     env = dict(os.environ)
     env['LC_PROJECT_TOKEN'] = token.encode('ascii') if sys.version_info[0] == 2 else token
     try:
@@ -286,7 +326,7 @@ def start(uid, token, live):
     except Exception:
         record = units().get(uid)
         if record:
-            remove(uid,'startup_failed',record)
+            remove(uid, 'startup_failed', record)
         else:
             unmount(uid)
         raise
@@ -351,7 +391,7 @@ if __name__ == '__main__':
     with open(sys.argv[1]) as config:
         cfg = json.load(config)
     scope, image, store, legacy, channels = [cfg[k] for k in ('scope','image','store','legacy','channels')]
-    if not re.match(r'^[a-z][a-z0-9-]{0,15}\Z', scope) or not image.startswith('lengchuang-runner:') or not tag.match(image.split(':', 1)[1]):
+    if not re.match(r'^[a-z][a-z0-9-]{0,15}\Z', scope) or not re.match(r'^lengchuang-runner(-vm)?:', image) or not tag.match(image.split(':', 1)[1]):
         raise ValueError('invalid deployment')
     for path in [store, legacy, channels]:
         if not os.path.isabs(path) or os.path.realpath(path) != path or ',' in path:
@@ -363,8 +403,10 @@ if __name__ == '__main__':
     memory_mb, pids = bounded('memory_mb', 512, 128, 2048), bounded('pids', 80, 24, 256)
     disk_mb, reserve_mb = bounded('disk_mb', 128, 32, 2048), bounded('reserve_mb', 2048, 1024, 32768)
     lifetime, turn_seconds = bounded('lifetime_seconds', 1800, 15, 7200), bounded('turn_seconds', 600, 1, 3600)
-    if command(['docker', 'image', 'inspect', '--format', '{{index .Config.Labels "io.lengchuang.isolation"}}', image]) != 'unix-v1':
+    isolation = command(['docker', 'image', 'inspect', '--format', '{{index .Config.Labels "io.lengchuang.isolation"}}', image])
+    if isolation not in ('unix-v1', 'vm-v1'):
         raise ValueError('release lacks isolated runtime support')
+    vm_mode = isolation == 'vm-v1'
     private_dir(store)
     disks, mounts = os.path.join(store, 'disks'), os.path.join(store, 'mounted')
     for directory in (disks, mounts):

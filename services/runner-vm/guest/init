@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+mount -t devtmpfs -o nosuid,noexec devtmpfs /dev
+exec </dev/null >/dev/null 2>&1
+mount -t proc  -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys
+mount -t tmpfs -o size=16m,nosuid,nodev,noexec,mode=1777 tmpfs /tmp
+mount -t tmpfs -o size=4m,nosuid,nodev,noexec,mode=755 tmpfs /run
+mkdir -p /run/lc
+
+modprobe virtio_pci
+modprobe virtio_console
+modprobe virtio_blk
+
+# Wait for work disk (/dev/vda)
+i=0; while [ $i -lt 50 ]; do [ -b /dev/vda ] && break; sleep 0.1; i=$((i+1)); done
+e2fsck -p /dev/vda >/dev/null 2>&1 || true
+mount -o nodev,nosuid,noexec /dev/vda /work
+
+# Parse env from kernel cmdline (values are hex/numeric/url-safe)
+for param in $(cat /proc/cmdline); do
+    case "$param" in
+        LC_PROJECT_ID=*)    export LC_PROJECT_ID="${param#*=}" ;;
+        LC_PROJECT_TOKEN=*) export LC_PROJECT_TOKEN="${param#*=}" ;;
+        LC_TURN_SECONDS=*)  export LC_TURN_SECONDS="${param#*=}" ;;
+        LC_EDITOR_SECURE=*) export LC_EDITOR_SECURE="${param#*=}" ;;
+        LC_PUBLIC_ORIGIN=*) export LC_PUBLIC_ORIGIN="${param#*=}" ;;
+    esac
+done
+
+export HOME=/work/user
+export DSH_HOME=/work/state
+export LC_WORKSPACE=/work/workspace
+export LC_BIND_HOST=127.0.0.1
+export LC_PORT=3080
+export LC_PLATFORM_ORIGIN=http://127.0.0.1:3081
+export LC_EDITOR_PATH=/runtime/${LC_PROJECT_ID}/
+export DSH_TELEMETRY_MODE=DISABLED
+export NARB_DISABLE_NATIVE_CACHE=1
+export NODE_ENV=production
+
+exec /usr/bin/node /opt/lingchuang/vm-guest.mjs

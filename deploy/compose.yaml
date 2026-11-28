@@ -30,7 +30,7 @@ services:
     logging:
       options: { max-size: 8m, max-file: "3" }
   runner:
-    image: lengchuang-runner:${LC_RUNNER_RELEASE:?set LC_RUNNER_RELEASE}
+    image: ${LC_RUNNER_IMAGE:-lengchuang-runner}:${LC_RUNNER_RELEASE:?set LC_RUNNER_RELEASE}
     command: ["node", "/opt/lingchuang/local-broker.mjs"]
     user: "1000:1000"
     init: true

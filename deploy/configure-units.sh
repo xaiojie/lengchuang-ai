@@ -3,8 +3,15 @@ set -euo pipefail
 base=/srv/lengchuang-ai
 tag=${1:?built runner release required}
 [[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]
-image=lengchuang-runner:$tag
-[[ $(docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "$image") == unix-v1 ]] || { echo "The runner image lacks isolated runtime support." >&2; exit 1; }
+
+# Accept both unix-v1 (container) and vm-v1 (VM-isolated) runner images.
+if docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "lengchuang-runner-vm:$tag" 2>/dev/null | grep -q '^vm-v1$'; then
+  image="lengchuang-runner-vm:$tag"
+elif docker image inspect --format '{{index .Config.Labels "io.lengchuang.isolation"}}' "lengchuang-runner:$tag" 2>/dev/null | grep -q '^unix-v1$'; then
+  image="lengchuang-runner:$tag"
+else
+  echo "No runner image with a recognised isolation label found for tag $tag." >&2; exit 1
+fi
 install -d -m 700 "$base/config"
 install -d -m 700 -o 1000 -g 1000 "$base/broker-state"
 install -d -m 751 /run/lengchuang-units

@@ -16,3 +16,51 @@
 把 `provider.mjs` 和 `fullstack-fixture.mjs` 放在同一个测试挂载目录，设置 `NODE_OPTIONS=--import=/fixture/provider.mjs`。测试主站使用独立的 MySQL 库，启用完整的迁移，并通过只读挂载访问私有执行器的 socket。模拟供应商在工作对话中分别下发网页、清单、后端入口和本地模块，第二轮只改一个后端模块。正式主站不加载这里的供应商。
 
 `PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs` 只接受私有的 18754 入口。从两个测试账号生成 Node.js 与 Python 留言簿，检查对方项目不可读，在真实预览写入并点击发布，从两个新的浏览器上下文写入和读取共享数据，再改后端、同址重发、回滚并核对源码 ZIP。独立运行下载包的测试是 `node --test tests/browser/full-stack-download.mjs`，平台事务、越权、默认访客数据范围和重复提交在独立 MySQL 测试库通过 `npm test` 验证。
+
+## VM 隔离生成器（vm-v1）
+
+vm-v1 运行单元把 DSH 跑在 QEMU microVM 独立内核里，不与宿主共享内核。以下步骤在上述整机验收**之前**单独执行，仅需服务器 root 权限和 KVM，不需要浏览器或测试 MySQL 库。
+
+### 一、Host 侧结构与权限验收
+
+```sh
+# 在服务器上，使用已构建的 vm-v1 镜像
+bash /srv/lengchuang-ai/releases/<tag>/deploy/verify-vm-isolation.sh \
+     lengchuang-runner-vm:<tag>
+
+bash /srv/lengchuang-ai/releases/<tag>/deploy/verify-vm-permissions.sh \
+     lengchuang-runner-vm:<tag>
+```
+
+`verify-vm-isolation.sh` 核查：容器配置（network=none、只读根文件系统、cap-drop ALL）、KVM 设备传入、control.sock 在 VM 发 READY 后才出现、DSH 通过 serial mux 可应答、idle 超时后容器被回收、工作盘保留、usage.jsonl 记录 stop 事件。
+
+`verify-vm-permissions.sh` 核查：推理网关用错误凭据返回 401、两个单元的 channel 目录完全独立、各单元磁盘挂载不互见、推理凭据由 token 派生互不相同。
+
+两个脚本均无副作用，只使用临时目录和独立 scope，完成后自动清理。
+
+### 二、切换测试站并跑现有多用户验收
+
+```sh
+# 激活测试站（已构建完的情况下）
+bash /srv/lengchuang-ai/releases/<tag>/deploy/activate.sh runner-vm <tag>
+
+# 然后在本机执行现有整机验收，步骤与上方相同
+PLAYWRIGHT_CHANNEL=chrome node tests/staging/multiuser.mjs
+PLAYWRIGHT_CHANNEL=chrome node tests/staging/fullstack.mjs
+```
+
+multiuser.mjs 的八任务并发、中断重启和账号权限检查在 vm-v1 下不需要改动，可直接复用。重启单元时用 `docker restart lc-unit-<scope>-<thread-id>`，单元名格式与 unix-v1 相同。
+
+### 三、已发布作品容量实测
+
+在生成任务繁忙（两个名额均被占用）期间，用两个独立浏览器上下文访问已发布的 Node.js 和 Python 作品并读写数据，观察以下指标：
+
+| 项目 | 记录方式 |
+|---|---|
+| 生成排队等待时间 | multiuser.mjs 的 `until("two occupied places")` 耗时 |
+| 作品接口响应时间 | 浏览器 DevTools Network 面板 |
+| 生成容器内存峰值 | `unit-store/usage.jsonl` 中的 `memory_peak_bytes` |
+| 作品执行超时情况 | `app-runtime` 容器日志中的 `guest_reaped` 事件 |
+
+当前配置：最多同时生成 2 项（`LC_MAX_INSTANCES=2`），作品后端每次独占 1 台 VM 请求名额（`app-runtime` 单槽）。如实测显示资源充足，可在 `runner.env` 调整 `LC_MAX_INSTANCES`，在 `config/units.json` 调整 `max_units`；作品后端名额调整见 `app-runtime/executor.py` 中的 `MAX_WAITING`。
+
