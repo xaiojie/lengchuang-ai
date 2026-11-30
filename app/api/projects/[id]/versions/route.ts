@@ -27,16 +27,18 @@ async function versionSource(db: PlatformDatabase, thread: ProjectThread, versio
 export function GET(request: Request, {params}: Context) {
   return withApi(request, async db => {
     const {thread} = await requireThread(db, request, (await params).id);
-    const current = await publication(db, thread.projectId);
-    const versions = await db.prepare(`SELECT id,label,COALESCE(thread_id,project_id) AS threadId,detached,
-      parent_version_id AS parentVersionId,parent_known AS parentKnown,restored_from_version_id AS restoredFromVersionId,created_at AS createdAt
-      FROM versions WHERE project_id=? AND (COALESCE(thread_id,project_id)=? OR id=?) ORDER BY seq DESC`)
-      .bind(thread.projectId, thread.id, thread.baseVersionId)
-      .all<{id: string; label: string; threadId: string; detached: number; parentVersionId: string | null;
-        parentKnown: number; restoredFromVersionId: string | null; createdAt: string}>();
     const selected = new URL(request.url).searchParams.get("version") ?? thread.headVersionId;
+    const [current, versions, bundle] = await Promise.all([
+      publication(db, thread.projectId),
+      db.prepare(`SELECT id,label,COALESCE(thread_id,project_id) AS threadId,detached,
+        parent_version_id AS parentVersionId,parent_known AS parentKnown,restored_from_version_id AS restoredFromVersionId,created_at AS createdAt
+        FROM versions WHERE project_id=? AND (COALESCE(thread_id,project_id)=? OR id=?) ORDER BY seq DESC`)
+        .bind(thread.projectId, thread.id, thread.baseVersionId)
+        .all<{id: string; label: string; threadId: string; detached: number; parentVersionId: string | null;
+          parentKnown: number; restoredFromVersionId: string | null; createdAt: string}>(),
+      selected === null ? Promise.resolve(null) : readBundle(db, thread.projectId, selected),
+    ]);
     const source = selected === null ? null : await versionSource(db, thread, selected, current?.versionId ?? null);
-    const bundle = selected === null ? null : await readBundle(db, thread.projectId, selected);
     return reply({thread, versions: versions.results.map(row => ({...row, detached: !!row.detached, parentKnown: !!row.parentKnown})), source, bundle, publication: current});
   });
 }

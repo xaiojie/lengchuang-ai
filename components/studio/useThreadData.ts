@@ -198,27 +198,36 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
     async function poll(full: boolean) {
       if (polling || signal.aborted || activeKey.current !== targetKey) return;
       const previous = latest.current;
-      if (!full && (document.hidden || (previous && !visibleTasks(previous).some(working) && Date.now() - lastCheck < 20000))) return;
+      if (!full && (document.hidden || (previous && !visibleTasks(previous).some(working) && Date.now() - lastCheck < 25000))) return;
       const loadAll = full || !initialized;
       polling = true;
       lastCheck = Date.now();
       try {
+        if (loadAll) {
+          const [next] = await Promise.all([
+            refreshDetail(signal),
+            loadVersions(signal).catch(() => null),
+            api<{threads: Thread[]}>(root + "/threads", undefined, signal).then(list => {
+              if (!signal.aborted && activeKey.current === targetKey) {
+                projectThreadsCache.set(pid, list.threads);
+                patchState(targetKey, pid, { threads: list.threads });
+              }
+            }).catch(() => {}),
+          ]);
+          if (!next || signal.aborted || activeKey.current !== targetKey) return;
+          initialized = true;
+          patchState(targetKey, pid, { error: "", warning: "" });
+          return;
+        }
         const next = await refreshDetail(signal);
         if (!next || signal.aborted || activeKey.current !== targetKey) return;
         const tasks = visibleTasks(next);
-        if (tasks.some(working) || (loadAll && next.task)) void checkRunner(next);
+        const hasV2 = next.activities?.some((a) => Boolean(a.v2Activity));
+        if (!hasV2 && tasks.some(working)) void checkRunner(next);
         const settled = previous && visibleTasks(previous).some(task => working(task) && !tasks.some(now => now.id === task.id && working(now)));
         const saved = loadedVersion.current;
-        const updateVersions = loadAll || settled || next.thread.headVersionId !== saved?.headVersionId || next.thread.updatedAt !== saved?.updatedAt;
-        await Promise.all([
-          updateVersions && loadVersions(signal),
-          loadAll && api<{threads: Thread[]}>(root + "/threads", undefined, signal).then(list => {
-            if (!signal.aborted && activeKey.current === targetKey) {
-              projectThreadsCache.set(pid, list.threads);
-              patchState(targetKey, pid, { threads: list.threads });
-            }
-          }),
-        ]);
+        const updateVersions = settled || next.thread.headVersionId !== saved?.headVersionId || next.thread.updatedAt !== saved?.updatedAt;
+        if (updateVersions) await loadVersions(signal);
         if (!signal.aborted && activeKey.current === targetKey) {
           initialized = true;
           patchState(targetKey, pid, { error: "", warning: "" });
@@ -236,7 +245,7 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
     function visible() { if (!document.hidden) void poll(true); }
     function restored(e: PageTransitionEvent) { if (e.persisted) visible(); }
     void poll(true);
-    const timer = setInterval(() => void poll(false), 2800);
+    const timer = setInterval(() => void poll(false), 6000);
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("focus", visible);
     window.addEventListener("pageshow", restored);

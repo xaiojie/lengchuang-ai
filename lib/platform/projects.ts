@@ -185,11 +185,19 @@ function viewTask(row: TaskRow, since: string, positions: Map<string, number>) {
 async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
   const {id, projectId} = thread;
   const since = queueStart();
-  const messages = await tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
-    WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all();
-  const saved = await tx.prepare(`SELECT id AS jobId,message_id AS messageId,status,activity_snapshot AS snapshot
-    FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=? AND (activity_snapshot IS NOT NULL OR status IN ('queued','running'))
-    ORDER BY seq`).bind(projectId,id).all<{ jobId: string; messageId: string; status: string; snapshot: string | null }>();
+  const [messages, saved, latest, active, usage] = await Promise.all([
+    tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
+      WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all(),
+    tx.prepare(`SELECT id AS jobId,message_id AS messageId,status,activity_snapshot AS snapshot
+      FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=? AND (activity_snapshot IS NOT NULL OR status IN ('queued','running'))
+      ORDER BY seq`).bind(projectId,id).all<{ jobId: string; messageId: string; status: string; snapshot: string | null }>(),
+    tx.prepare(taskFields + " ORDER BY j.seq DESC LIMIT 1").bind(projectId,id).first<TaskRow>(),
+    tx.prepare(taskFields + ` AND j.created_at>=? AND (
+      j.status IN ('queued','running','waiting_key','cancelling') OR
+      (j.status='failed' AND j.started_at IS NULL AND j.detail LIKE '请在个人中心配置 % 密钥，或请管理员配置同一供应商后重新发送。'))
+      ORDER BY j.seq`).bind(projectId,id,since).all<TaskRow>(),
+    getTurnUsage(tx, projectId, id),
+  ]);
   const activities: Array<{ jobId: string; messageId: string; status: string; activity?: ReturnType<typeof sanitizeActivity>; v2Activity?: AgentRunSnapshot }> = [];
   for (const { snapshot, ...job } of saved.results) {
     const live = agentRunManager.getSnapshot(job.jobId);
@@ -212,15 +220,24 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
       // Ignore malformed snapshots
     }
   }
-  const latest = await tx.prepare(taskFields + " ORDER BY j.seq DESC LIMIT 1").bind(projectId,id).first<TaskRow>();
-  const active = await tx.prepare(taskFields + ` AND j.created_at>=? AND (
-    j.status IN ('queued','running','waiting_key','cancelling') OR
-    (j.status='failed' AND j.started_at IS NULL AND j.detail LIKE '请在个人中心配置 % 密钥，或请管理员配置同一供应商后重新发送。'))
-    ORDER BY j.seq`).bind(projectId,id,since).all<TaskRow>();
   const positions = active.results.some((job) => job.status === "queued") ? await queuePositions(tx, id) : new Map<string, number>();
-  const usage = await getTurnUsage(tx, projectId, id);
   return {messages: messages.results, activities, usage, task: latest ? viewTask(latest,since,positions) : null,
     tasks: active.results.map((row) => viewTask(row,since,positions)).filter((task) => task.status !== "failed")};
+}
+
+async function readOnlyDetail(db: PlatformDatabase, request: Request, id: string) {
+  const { project, thread } = await requireThread(db, request, id, undefined, false);
+  const [goal, history] = await Promise.all([
+    readThreadGoal(db, id, thread.id),
+    turnHistory(db, thread),
+  ]);
+  return {
+    project: { ...summary(project), provider: thread.provider, model: thread.model, reasoningEffort: thread.reasoningEffort },
+    thread,
+    submittedTaskId: undefined,
+    goal,
+    ...history,
+  };
 }
 
 async function detail(db: PlatformDatabase, request: Request, id: string, turn?: Turn) {
@@ -265,8 +282,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
 }
 
 export async function getProject(db: PlatformDatabase, request: Request, id: string) {
-  const { payload } = await detail(db, request, id);
-  return reply(payload);
+  return reply(await readOnlyDetail(db, request, id));
 }
 
 export async function addMessage(db: PlatformDatabase, request: Request, id: string) {
