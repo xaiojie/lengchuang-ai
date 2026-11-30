@@ -1,11 +1,20 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpRight, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { showcaseCases, type ShowcaseCase } from "./gallery-data";
 import "./gallery.css";
 
 const initialCount = 9;
+
+const caseGroups = [
+  { id: "all", label: "全部", categories: null },
+  { id: "commerce", label: "商业与品牌", categories: ["电商", "品牌网站", "零售", "设计商店"] },
+  { id: "tools", label: "工具与创作", categories: ["影像创作", "内容运营", "自媒体", "数据工具"] },
+  { id: "interactive", label: "互动与生活", categories: ["互动游戏", "教育", "旅行", "活动"] },
+] as const;
+
+type GroupId = (typeof caseGroups)[number]["id"];
 
 type ShowcaseGalleryProps = {
   onChoose: (prompt: string) => void;
@@ -13,6 +22,7 @@ type ShowcaseGalleryProps = {
 };
 
 export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
+  const [group, setGroup] = useState<GroupId>("all");
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<ShowcaseCase | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -21,7 +31,12 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
   const grid = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const chosenPrompt = useRef<string | null>(null);
-  const visibleCases = expanded ? showcaseCases : showcaseCases.slice(0, initialCount);
+
+  const activeGroup = caseGroups.find((item) => item.id === group) ?? caseGroups[0];
+  const filteredCases = activeGroup.categories
+    ? showcaseCases.filter((item) => (activeGroup.categories as readonly string[]).includes(item.category))
+    : showcaseCases;
+  const visibleCases = group === "all" && !expanded ? filteredCases.slice(0, initialCount) : filteredCases;
 
   useEffect(() => {
     if (!selected || !dialog.current) return;
@@ -32,12 +47,14 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
   }, [selected]);
 
   function toggleAll(fromHeader: boolean) {
-    setExpanded(!expanded);
+    const nextExpanded = group !== "all" ? true : !expanded;
+    setGroup("all");
+    setExpanded(nextExpanded);
     requestAnimationFrame(() => {
       const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
       if (fromHeader) {
         grid.current?.scrollIntoView({ behavior, block: "start" });
-      } else if (!expanded) {
+      } else if (nextExpanded) {
         firstExtra.current?.focus({ preventScroll: true });
         firstExtra.current?.scrollIntoView({ behavior, block: "nearest" });
       } else {
@@ -70,16 +87,34 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
           </h2>
           <div className="mk-cases__lead">
             <p>菜单、图鉴、排期表，各有各的用处。<br />点开案例，可以带着它的需求继续创作。</p>
-            <button type="button" className="mk-cases__outline" aria-expanded={expanded}
+            <button type="button" className="mk-cases__outline" aria-expanded={group === "all" && expanded}
               aria-controls="mk-cases-grid" onClick={() => toggleAll(true)}>
-              {expanded ? "收起更多案例" : "查看全部案例"}
+              {group === "all" && expanded ? "收起更多案例" : "查看全部案例"}
               <ArrowUpRight aria-hidden="true" size={15} />
             </button>
           </div>
         </div>
+        <div className="mk-cases__filters" role="group" aria-label="案例分类筛选">
+          {caseGroups.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="mk-cases__filter"
+              aria-pressed={group === item.id}
+              onClick={() => setGroup(item.id)}
+            >
+              {item.label}
+              <span className="mk-cases__filter-count">
+                {item.categories
+                  ? showcaseCases.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
+                  : showcaseCases.length}
+              </span>
+            </button>
+          ))}
+        </div>
         <div ref={grid} className="mk-cases__grid" id="mk-cases-grid">
           {visibleCases.map((item, index) => (
-            <button key={item.id} ref={index === initialCount ? firstExtra : undefined}
+            <button key={item.id} ref={group === "all" && index === initialCount ? firstExtra : undefined}
               type="button" className="mk-cases__item" aria-haspopup="dialog"
               aria-label={`查看${item.title}案例`}
               onClick={(event) => {
@@ -90,23 +125,30 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
                 {/* Each cover is a local, pre-sized WebP of an individually designed app. */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={item.image} alt="" width={1040} height={650} loading="lazy" decoding="async" />
-                <span className="mk-cases__open"><ArrowUpRight size={17} aria-hidden="true" /></span>
+                <span className="mk-cases__badge">{item.category}</span>
+                <span className="mk-cases__open"><ArrowUpRight size={16} aria-hidden="true" /></span>
               </span>
-              <span className="mk-cases__meta">
-                <strong>{item.title}</strong>
-                <small>{item.category}</small>
+              <span className="mk-cases__body">
+                <span className="mk-cases__meta">
+                  <strong>{item.title}</strong>
+                </span>
+                <span className="mk-cases__summary">{item.summary}</span>
+                <span className="mk-cases__cta">
+                  预览与同款创作 <ArrowUpRight size={13} aria-hidden="true" />
+                </span>
               </span>
-              <span className="mk-cases__summary">{item.summary}</span>
             </button>
           ))}
         </div>
-        <div className="mk-cases__more">
-          <button ref={more} type="button" className="mk-cases__outline" aria-expanded={expanded}
-            aria-controls="mk-cases-grid" onClick={() => toggleAll(false)}>
-            {expanded ? "收起更多案例" : "加载更多案例"}
-            {expanded ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
-          </button>
-        </div>
+        {group === "all" && (
+          <div className="mk-cases__more">
+            <button ref={more} type="button" className="mk-cases__outline" aria-expanded={expanded}
+              aria-controls="mk-cases-grid" onClick={() => toggleAll(false)}>
+              {expanded ? "收起更多案例" : "加载更多案例"}
+              {expanded ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+            </button>
+          </div>
+        )}
       </div>
       <dialog ref={dialog} className="mk-case-dialog" aria-labelledby="mk-case-dialog-title"
         aria-describedby="mk-case-dialog-description" onClose={finishPreview}
@@ -122,14 +164,20 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
               onClick={() => dialog.current?.close()}>
               <X size={17} aria-hidden="true" />
             </button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="mk-case-dialog__image" src={selected.image} alt={`${selected.title}的应用界面`}
-              width={1040} height={650} />
+            <div className="mk-case-dialog__media">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="mk-case-dialog__image" src={selected.image} alt={`${selected.title}的应用界面`}
+                width={1040} height={650} />
+            </div>
             <div className="mk-case-dialog__footer">
-              <div>
+              <div className="mk-case-dialog__info">
                 <small>{selected.category} <span aria-hidden="true">/</span> 创作示例</small>
                 <h3 id="mk-case-dialog-title">{selected.title}</h3>
                 <p id="mk-case-dialog-description">{selected.summary}</p>
+                <div className="mk-case-dialog__prompt">
+                  <span><Sparkles size={12} aria-hidden="true" /> 一句话需求示例</span>
+                  <blockquote>“{selected.prompt}”</blockquote>
+                </div>
               </div>
               <button className="mk-case-dialog__choose" type="button" disabled={disabled}
                 onClick={() => {

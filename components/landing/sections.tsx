@@ -266,25 +266,56 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
             <p>试运营方案预览，付费订阅与充值尚未开放。<br />默认使用棱创AI平台的 DeepSeek 或 GPT，支持实时预览和源码下载。</p>
           </div>
           <div className="mk-plans">
-            {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => (
-              <article key={name}>
-                <Icon aria-hidden="true" />
-                <h3>{name} <MembershipBadge tier={tier} /></h3>
-                <strong>¥{price}<small> / 月</small></strong>
-                <p>{description}</p>
-                <ul>
-                  {[credits, projects + " 个可编辑项目", "同时运行 " + tasks + " 个生成任务", "每月 " + minutes.toLocaleString("zh-CN") + " 分钟云端生成", sites].map(item =>
-                    <li key={item}><Check aria-hidden="true" />{item}</li>)}
-                </ul>
-                {price === 0 ? <a href="#create">开始体验 <ArrowUpRight size={16} /></a> :
-                  <span className="mk-plan-status">订阅即将开放</span>}
-              </article>
-            ))}
+            {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => {
+              const featured = tier === "vip";
+              return (
+                <article key={name} className={featured ? "mk-plan mk-plan--featured" : "mk-plan"}>
+                  <div className="mk-plan-top">
+                    <span className="mk-plan-icon" aria-hidden="true">
+                      <Icon size={20} />
+                    </span>
+                    {featured && <span className="mk-plan-pill">热门方案</span>}
+                  </div>
+                  <h3>
+                    <span>{name}</span>
+                    <MembershipBadge tier={tier} />
+                  </h3>
+                  <div className="mk-plan-price">
+                    <strong>
+                      <span className="mk-plan-currency">¥</span>
+                      {price}
+                      <small> / 月</small>
+                    </strong>
+                  </div>
+                  <p>{description}</p>
+                  <ul>
+                    {[credits, projects + " 个可编辑项目", "同时运行 " + tasks + " 个生成任务", "每月 " + minutes.toLocaleString("zh-CN") + " 分钟云端生成", sites].map(item => (
+                      <li key={item}>
+                        <span className="mk-plan-check" aria-hidden="true"><Check size={12} /></span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {price === 0 ? (
+                    <a className="mk-plan-cta" href="#create">
+                      开始体验 <ArrowUpRight size={16} />
+                    </a>
+                  ) : (
+                    <span className="mk-plan-status">订阅即将开放</span>
+                  )}
+                </article>
+              );
+            })}
           </div>
           <div className="mk-credit-note">
-            <h3>模型积分怎么用？</h3>
-            <p>试运营期间，使用平台 DeepSeek 和 GPT 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
-            <button type="button" className="mk-text-link" aria-haspopup="dialog" onClick={() => setRecharge(true)}>积分充值 <ArrowRight size={15} /></button>
+            <div className="mk-credit-copy">
+              <span className="mk-credit-badge">试运营免扣积分</span>
+              <h3>模型积分怎么用？</h3>
+              <p>试运营期间，使用平台 DeepSeek 和 GPT 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
+            </div>
+            <button type="button" className="mk-credit-action" aria-haspopup="dialog" onClick={() => setRecharge(true)}>
+              积分充值 <ArrowRight size={15} />
+            </button>
             {recharge && <PricingDialog initialView="credits" onClose={() => setRecharge(false)} />}
           </div>
         </div>

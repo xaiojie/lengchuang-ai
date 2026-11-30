@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sun, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -34,6 +34,25 @@ import { HowItWorks, MarketingDetails, marketingLinks } from "./sections";
 
 type SessionUser = { email: string; membershipTier?: MembershipTier };
 type Session = { user: SessionUser | null };
+
+const quickPrompts = [
+  {
+    label: "咖啡馆菜单与集点卡",
+    prompt: "为独立咖啡馆做一个现代精致的线上菜单网页，展示 6 款招牌饮品、价格与售罄切换，底部附带一张可点击打卡的会员集点卡，适配手机浏览。",
+  },
+  {
+    label: "个人记账本（含后端）",
+    prompt: "做一个带 Python 后端的个人消费记账本 Web 应用，支持新增和删除账单、按分类筛选，顶部展示本月总支出、笔数与分类占比统计，刷新页面数据不丢失。",
+  },
+  {
+    label: "创意工作室作品集",
+    prompt: "给一家室内与品牌设计工作室做极简高级的官网，包含精选作品集筛选、项目详情弹窗、服务流程介绍与在线预约表单。",
+  },
+  {
+    label: "翻牌记忆小游戏",
+    prompt: "做一个画面精致的网页版翻牌记忆小游戏，支持难度切换、计步与计时器、连击反馈，并自动保存最佳通关成绩。",
+  },
+] as const;
 
 function Brand() {
   return (
@@ -381,7 +400,11 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   <ModelPicker catalog={catalog} value={model} disabled={creating} native
                     onChange={choice => saveDraftModel(encodeModelChoice(choice))} />
                   <div className="lc-submit-tools">
-                    {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
+                    {draft.length > 7200 ? (
+                      <span className="lc-count">{draft.length} / 8000</span>
+                    ) : (
+                      <span className="lc-kbd-hint" aria-hidden="true">Enter 发送</span>
+                    )}
                     <button type="submit" className="lc-start" disabled={creating}>
                       <span>{creating ? "正在创建" : "开始创作"}</span>
                       {creating ? (
@@ -398,6 +421,20 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   {error.message}
                 </p>
               )}
+              <div className="mk-quick-prompts" role="group" aria-label="快速灵感示例">
+                {quickPrompts.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="mk-quick-chip"
+                    disabled={creating}
+                    onClick={() => chooseExample(item.prompt, false)}
+                  >
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
               <div className="mk-hero-links">
                 <a href="#cases">
                   找点灵感 <ArrowDown size={13} />
