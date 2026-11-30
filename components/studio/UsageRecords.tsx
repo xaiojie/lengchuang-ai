@@ -47,7 +47,7 @@ function costLabel(row: Usage) {
   const cacheHit = Math.min(input, Number(row.cacheReadTokens ?? 0));
   if (input > 0 || output > 0) {
     const uncached = Math.max(0, input - cacheHit);
-    const est = (uncached * 2 + cacheHit * 0.2 + output * 3) / 1_000_000;
+    const est = (uncached * 2 + cacheHit * 0.04 + output * 8) / 1_000_000;
     return yuan(est);
   }
   return "—";

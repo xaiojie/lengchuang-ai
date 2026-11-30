@@ -46,8 +46,9 @@ function resolveCostCny(usage: TurnUsageSummary): number | null {
   }
 
   const uncachedInput = Math.max(0, input - cacheHit);
+  // Official DeepSeek V4.1 Flash fallback rate (¥2/M uncached input, ¥0.04/M cache hit, ¥8/M output)
   const estimated =
-    (uncachedInput * 2 + cacheHit * 0.2 + output * 3) / 1_000_000;
+    (uncachedInput * 2 + cacheHit * 0.04 + output * 8) / 1_000_000;
   return Math.max(platformCost + personalCost, estimated);
 }
 
