@@ -34,7 +34,7 @@ const mux = createMux({
     if (type === STOP && !bytes.length) return stop();
     if (type !== CONFIG || configured) throw Error('invalid VM configuration');
     const value = JSON.parse(bytes.toString());
-    if (value.id !== id || !/^[a-f0-9]{64}$/.test(value.token) ||
+    if (!['lc-agent', 'dsh'].includes(value.engine) || value.id !== id || !/^[a-f0-9]{64}$/.test(value.token) ||
         !Number.isInteger(value.turn) || value.turn < 1 || value.turn > 3600 ||
         !['0', '1'].includes(value.secure) || typeof value.origin !== 'string') throw Error('invalid VM configuration');
     configured = true;
@@ -46,6 +46,7 @@ mux.admin(HELLO);
 process.on('SIGTERM', stop);
 const config = await configuration.promise;
 process.env.LC_PROJECT_TOKEN = config.token;
+process.env.LC_AGENT_ENGINE = config.engine;
 process.env.LC_TURN_SECONDS = String(config.turn);
 process.env.LC_EDITOR_SECURE = config.secure;
 process.env.LC_PUBLIC_ORIGIN = config.origin;

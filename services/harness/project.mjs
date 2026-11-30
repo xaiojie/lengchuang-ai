@@ -1,10 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MAX_HANDOFF_BYTES, MAX_SOURCE_BYTES, normalizeBundle } from "../../shared/web-bundle.mjs";
 import { parseThreadGoal } from "../../shared/thread-goal.mjs";
-import { accessPolicy, browserRoute, guardTool, managedEditor } from "./access.mjs";
+import { accessPolicy, browserRoute, claimVolume, guardTool, managedEditor } from "./access.mjs";
 import { closeActivity, observeActivity, readActivity } from "./activity.mjs";
 import { registerAppChecks } from "./check-app.mjs";
 import { buildCompletionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace, sourceDigest } from "./source.mjs";
@@ -12,6 +13,8 @@ import catalog from "./models.json" with { type: "json" };
 
 export { previewHtml };
 
+const interruptedTurn = "生成服务在本轮执行期间重启，工作副本已保留。";
+const disposed = reason => reason?.kind === "aborted" && reason.reason?.kind === "disposed";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const prefix = "/__lingchuang/";
 const minute = 60_000;
@@ -36,7 +39,25 @@ export function configuration(env) {
     editorPath, secure: origin.protocol === "https:" || env.LC_EDITOR_SECURE === "1", origin };
 }
 
-function reject(status, message) { throw Object.assign(new Error(message), { status }); }
+// Both the launcher and a directly started LC agent must bind their data and
+// source volumes before reading any application file or opening the receipt DB.
+export function prepareProjectVolumes(config) {
+  for (const dir of [config.workspace, config.data]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const workspace = realpathSync(config.workspace), data = realpathSync(config.data);
+  const personal = join(homedir(), ".dsh");
+  const nested = (parent, child) => {
+    const rest = relative(parent, child);
+    return rest === "" || (!rest.startsWith(`..${sep}`) && rest !== ".." && !isAbsolute(rest));
+  };
+  if (nested(workspace, data) || nested(data, workspace) ||
+      [workspace, data].some(dir => nested(personal, dir) || nested(dir, personal))) {
+    throw Error("Use two separate, dedicated project directories for the workspace and Harness state");
+  }
+  for (const dir of [workspace, data]) claimVolume(dir, config.projectId);
+  return { ...config, workspace, data };
+}
+
+export function reject(status, message) { throw Object.assign(new Error(message), { status }); }
 function json(res, status, value, extra) {
   res.writeHead(status, { ...headers, "Content-Type": "application/json; charset=utf-8", ...extra });
   res.end(JSON.stringify(value));
@@ -121,13 +142,29 @@ export class ProjectInbox {
     if (!columns.includes("base_hash")) this.db.exec("ALTER TABLE handoffs ADD COLUMN base_hash TEXT");
     if (!columns.includes("activity")) this.db.exec("ALTER TABLE handoffs ADD COLUMN activity TEXT");
     if (!columns.includes("check_sources")) this.db.exec("ALTER TABLE handoffs ADD COLUMN check_sources TEXT");
+    if (!columns.includes("engine")) this.db.exec("ALTER TABLE handoffs ADD COLUMN engine TEXT NOT NULL DEFAULT 'dsh'");
+    // An LC turn is admitted atomically before inference. A cold worker must never
+    // replay it, including when the operator switched engines during the outage.
+    this.db.exec("CREATE TABLE IF NOT EXISTS lc_draft (slot INTEGER PRIMARY KEY CHECK(slot=1), owner TEXT NOT NULL)");
+    this.freezeInterrupted("lc-agent");
+    this.recoveredDraftBase = this.draftBase();
     this.saveActivity = this.db.prepare(`UPDATE handoffs SET activity=?,check_sources=COALESCE(?,check_sources) WHERE id=?
       AND NOT EXISTS (SELECT 1 FROM conclusions WHERE conclusions.id=handoffs.id)
       AND (activity IS NULL OR json_extract(activity,'$.revision') < ?)`);
     if (config.workspace) recoverSourceWorkspace(config.workspace);
   }
+  freezeInterrupted(engine) {
+    this.db.prepare(`INSERT OR IGNORE INTO conclusions(id,state,text)
+      SELECT id,'failed',? FROM handoffs WHERE engine=? AND id NOT IN (SELECT id FROM conclusions)`)
+      .run(interruptedTurn, engine);
+  }
+  draftBase() {
+    return this.db.prepare(`SELECT base_hash FROM handoffs JOIN lc_draft ON owner=handoffs.id
+      JOIN conclusions c ON c.id=owner WHERE c.state='failed' AND c.text=? AND handoffs.accepted=1 AND handoffs.interrupted=0
+      AND handoffs.rowid=(SELECT MAX(rowid) FROM handoffs)`).get(interruptedTurn)?.base_hash;
+  }
   async reconcileColdInbox() {
-    const receipts = this.db.prepare("SELECT id, accepted FROM handoffs WHERE interrupted=0").all();
+    const receipts = this.db.prepare("SELECT id, accepted FROM handoffs WHERE interrupted=0 AND engine='dsh'").all();
     if (!receipts.length) return;
     const stored = (await this.ctx.sessionQuery.listSessions()).find(row => row.header.id === this.sessionId);
     if (!stored) return;
@@ -154,7 +191,7 @@ export class ProjectInbox {
     // next handoff may inherit them only from this disk's last admitted turn
     // and only if the platform supplies exactly the same version and source.
     const reason = end?.data.reason;
-    if (lastId && (!end || (reason?.kind === "aborted" && reason.reason?.kind === "disposed"))) {
+    if (!this.recoveredDraftBase && lastId && (!end || disposed(reason))) {
       this.recoveredDraftBase = this.db.prepare(`SELECT h.base_hash FROM handoffs h
         LEFT JOIN conclusions c ON c.id=h.id WHERE h.rowid=(SELECT MAX(rowid) FROM handoffs)
         AND h.id=? AND h.accepted=1 AND h.interrupted=0 AND (c.state IS NULL OR c.state='failed')`)
@@ -203,9 +240,14 @@ export class ProjectInbox {
     if (this.current.claimed || !source?.rpcId) return;
     this.current.claimed = true;
     const id = platformMessageId(source);
-    if (!id) return;
+    if (!id) {
+      this.db.exec("DELETE FROM lc_draft");
+      this.recoveredDraftBase = undefined;
+      return;
+    }
     const row = this.db.prepare("SELECT activity,check_sources FROM handoffs WHERE id=?").get(id);
     if (row) {
+      this.db.prepare("INSERT OR REPLACE INTO lc_draft(slot,owner) VALUES(1,?)").run(id);
       this.current.id = id;
       this.current.activity = readActivity(row.activity);
       this.current.checkSources = row.check_sources ? JSON.parse(row.check_sources) : {};
@@ -255,7 +297,7 @@ export class ProjectInbox {
             this.record(id, outcome.state, outcome.text, outcome.html, outcome.bundle))
             .finally(() => this.finishing.delete(id));
           this.finishing.set(id, finish);
-        } else this.record(id, "failed", "这一轮生成未完成，请检查模型额度或稍后重试。");
+        } else this.record(id, "failed", disposed(event.data.reason) ? interruptedTurn : "这一轮生成未完成，请检查模型额度或稍后重试。");
       }
     }
   }
@@ -271,30 +313,46 @@ export class ProjectInbox {
   }
   async receipt(id) {
     if (!uuid.test(id || "")) reject(400, "invalid_message");
+    await this.finishing.get(id);
     const accepted = Boolean(this.db.prepare("SELECT accepted FROM handoffs WHERE id=?").get(id)?.accepted);
     const conclusion = this.conclusion(id);
     if (conclusion) return { accepted, ...conclusion };
-    return accepted ? { accepted, ...await progress(this.ctx, this, id) } : { accepted, state: "missing" };
+    return accepted ? { accepted, ...await this.progress(id) } : { accepted, state: "missing" };
   }
+  progress(id) { return progress(this.ctx, this, id); }
+  turnActive() { return this.finishing.size > 0 || this.ctx.agents.get(this.sessionId)?.status === "running"; }
   cancel(id) {
     if (!uuid.test(id || "")) reject(400, "invalid_message");
     const op = this.tail.then(async () => {
       const result = await this.receipt(id);
-      if (["ready","failed","cancelled"].includes(result.state)) return result;
+      if (["ready","failed","cancelled"].includes(result.state)) {
+        // A cancellation may reach the replacement process after it froze the old
+        // receipt as interrupted. Preserve that receipt but discard its draft lease.
+        if (result.state === "failed" && this.recoveredDraftBase !== undefined &&
+            this.db.prepare("SELECT id FROM handoffs ORDER BY rowid DESC LIMIT 1").get()?.id === id) {
+          this.db.prepare("UPDATE handoffs SET interrupted=1 WHERE id=?").run(id);
+          this.db.prepare("DELETE FROM lc_draft WHERE owner=?").run(id);
+          this.recoveredDraftBase = undefined;
+        }
+        return result;
+      }
       // A durable tombstone also wins a race with a delayed first delivery.
       this.record(id, "cancelled", "本轮生成已取消。");
-      const agent = this.ctx.agents.get(this.sessionId);
-      if (agent) {
-        for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
-          if (message.source?.rpcId === id) agent.inbox.remove(message.id);
-        }
-        if (this.current?.id === id) agent.cancel({ kind: "user" }, { keepInbox: true });
-        if (!(await this.ctx.sessions.flush(agent.session))) throw Error("Cancellation was not flushed");
-      }
+      await this.cancelExecution(id);
       return this.receipt(id);
     });
     this.tail = op.catch(() => {});
     return op;
+  }
+  async cancelExecution(id) {
+    const agent = this.ctx.agents.get(this.sessionId);
+    if (agent) {
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        if (message.source?.rpcId === id) agent.inbox.remove(message.id);
+      }
+      if (this.current?.id === id) agent.cancel({ kind: "user" }, { keepInbox: true });
+      if (!(await this.ctx.sessions.flush(agent.session))) throw Error("Cancellation was not flushed");
+    }
   }
   accepted() { return Boolean(this.db.prepare("SELECT 1 FROM handoffs WHERE accepted=1 LIMIT 1").get()); }
   enqueue(messageId, prompt, base, provider, model, goal) {
@@ -310,7 +368,7 @@ export class ProjectInbox {
     this.tail = op.catch(() => {});
     return op;
   }
-  async deliver(messageId, prompt, base, provider, model, goal) {
+  deliveryIdentity(messageId, prompt, base, provider, model, goal) {
     if (this.conclusion(messageId)?.state === "cancelled") reject(409, "message_cancelled");
     const hash = goal ? "goal-v1:" + digest(JSON.stringify([prompt, goal])) : digest(prompt);
     const baseHash = base === undefined ? "continue" : digest(JSON.stringify(base && [base.id, base.bundle ?? base.html]));
@@ -319,8 +377,19 @@ export class ProjectInbox {
     if (previous && (previous.hash !== hash || (previous.base_hash != null && previous.base_hash !== baseHash) || (provider !== undefined &&
         (provider !== (previous.provider ?? "deepseek") || model !== (previous.model ?? "deepseek-flash")))))
       reject(409, "message_conflict");
-    const receipt = { status: "accepted", sessionId: this.sessionId };
-    if (previous?.accepted) return receipt;
+    return { hash, baseHash, previous, receipt: { status: "accepted", sessionId: this.sessionId } };
+  }
+  prepareBase(base, baseHash) {
+    if (base !== undefined && baseHash !== this.recoveredDraftBase) {
+      this.recoveredDraftBase = undefined;
+      this.db.exec("DELETE FROM lc_draft");
+      const files = base === null ? {} : base.bundle?.files ?? { "index.html": base.html };
+      restoreSourceWorkspace(this.config.workspace, files);
+    } else recoverSourceWorkspace(this.config.workspace);
+  }
+  async deliver(messageId, prompt, base, provider, model, goal) {
+    const { hash, baseHash, previous, receipt } = this.deliveryIdentity(messageId, prompt, base, provider, model, goal);
+    if (previous && (previous.accepted || this.conclusion(messageId))) return receipt;
     const controller = this.ctx.sessionController;
     const records = await this.ctx.sessionQuery.listSessions();
     const stored = records.find(record => record.header.id === this.sessionId);
@@ -361,13 +430,7 @@ export class ProjectInbox {
       const chosen = current.provider === "deepseek-official" ? "deepseek" : current.provider;
       this.db.prepare("INSERT OR IGNORE INTO handoffs(id, hash, provider, model, base_hash) VALUES(?, ?, ?, ?, ?)")
         .run(messageId, hash, chosen, current.model, baseHash);
-      if (base !== undefined && baseHash !== this.recoveredDraftBase) {
-        this.recoveredDraftBase = undefined;
-        const files = base === null ? {} : base.bundle?.files ?? { "index.html": base.html };
-        restoreSourceWorkspace(this.config.workspace, files);
-      } else {
-        recoverSourceWorkspace(this.config.workspace);
-      }
+      this.prepareBase(base, baseHash);
       const content = [];
       if (goal) {
         const objective = goal.objective === prompt ? "本轮需求也是本对话的目标。" : "本对话的目标\n" + goal.objective;
@@ -423,7 +486,7 @@ async function progress(ctx, inbox, messageId) {
   const text = (messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "").slice(0, 16000);
   const failed = events[end].data.reason.kind !== "completed";
   let outcome;
-  if (failed) outcome = {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
+  if (failed) outcome = {state:"failed",text:disposed(events[end].data.reason) ? interruptedTurn : "这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
   else if (events.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
   else outcome = await buildCompletionResult(inbox.config.workspace,text);
   inbox.record(messageId, outcome.state, outcome.text, outcome.html, outcome.bundle);
@@ -450,8 +513,7 @@ export const inject = ["webServer", "connection", "connection.authentication", "
 export async function apply(ctx) {
   const config = configuration(process.env);
   config.workspace = realpathSync(config.workspace);
-  const { projectId, origin, editorPath, secure } = config;
-  const cookieName = secure && editorPath === "/" ? "__Host-lc_editor" : `lc_editor_${projectId}`;
+  const { projectId, origin } = config;
   const inbox = new ProjectInbox(ctx, config);
   ctx.effect(() => () => inbox.close(), "project inbox");
   inbox.workspace = (await ctx.workspaceRegistry.resolveByPath(config.workspace)) ??
@@ -479,29 +541,9 @@ export async function apply(ctx) {
       });
     });
   }
-  const tickets = new Map();
-  const editors = new Map();
-  function editorFor(req) {
-    const raw = req.headers instanceof Headers ? req.headers.get("cookie") : req.headers.cookie;
-    const value = raw?.split(";").map(part => part.trim()).find(part => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
-    if (!value || value.length !== 43) return;
-    const grant = editors.get(digest(value));
-    return grant && grant.expires > Date.now() ? grant : undefined;
-  }
-  function editorActive() {
-    const now = Date.now();
-    return [...tickets.values()].some(ticket => ticket.connectUntil > now) ||
-      [...editors.values()].some(grant => grant.connectUntil > now || grant.requests > 0 || grant.sockets.size > 0);
-  }
-  async function release(id) {
-    const grant = editors.get(id);
-    if (!grant) return;
-    editors.delete(id);
-    clearTimeout(grant.timer);
-    for (const socket of grant.sockets) socket.destroy();
-    await grant.peer.dispose();
-  }
-  ctx.effect(() => () => Promise.all([...editors.keys()].map(release)), "project editors");
+  const http = projectHttp(inbox, () => ctx.connection.createPeer({ principal: { kind: "lingchuang-editor", projectId } }));
+  ctx.effect(() => () => http.close(), "project editors");
+  const { editorFor } = http;
   // DSH resolves relative read/write/edit targets against its committed session
   // cwd. Bind that resolver to the same real directory as the per-tool guard.
   ctx.on("working-directory/access", ({ agent, path }, next) => {
@@ -517,10 +559,7 @@ export async function apply(ctx) {
     const path = new URL(req.url ?? "/", "http://dsh.invalid").pathname;
     if (req.headers.host !== origin.host) return json(res, 403, { status: "forbidden" });
     if (req.method === "GET" && path === prefix + "open") {
-      res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
-      });
-      res.end(launchPage);
+      http.open(res);
       return;
     }
     if (!path.startsWith(prefix)) {
@@ -549,68 +588,105 @@ export async function apply(ctx) {
     await next();
   }, { prepend: true });
 
-  for (const action of ["handoff", "managed-handoff", "preview", "progress", "receipt", "cancel", "launch", "managed-launch", "redeem"]) {
+  for (const action of http.actions) {
     ctx.effect(() => ctx.webServer.register({ kind: "exact", path: prefix + action, auth: "anonymous",
-      async handler(req, res) {
-        try {
-          if (req.method !== "POST") reject(405, "method_not_allowed");
-          if (action !== "redeem") {
-            const auth = req.headers.authorization ?? "";
-            if (!/^Bearer [0-9a-f]{64}$/.test(auth) ||
-                !timingSafeEqual(Buffer.from(auth.slice(7)), Buffer.from(config.token))) reject(401, "unauthorized");
-          }
-          const input = await body(req);
-          if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
-          if (action.startsWith("managed-") && !process.env.LC_PLATFORM_ORIGIN) reject(503, "unconfigured_gateway");
-          if (action === "handoff" || action === "managed-handoff") {
-            const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model, input.goal);
-            return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
-          }
-          if (action === "receipt") {
-            await inbox.tail;
-            return json(res, 200, await inbox.receipt(input.messageId));
-          }
-          if (action === "cancel") return json(res, 200, await inbox.cancel(input.messageId));
-          if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
-          if (action === "progress") {
-            if (!input.messageId) {
-              const turnActive = ctx.agents.get(inbox.sessionId)?.status === "running";
-              return json(res, 200, { state: turnActive || inbox.admissions > 0 || editorActive() ? "running" : "idle", turnActive });
-            }
-            return json(res, 200, await progress(ctx, inbox, input.messageId));
-          }
-          if (action === "launch" || action === "managed-launch") {
-            if (!inbox.accepted()) reject(503, "unavailable");
-            const now = Date.now();
-            for (const [key, grant] of tickets) if (grant.expires <= now) tickets.delete(key);
-            if (tickets.size >= 64) tickets.delete(tickets.keys().next().value);
-            const ticket = secret();
-            const expires = now + minute;
-            tickets.set(digest(ticket), { expires, connectUntil: now + editorConnectGrace });
-            const launch = editorPath === "/" ? origin.origin + prefix : editorPath + "__lingchuang/";
-            return json(res, 200, { url: `${launch}open#${ticket}`, expiresAt: new Date(expires).toISOString() });
-          }
-          if (typeof input.ticket !== "string" || input.ticket.length !== 43) reject(401, "invalid_ticket");
-          const key = digest(input.ticket);
-          const ticket = tickets.get(key);
-          tickets.delete(key);
-          if (!ticket || ticket.expires <= Date.now()) reject(401, "invalid_ticket");
-          if (editors.size >= 16) await release(editors.keys().next().value);
-          const value = secret();
-          const id = digest(value);
-          const ttl = 30 * minute;
-          const peer = ctx.connection.createPeer({ principal: { kind: "lingchuang-editor", projectId } });
-          editors.set(id, { peer, expires: Date.now() + ttl, connectUntil: Date.now() + editorConnectGrace,
-            sockets: new Set(), requests: 0, timer: setTimeout(() => void release(id), ttl).unref() });
-          json(res, 200, { sessionId: inbox.sessionId }, {
-            "Set-Cookie": `${cookieName}=${value}; Path=${editorPath}; HttpOnly; SameSite=Strict; Max-Age=${ttl / 1000}${secure ? "; Secure" : ""}`,
-          });
-        } catch (error) {
-          const clientError = [400, 401, 405, 409, 413, 415, 503].includes(error.status);
-          if (!clientError) console.error("Harness handoff failed", error.name, error.code ?? "");
-          json(res, clientError ? error.status : 503, { status: clientError ? error.message : "unavailable" });
-        }
-      },
+      handler: (req, res) => http.handle(action, req, res),
     }), `project ${action}`);
   }
+}
+
+export function projectHttp(inbox, createPeer) {
+  const { config } = inbox;
+  const { projectId, origin, editorPath, secure } = config;
+  const cookieName = secure && editorPath === "/" ? "__Host-lc_editor" : `lc_editor_${projectId}`;
+  const tickets = new Map();
+  const editors = new Map();
+  function editorFor(req) {
+    const raw = req.headers instanceof Headers ? req.headers.get("cookie") : req.headers.cookie;
+    const value = raw?.split(";").map(part => part.trim()).find(part => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
+    if (!value || value.length !== 43) return;
+    const grant = editors.get(digest(value));
+    return grant && grant.expires > Date.now() ? grant : undefined;
+  }
+  function editorActive() {
+    const now = Date.now();
+    return [...tickets.values()].some(ticket => ticket.connectUntil > now) ||
+      [...editors.values()].some(grant => grant.connectUntil > now || grant.requests > 0 || grant.sockets.size > 0);
+  }
+  async function release(id) {
+    const grant = editors.get(id);
+    if (!grant) return;
+    editors.delete(id);
+    clearTimeout(grant.timer);
+    for (const socket of grant.sockets) socket.destroy();
+    await grant.peer?.dispose();
+  }
+  const actions = ["handoff", "managed-handoff", "preview", "progress", "receipt", "cancel", "launch", "managed-launch", "redeem"];
+  const open = res => {
+    res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": `default-src 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      });
+    res.end(launchPage);
+  };
+  async function handle(action, req, res) {
+    try {
+      if (req.method !== "POST") reject(405, "method_not_allowed");
+      if (action !== "redeem") {
+        const auth = req.headers.authorization ?? "";
+        if (!/^Bearer [0-9a-f]{64}$/.test(auth) ||
+            !timingSafeEqual(Buffer.from(auth.slice(7)), Buffer.from(config.token))) reject(401, "unauthorized");
+      }
+      const input = await body(req);
+      if (action !== "redeem" && input.projectId !== projectId) reject(409, "incorrect_project");
+      if (action.startsWith("managed-") && !process.env.LC_PLATFORM_ORIGIN) reject(503, "unconfigured_gateway");
+      if (action === "handoff" || action === "managed-handoff") {
+        const receipt = await inbox.enqueue(input.messageId, input.prompt, input.base, input.provider, input.model, input.goal);
+        return json(res,200,input.wantProgress ? {...receipt,progress:true} : receipt);
+      }
+      if (action === "receipt") {
+        await inbox.tail;
+        return json(res, 200, await inbox.receipt(input.messageId));
+      }
+      if (action === "cancel") return json(res, 200, await inbox.cancel(input.messageId));
+      if (action === "preview") return json(res, 200, { html: await previewHtml(config.workspace) });
+      if (action === "progress") {
+        if (!input.messageId) {
+          const turnActive = inbox.turnActive();
+          return json(res, 200, { state: turnActive || inbox.admissions > 0 || editorActive() ? "running" : "idle", turnActive });
+        }
+        return json(res, 200, await inbox.progress(input.messageId));
+      }
+      if (action === "launch" || action === "managed-launch") {
+        if (!inbox.accepted()) reject(503, "unavailable");
+        const now = Date.now();
+        for (const [key, grant] of tickets) if (grant.expires <= now) tickets.delete(key);
+        if (tickets.size >= 64) tickets.delete(tickets.keys().next().value);
+        const ticket = secret();
+        const expires = now + minute;
+        tickets.set(digest(ticket), { expires, connectUntil: now + editorConnectGrace });
+        const launch = editorPath === "/" ? origin.origin + prefix : editorPath + "__lingchuang/";
+        return json(res, 200, { url: `${launch}open#${ticket}`, expiresAt: new Date(expires).toISOString() });
+      }
+      if (typeof input.ticket !== "string" || input.ticket.length !== 43) reject(401, "invalid_ticket");
+      const key = digest(input.ticket);
+      const ticket = tickets.get(key);
+      tickets.delete(key);
+      if (!ticket || ticket.expires <= Date.now()) reject(401, "invalid_ticket");
+      if (editors.size >= 16) await release(editors.keys().next().value);
+      const value = secret();
+      const id = digest(value);
+      const ttl = 30 * minute;
+      const peer = createPeer?.();
+      editors.set(id, { peer, expires: Date.now() + ttl, connectUntil: Date.now() + editorConnectGrace,
+        sockets: new Set(), requests: 0, timer: setTimeout(() => void release(id), ttl).unref() });
+      json(res, 200, { sessionId: inbox.sessionId }, {
+        "Set-Cookie": `${cookieName}=${value}; Path=${editorPath}; HttpOnly; SameSite=Strict; Max-Age=${ttl / 1000}${secure ? "; Secure" : ""}`,
+      });
+    } catch (error) {
+      const clientError = [400, 401, 405, 409, 413, 415, 503].includes(error.status);
+      if (!clientError) console.error("Harness handoff failed", error.name, error.code ?? "");
+      json(res, clientError ? error.status : 503, { status: clientError ? error.message : "unavailable" });
+    }
+  }
+  return { actions, editorFor, open, handle, close: () => Promise.all([...editors.keys()].map(release)) };
 }

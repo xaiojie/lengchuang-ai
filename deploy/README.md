@@ -21,6 +21,45 @@ deploy/release.sh runner 20261127-02
 
 `config/releases.env` 记录已通过回环健康检查的主站和生成服务标签。需要恢复时，可用同样方式激活已有标签。激活和自动回滚都按对应发布记录选择生成器镜像。`lengchuang-runner` 对应 `unix-v1`，`lengchuang-runner-vm` 对应 `vm-v1`。缺少镜像名前缀的历史发布记录按 `lengchuang-runner` 读取。主站数据、工作磁盘与镜像版本分别保存。
 
+### 专精 Web Agent、组件工程与引擎切换
+
+本分支默认使用 `lc-agent`。主站与生成器镜像内都预装锁定的 esbuild、React 和 React DOM。先在本机构建主站，再生成同标签的候选镜像。下面沿用现有 `unix-v1` 运行方式；选择生成器虚拟机时，将两处 `runner` 服务参数改成 `runner-vm`。
+
+```sh
+tag=20261130-web-agent-01
+npm run build
+LC_BUILD_ONLY=1 deploy/release.sh web "$tag"
+LC_BUILD_ONLY=1 deploy/release.sh runner "$tag"
+```
+
+本次浏览器诊断同时更新了云浏览器的宿主与客体代码。主站发布包已带上所需源文件。在服务器的 `/srv/lengchuang-ai/releases/$tag` 目录按下文云浏览器部署步骤构建和实测候选浏览器镜像。旧浏览器仍可返回原格式的检查结果，升级浏览器后，启用私有诊断的生成任务才能收到溢出元素、错误信息等细节。
+
+负责人确认私有站验收并等在途生成结束后，在本机激活已构建的候选版本。先升级主站，使其能读取新交付的组件工程。
+
+```sh
+ssh sub2api-US "bash /srv/lengchuang-ai/releases/$tag/deploy/activate.sh web $tag"
+ssh sub2api-US "bash /srv/lengchuang-ai/releases/$tag/deploy/activate.sh runner $tag"
+```
+
+同一个候选生成器镜像可以切换两种引擎。以下命令在服务器上执行。将 `engine=dsh` 改为 `engine=lc-agent` 即可切回。配置由 broker 传给新启动的对话单元，已有单元空闲回收后再次打开时生效。切换保留已交付源码、版本和回执。
+
+```sh
+cd /srv/lengchuang-ai
+engine=dsh
+(
+  set -eu
+  case "$engine" in lc-agent|dsh) ;; *) exit 2 ;; esac
+  tmp=$(mktemp config/.runner-env.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  awk '!/^LC_AGENT_ENGINE=/' config/runner.env > "$tmp"
+  printf 'LC_AGENT_ENGINE=%s\n' "$engine" >> "$tmp"
+  chmod --reference=config/runner.env "$tmp"
+  chown --reference=config/runner.env "$tmp"
+  mv -f "$tmp" config/runner.env
+  docker compose --env-file config/releases.env -f deploy/compose.yaml up -d --no-deps --force-recreate runner
+)
+```
+
 ### 首次启用多对话时的发布与回滚
 
 1. 在私有测试库验证迁移，使用模拟供应商运行两个账号的八任务验收。生产构建使用 `LC_BUILD_ONLY=1`，对应标签下的主站镜像包含完整的 MySQL 迁移脚本。

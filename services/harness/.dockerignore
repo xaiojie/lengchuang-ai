@@ -20,3 +20,8 @@
 
 !isolated-units.mjs
 !unit-entry.mjs
+
+!lc-agent.mjs
+!lc-llm.mjs
+!lc-tools.mjs
+!lc-prompt.mjs

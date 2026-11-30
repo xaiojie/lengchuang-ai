@@ -98,7 +98,7 @@ if sys.version_info[0] == 2:
     stage = stage.decode('utf-8')
 if len(os.path.join(stage, 'channels/manager.sock').encode('utf-8')) >= 108:
     sys.exit('The private manager socket needs a shorter staging path.')
-config = dict(scope=scope, image=image, max_units=int(count), cpus=1, memory_mb=int(memory),
+config = dict(scope=scope, image=image, agent_engine='dsh', max_units=int(count), cpus=1, memory_mb=int(memory),
               pids=60, disk_mb=64, reserve_mb=2048, lifetime_seconds=600, turn_seconds=150, secure=False)
 config.update((name, os.path.join(stage, name)) for name in ('store', 'legacy', 'channels'))
 with open(os.path.join(stage, 'settings.json'), 'w') as stream:

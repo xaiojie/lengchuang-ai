@@ -17,6 +17,7 @@ if (previous) {
   await unlink(controlPath);
 }
 const config = {
+  engine: process.env.LC_AGENT_ENGINE ?? 'lc-agent',
   id: process.env.LC_PROJECT_ID, token: process.env.LC_PROJECT_TOKEN,
   turn: Number(process.env.LC_TURN_SECONDS || 600), secure: process.env.LC_EDITOR_SECURE || '0',
   origin: process.env.LC_PUBLIC_ORIGIN || 'http://127.0.0.1:3080',
@@ -24,7 +25,7 @@ const config = {
 const memory = Number(process.env.LC_VM_MEMORY_MB || 512);
 const disk = process.env.LC_DISK_PATH;
 const accel = process.env.LC_VM_ACCEL || 'kvm';
-if (!uuid.test(config.id) || !/^[a-f0-9]{64}$/.test(config.token) ||
+if (!['lc-agent', 'dsh'].includes(config.engine) || !uuid.test(config.id) || !/^[a-f0-9]{64}$/.test(config.token) ||
     !Number.isInteger(config.turn) || config.turn < 1 || config.turn > 3600 || !['0', '1'].includes(config.secure) ||
     !Number.isInteger(memory) || memory < 128 || memory > 2048 || disk !== '/work/work.ext4' ||
     !['kvm', 'tcg'].includes(accel)) throw Error('Invalid unit configuration');

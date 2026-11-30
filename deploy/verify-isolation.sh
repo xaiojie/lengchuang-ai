@@ -39,7 +39,7 @@ printf '%s' "$a" > "$stage/legacy/$a/workspace/.lingchuang-project"
 printf '%s' "$a" > "$stage/legacy/$a/state/.lingchuang-project"
 printf '%s' '<!doctype html><h1>legacy fixture</h1>' > "$stage/legacy/$a/workspace/index.html"
 cat > "$stage/settings.json" <<JSON
-{"scope":"$scope","image":"$image","store":"$stage/store","legacy":"$stage/legacy","channels":"$stage/channels","max_units":2,"cpus":0.8,"memory_mb":480,"pids":72,"disk_mb":64,"lifetime_seconds":180,"turn_seconds":48,"secure":false}
+{"scope":"$scope","agent_engine":"dsh","image":"$image","store":"$stage/store","legacy":"$stage/legacy","channels":"$stage/channels","max_units":2,"cpus":0.8,"memory_mb":480,"pids":72,"disk_mb":64,"lifetime_seconds":180,"turn_seconds":48,"secure":false}
 JSON
 start_manager() {
   /usr/bin/python "$here/unit-manager.py" "$stage/settings.json" >>"$stage/manager.log" 2>&1 &

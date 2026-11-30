@@ -52,13 +52,13 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
     });
   }
   const gateways = new Map();
-  function manager(action, id, token, reason) {
+  function manager(action, id, token, reason, engine) {
     return new Promise((resolve, reject) => {
       const stream = createConnection(join(channelRoot, "manager.sock"));
       const timer = setTimeout(() => stream.destroy(Error("unit manager timeout")), 65_000).unref();
       let response = "";
       stream.setEncoding("utf8");
-      stream.once("connect", () => stream.write(JSON.stringify({ action, id, token, reason }) + "\n"));
+      stream.once("connect", () => stream.write(JSON.stringify({ action, id, token, reason, engine }) + "\n"));
       stream.on("error", reject);
       stream.on("close", () => { clearTimeout(timer); if (!response.endsWith("\n")) reject(Error("unit manager disconnected")); });
       stream.on("data", part => {
@@ -78,7 +78,10 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
     const prefix = "/api/inference/" + id;
     const suffix = req.url?.startsWith(prefix) && req.url.slice(prefix.length);
     const messages = suffix === "/v1/messages";
-    const chat = /^\/(openai|moonshotai|zai)\/v1\/chat\/completions$/.test(suffix);
+    // The site authorizes its catalog and turn. The unit relay only permits this
+    // one fixed chat route under its own project and always uses the site origin.
+    const chat = /^\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/v1\/chat\/completions$/.test(suffix) &&
+      suffix !== "/deepseek/v1/chat/completions";
     if (req.method !== "POST" || (!messages && !chat && suffix !== "/check")) return res.writeHead(404).end();
     const auth = req.headers.authorization?.replace(/^Bearer /, "") || req.headers["x-api-key"];
     if (!safeEqual(auth, credential)) return res.writeHead(401).end();

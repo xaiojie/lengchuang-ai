@@ -301,7 +301,11 @@ def reconcile(include_mounts=False):
     return live
 
 
-def start(uid, token, live):
+def start(uid, token, live, engine=None):
+    if engine is None:
+        engine = cfg.get('agent_engine', 'lc-agent')
+    if engine not in ('lc-agent', 'dsh'):
+        raise ValueError('invalid engine')
     if uid in live:
         return
     if len(live) >= max_units:
@@ -326,6 +330,7 @@ def start(uid, token, live):
               '--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=2',
               '--label', label + '.scope=' + scope, '--label', label + '.id=' + uid,
               '--label', label + '.expires=' + str(int(time.time()) + lifetime)]
+    common += ['--env', 'LC_AGENT_ENGINE=' + engine]
     for leaf, flag in [('gate', ',readonly'), ('unit', '')]:
         common += ['--mount', 'type=bind,src=' + os.path.join(channel, leaf) + ',dst=/run/lc-' + leaf + flag]
     if vm_mode:
@@ -404,7 +409,7 @@ def operation(data):
     if action == 'exists':
         return {'exists': os.path.isfile(disk_path(uid)) or os.path.isdir(os.path.join(legacy, uid, 'state'))}
     if action == 'start' and token_format.match(data.get('token', '')):
-        start(uid, data['token'], reconcile())
+        start(uid, data['token'], reconcile(), data.get('engine'))
     elif action == 'stop':
         record = units().get(uid)
         if record:
@@ -459,6 +464,8 @@ if __name__ == '__main__':
     for path in [store, legacy, channels]:
         if not os.path.isabs(path) or os.path.realpath(path) != path or ',' in path:
             raise ValueError('invalid host path')
+    if cfg.get('agent_engine', 'lc-agent') not in ('lc-agent', 'dsh'):
+        raise ValueError('invalid agent_engine')
     max_units = bounded('max_units', 2, 1, 8)
     cpu = float(cfg.get('cpus', 1))
     if not 0.1 <= cpu <= 4:

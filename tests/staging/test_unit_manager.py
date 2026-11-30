@@ -64,10 +64,34 @@ class UnitManagerTests(unittest.TestCase):
         self.assertEqual(args[args.index('--memory') + 1], '704m')
         self.assertEqual(args[args.index('--memory-swap') + 1], '704m')
         self.assertIn('LC_VM_MEMORY_MB=512', args)
+        self.assertIn('LC_AGENT_ENGINE=lc-agent', args)
         mounts = {value for index, value in enumerate(args) if index and args[index - 1] == '--mount'}
         self.assertEqual(mounts, {'type=bind,src=%s/gate,dst=/run/lc-gate,readonly' % self.channel,
                                   'type=bind,src=%s/unit,dst=/run/lc-unit' % self.channel,
                                   'type=bind,src=%s,dst=/work/work.ext4' % self.disk})
+
+    def test_engine_reaches_cold_unix_and_vm_units_from_config_or_broker(self):
+        manager = self.manager
+        manager.cfg = {'agent_engine': 'dsh'}
+        for vm in (False, True):
+            for override, expected in ((None, 'dsh'), ('lc-agent', 'lc-agent')):
+                with self.subTest(vm=vm, override=override):
+                    manager.vm_mode = vm
+                    request = {'action': 'start', 'id': UUID, 'token': 'f' * 64}
+                    if override:
+                        request['engine'] = override
+                    with patch.object(manager, 'reconcile', return_value={}), \
+                            patch.object(manager, 'prepare_disk', return_value=str(self.disk)), \
+                            patch.object(manager, 'private_kvm_device', return_value='/fixture/kvm'), \
+                            patch.object(os, 'chown'), patch.object(manager, 'command', return_value='0') as command:
+                        manager.operation(request)
+                    args = command.call_args_list[0].args[0]
+                    self.assertIn('LC_AGENT_ENGINE=' + expected, args)
+                    self.assertEqual(args.count('LC_AGENT_ENGINE=' + expected), 1)
+        with patch.object(manager, 'reconcile', return_value={}), patch.object(manager, 'command') as command:
+            with self.assertRaises(ValueError):
+                manager.operation({'action': 'start', 'id': UUID, 'token': 'f' * 64, 'engine': 'other'})
+            command.assert_not_called()
 
     def test_stopping_vm_requests_guest_shutdown_and_retires_only_control_socket(self):
         manager = self.manager

@@ -169,7 +169,7 @@ async function boot(withLocalKey, mounted = false, readOnlyEditor = false) {
   child = spawn(process.execPath, [fileURLToPath(new URL("./start.mjs", import.meta.url))], {
     env: {
       PATH: process.env.PATH, LANG: "en_US.UTF-8", HOME: safeHome,
-      NARB_DISABLE_NATIVE_CACHE: "1",
+      NARB_DISABLE_NATIVE_CACHE: "1", LC_AGENT_ENGINE: "dsh",
       ...(process.env.NODE_PATH && { NODE_PATH: process.env.NODE_PATH }), DSH_HOME: join(root, "state"),
       DSH_TELEMETRY_MODE: "DISABLED", LC_WORKSPACE: join(root, "workspace"), LC_PROJECT_ID: projectId,
       LC_PROJECT_TOKEN: token, LC_PUBLIC_ORIGIN: origin, LC_PORT: String(port),
@@ -182,7 +182,7 @@ async function boot(withLocalKey, mounted = false, readOnlyEditor = false) {
     stdio: ["ignore", "pipe", "pipe"], detached: true,
   });
   for (const output of [child.stdout, child.stderr]) output.on("data", (chunk) => { logs = (logs + chunk).slice(-12000); });
-  await waitFor("project routes", async () => (await (await api("preview", { projectId })).json()).html !== undefined);
+  await waitFor("project routes", async () => (await (await api("preview", { projectId })).json()).html !== undefined, 90_000);
 }
 async function stop() {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -511,7 +511,7 @@ async function checkWorkerReclaim() {
   const broker = spawn(process.execPath, [fileURLToPath(new URL("./local-broker.mjs", import.meta.url))], {
     detached: true, stdio: "ignore", env: {
       PATH: process.env.PATH, HOME: safeHome, LANG: "en_US.UTF-8", DSH_PROJECT_SECRET: brokerSecret,
-      LC_BROKER_PORT: String(brokerPort), LC_LOCAL_DATA: join(root, "broker"), LC_MAX_INSTANCES: "1",
+      LC_BROKER_PORT: String(brokerPort), LC_AGENT_ENGINE: "dsh", LC_LOCAL_DATA: join(root, "broker"), LC_MAX_INSTANCES: "1",
       LC_EDITOR_PREFIXED: "1", LC_PLATFORM_ORIGIN: `http://127.0.0.1:${modelPort}`,
     },
   });

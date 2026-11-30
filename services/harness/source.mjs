@@ -11,7 +11,7 @@ import { BUNDLE_FORMAT, MAX_SOURCE_BYTES, MAX_SOURCE_FILES, normalizeBundle, rea
 const lstat = path => lstatSync(path, { throwIfNoEntry: false });
 const restoreDirectory = ".lengchuang-restore";
 
-function readText(path, limit, preserveBOM) {
+export function readText(path, limit, preserveBOM) {
   const entry = lstatSync(path);
   if (!entry.isFile() || entry.nlink !== 1) throw Error("请移除源码中的链接和特殊文件。");
   const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -140,7 +140,7 @@ export function recoverSourceWorkspace(root) {
   rmSync(transaction, { recursive: true, force: true });
 }
 
-export function restoreSourceWorkspace(root, files) {
+function stageSourceWorkspace(root, files) {
   recoverSourceWorkspace(root);
   const transaction = join(root, restoreDirectory);
   const next = join(transaction, "next");
@@ -154,10 +154,35 @@ export function restoreSourceWorkspace(root, files) {
       mkdirSync(dirname(target), { mode: 0o700, recursive: true });
       writeFileSync(target, text, { flag: "wx", mode: 0o600, flush: true });
     }
-    writeFileSync(join(transaction, "prepared"), "", { flag: "wx", mode: 0o600, flush: true });
   } catch (error) {
     rmSync(transaction, { recursive: true, force: true });
     throw error;
   }
+  return transaction;
+}
+
+function commitWorkspace(root, transaction) {
+  try { writeFileSync(join(transaction, "prepared"), "", { flag: "wx", mode: 0o600, flush: true }); }
+  catch (error) {
+    rmSync(transaction, { recursive: true, force: true });
+    throw error;
+  }
   recoverSourceWorkspace(root);
+}
+
+export function restoreSourceWorkspace(root, files) {
+  commitWorkspace(root, stageSourceWorkspace(root, files));
+}
+
+// Keep the old tree visible while staging. Deliver pending cancellation before the
+// synchronous commit point; a crash after that point uses the same recovery journal.
+export async function replaceToolFiles(root, files, signal) {
+  signal.throwIfAborted();
+  const transaction = stageSourceWorkspace(root, files);
+  await new Promise(resolve => setImmediate(resolve));
+  if (signal.aborted) {
+    rmSync(transaction, { recursive: true, force: true });
+    signal.throwIfAborted();
+  }
+  commitWorkspace(root, transaction);
 }

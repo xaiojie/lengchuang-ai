@@ -18,6 +18,8 @@ const settingsDir = process.env.LC_LOCAL_DATA;
 const isolated = process.env.LC_RUNTIME_MODE === "isolated";
 if (process.env.NODE_ENV === "production" && !isolated) throw Error("Production requires isolated runtime units");
 if (!isolated && (!settingsDir || !isAbsolute(settingsDir))) throw Error("请配置生成器的持久化目录 LC_LOCAL_DATA。");
+const engine = process.env.LC_AGENT_ENGINE;
+if (engine !== undefined && !["dsh", "lc-agent"].includes(engine)) throw Error("Invalid LC_AGENT_ENGINE");
 const secret = process.env.DSH_PROJECT_SECRET;
 const host = "127.0.0.1";
 const port = Number(process.env.LC_BROKER_PORT || 18664);
@@ -80,7 +82,7 @@ async function healthy(entry, id) {
   } catch { return false; }
 }
 async function bootUnit(id, token) {
-  await units.manager("start", id, token);
+  await units.manager("start", id, token, undefined, engine);
   const entry = await units.attach(id);
   const deadline = Date.now() + 85_000;
   while (Date.now() < deadline) {
@@ -106,6 +108,7 @@ async function bootProject(id, token) {
       NARB_DISABLE_NATIVE_CACHE: "1",
       HOME: home,
       LC_PROJECT_ID: id,
+      LC_AGENT_ENGINE: engine, LC_TURN_SECONDS: process.env.LC_TURN_SECONDS,
       LC_PROJECT_TOKEN: token,
       LC_PLATFORM_ORIGIN: process.env.LC_PLATFORM_ORIGIN,
       ...(process.env.LC_EDITOR_PREFIXED === "1" && {
