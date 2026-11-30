@@ -955,6 +955,12 @@
   object-fit: contain;
 }
 
+.ws-case-modal-prompt blockquote {
+  white-space: pre-line;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .ws-case-models {
   display: flex;
   align-items: center;
