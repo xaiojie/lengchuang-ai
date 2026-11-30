@@ -60,7 +60,7 @@ export function PricingDialog({ initialView = "plans", onClose }: { initialView?
         </header>
 
         {view === "credits" ? <>
-          <p id={statusId}>积分用于平台 DeepSeek 和 GPT 的模型调用。</p>
+          <p id={statusId}>试运营期间，平台 DeepSeek 和 GPT 的调用费用由棱创AI承担，暂不扣积分。</p>
           <fieldset className="lc-topup-amounts">
             <legend>充值金额</legend>
             {[10, 30, 100].map(yuan => <label key={yuan}>

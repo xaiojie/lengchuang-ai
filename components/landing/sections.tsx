@@ -283,7 +283,7 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           </div>
           <div className="mk-credit-note">
             <h3>模型积分怎么用？</h3>
-            <p>计划按 1 元兑换 100 积分。使用平台提供的 DeepSeek 或 GPT 时，按模型和实际用量扣积分。</p>
+            <p>试运营期间，使用平台 DeepSeek 和 GPT 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
             <button type="button" className="mk-text-link" aria-haspopup="dialog" onClick={() => setRecharge(true)}>积分充值 <ArrowRight size={15} /></button>
             {recharge && <PricingDialog initialView="credits" onClose={() => setRecharge(false)} />}
           </div>
