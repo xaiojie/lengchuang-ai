@@ -13,8 +13,6 @@ import {
   FolderGit2,
   Gamepad2,
   Globe,
-  Grid2X2,
-  Layers3,
   MessageCircle,
   Monitor,
   Pencil,
@@ -38,6 +36,8 @@ import { CurrentProgress, taskAnchor } from "./GenerationActivity";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
 import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
 import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
+import { WorkspaceCases } from "./WorkspaceCases";
+import type { ShowcaseCase } from "@/components/landing/gallery-data";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
@@ -360,6 +360,40 @@ export function Workspace({
     setPrompt(text);
     field.current?.focus();
   }
+  const handleUseCasePrompt = useCallback((text: string) => {
+    setPrompt(text);
+    router.push("/workspace");
+    requestAnimationFrame(() => field.current?.focus());
+  }, [router, setPrompt]);
+  const handleQuickCreateCase = useCallback(async (item: ShowcaseCase) => {
+    if (lock.current) return;
+    lock.current = true;
+    setSending(true);
+    setSendError("");
+    try {
+      const data = {
+        prompt: item.prompt,
+        title: item.title,
+        provider: model.provider,
+        model: model.model,
+        reasoningEffort: model.reasoningEffort,
+        requestId: crypto.randomUUID(),
+      };
+      const result = await api<{ project: ProjectSummary }>("/api/projects", data);
+      const created: ProjectSummary = {
+        ...result.project,
+        threads: [{ id: result.project.id, projectId: result.project.id, title: "默认对话", updatedAt: result.project.updatedAt }],
+      };
+      setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      setThreadsByProject((prev) => ({ ...prev, [created.id]: created.threads! }));
+      router.push("/workspace/" + encodeURIComponent(result.project.id));
+    } catch (ex) {
+      setError(errorText(ex));
+    } finally {
+      lock.current = false;
+      setSending(false);
+    }
+  }, [model, router, setSendError]);
   async function send(e: FormEvent) {
     e.preventDefault();
     if (!prompt.trim() || lock.current || savingGoal) return;
@@ -527,49 +561,11 @@ export function Workspace({
         ) : !projectId && view === "profile" ? (
           <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing("plans")} />
         ) : !projectId && view === "cases" ? (
-          <section className="ws-profile ws-cases-page" aria-label="案例库">
-            <div className="ws-projects-head">
-              <div>
-                <span className="ws-kicker"><Sparkles size={13} /> 工作台模板中心</span>
-                <h1>案例库</h1>
-                <p className="ws-sublead">精选可一键复用的 Web 应用模板与灵感范例正在打磨中，很快就会在这里上线。</p>
-              </div>
-              <Link className="ws-primary" href="/workspace" prefetch={false}>
-                <Plus size={15} />
-                新建应用
-              </Link>
-            </div>
-            <div className="ws-cases-placeholder">
-              <div className="ws-cases-placeholder-hero">
-                <span className="ws-cases-placeholder-icon" aria-hidden="true"><Grid2X2 size={24} /></span>
-                <h2>工作台案例库即将上线</h2>
-                <p>届时你可以在工作台内按行业和场景浏览应用模板，一键复制源码和对话起点继续创作。</p>
-                <div className="ws-buttons">
-                  <Link className="ws-primary" href="/workspace" prefetch={false}>
-                    <Plus size={15} />
-                    现在开始新建应用
-                  </Link>
-                  <Link className="ws-outlined" href="/workspace?view=projects" prefetch={false}>
-                    查看我的项目
-                  </Link>
-                </div>
-              </div>
-              <div className="ws-cases-teaser-grid" aria-hidden="true">
-                {[
-                  { title: "门店与品牌官网", desc: "菜单、作品集、预约页与会员小店模板", icon: Globe },
-                  { title: "效率与业务工具", desc: "记账本、CRM 客户管理、排期看板与表单", icon: Layers3 },
-                  { title: "互动与创意应用", desc: "小游戏、图鉴展示、问卷测验与可视化工具", icon: Gamepad2 },
-                ].map(({ title, desc, icon: Icon }) => (
-                  <article key={title} className="ws-cases-teaser-card">
-                    <span className="ws-cases-teaser-icon"><Icon size={18} /></span>
-                    <h3>{title}</h3>
-                    <p>{desc}</p>
-                    <small>即将开放</small>
-                  </article>
-                ))}
-              </div>
-            </div>
-          </section>
+          <WorkspaceCases
+            creating={sending}
+            onUsePrompt={handleUseCasePrompt}
+            onQuickCreate={handleQuickCreateCase}
+          />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <div className="ws-projects-head">

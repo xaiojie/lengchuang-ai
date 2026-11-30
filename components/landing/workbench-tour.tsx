@@ -5,9 +5,9 @@ import { useState } from "react";
 import "./workbench-tour.css";
 
 const features = [
-  { icon: MessageSquareText, title: "看着预览，接着提要求", detail: "想改标题、换配色或加个栏目，都可以留在同一段项目对话里。" },
-  { icon: Monitor, title: "换个屏幕也能看", detail: "用手机浏览器打开项目，可以在对话和网页预览之间切换。" },
-  { icon: FolderOpen, title: "下次回来，接着做", detail: "登录同一账号，就能在其他浏览器里找到自己的项目和对话。" },
+  { icon: MessageSquareText, title: "左边提修改，右边立刻见效", detail: "换配色、加筛选、补一个后端统计接口，全在同一段对话里自然接续。" },
+  { icon: Monitor, title: "桌面与手机同步看效果", detail: "支持随时切换宽屏与窄屏预览，手机浏览器也能顺畅操作和调试。" },
+  { icon: FolderOpen, title: "多分支试方案，随时回来接着改", detail: "项目、历史版本与多条对话全部云端保留，想试新点子不用怕改坏原版。" },
 ];
 
 function CoffeeMenu({ hasStampCard }: { hasStampCard: boolean }) {
@@ -81,11 +81,11 @@ export function WorkbenchTour() {
         <div className="mk-chapter"><span lang="en">03 / WEB WORKSPACE</span><span>Web 工作台</span></div>
         <div className="wt-layout">
           <div className="wt-copy">
-            <p className="wt-edition"><i aria-hidden="true" />网页版</p>
-            <h2 id="wt-title" className="mk-heading">棱创AI，<br /><span>就在浏览器里。</span></h2>
-            <p className="wt-intro">试着给咖啡菜单加一张集点卡，<br />看看同一处修改在不同屏宽下的效果。</p>
-            <a href="/workspace" className="wt-open"><Globe aria-hidden="true" />打开 Web 工作台<ArrowUpRight aria-hidden="true" /></a>
-            <p className="wt-access-note">可先用访客身份开始，再把项目存入账号。</p>
+            <p className="wt-edition"><i aria-hidden="true" />网页版工作台</p>
+            <h2 id="wt-title" className="mk-heading">边聊边改，所见即所得</h2>
+            <p className="wt-intro">点一下右侧演示里的「加张集点卡」，<br />直接感受一句需求如何同步更新桌面与手机预览。</p>
+            <a href="/workspace" className="wt-open"><Globe aria-hidden="true" />进入 Web 工作台<ArrowUpRight aria-hidden="true" /></a>
+            <p className="wt-access-note">免登录即可先试用，满意后再绑定账号永久保存。</p>
             <ul className="wt-features">
               {features.map(({ icon: Icon, title, detail }) => (
                 <li key={title}><Icon aria-hidden="true" /><div><strong>{title}</strong><p>{detail}</p></div></li>

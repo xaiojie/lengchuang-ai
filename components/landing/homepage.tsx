@@ -122,9 +122,9 @@ function Header({
   return (
     <header className="mk-header" ref={header}>
       <a href="#workbench" className="mk-announcement">
-        <span>产品演示</span>
-        <strong>看棱创AI给咖啡店做网页</strong>
-        <i>试一试边看边改</i>
+        <span>全栈升级</span>
+        <strong>支持 Python / Node.js 后端与云端自动实测</strong>
+        <i>体验咖啡店交互演示</i>
         <ArrowRight size={14} />
       </a>
       <div className="mk-navline">
@@ -334,7 +334,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
           <OrbitBackdrop />
           <div className="mk-hero-content">
             <a className="mk-edition" href="#workbench">
-              <b>WEB</b> 浏览器创作工作台 <ArrowUpRight size={13} />
+              <b>WEB STUDIO</b> 打开浏览器就能做全栈 Web 应用 <ArrowUpRight size={13} />
             </a>
             <div className="mk-wordmark" aria-hidden="true">
               <BrandMark className="mk-hero-mark" />
@@ -344,9 +344,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
               把想法，<em>做成网页。</em>
             </h1>
             <p className="mk-lead">
-              用中文说说你想做什么。
+              不用配环境，也不用折腾服务器部署。
               <br />
-              先做出第一版，再一边试用一边改。
+              用中文说清需求，几分钟拿到能点、能存数据、能直接发给别人用的完整应用。
             </p>
             <div className="mk-prompt-area">
               <form
@@ -373,7 +373,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   maxLength={8000}
                   rows={2}
                   readOnly={creating}
-                  placeholder="说说你想做个什么网页……"
+                  placeholder="想做什么？比如：给小店做个会员预约页，或带 Python 后端的记账本……"
                   aria-invalid={error?.invalid || undefined}
                   aria-describedby={error ? "lc-keyboard-hint lc-create-error" : "lc-keyboard-hint"}
                   onChange={(event) => {
@@ -448,7 +448,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
           </div>
           <div className="mk-hero-baseline">
             <span>
-              <i /> 每一张卡片，都是一个网页创意
+              <i /> 每一张卡片，都能做成真实可用的 Web 应用
             </span>
             <a href="#how">
               向下探索 <ArrowDown size={14} />

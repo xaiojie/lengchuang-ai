@@ -5,16 +5,21 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  Briefcase,
   Check,
   ChevronDown,
   Code2,
+  Cpu,
   Eye,
-  Globe2,
-  Sparkles,
+  GitBranch,
   Layers3,
   Link2,
   MessageCircle,
-  PanelsTopLeft,
+  Rocket,
+  ShieldCheck,
+  Sparkles,
+  Store,
+  Terminal,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -31,14 +36,18 @@ export const marketingLinks = [
 
 const steps = [
   {
-    title: "说出想法",
-    copy: "写下给谁用、要做什么。菜单、报名表、作品集，都可以从一句话开始。",
+    title: "说清要给谁用",
+    copy: "像给同事提需求一样写下页面和功能：要展示什么、需要哪些按钮、数据要不要保存。一句话就能开工，细节可以边做边补。",
     icon: MessageCircle,
   },
-  { title: "边看边改", copy: "打开网页预览，试点按钮。想改颜色或加搜索，就在同一段对话里说。", icon: Eye },
   {
-    title: "一键发布",
-    copy: "满意后发布这一版，拿到独立链接。下次改好再发布，还是同一个地址。",
+    title: "自动实测，边试边改",
+    copy: "每次写完代码，平台会自动跑通编译、后端接口和桌面/手机双端真浏览器点击验证。你直接在工作台试用，不顺手的地方随时改。",
+    icon: Eye,
+  },
+  {
+    title: "发链接，或带走源码",
+    copy: "确认满意后一键发布，拿到独立网址发给客户或朋友；后续改版再发布，地址不变。也可以随时打包下载全套源码自己部署。",
     icon: Link2,
   },
 ];
@@ -54,14 +63,14 @@ function Chapter({ code, title }: { code: string; title: string }) {
 
 export function HowItWorks() {
   const words = [
-    "说出想法",
-    "AI 帮你实现",
-    "生意工具",
-    "内容创作",
-    "边看边改",
-    "交互游戏",
-    "一键发布",
-    "下载源码",
+    "自然语言直出应用",
+    "React + TypeScript",
+    "Python / Node.js 后端",
+    "云端真浏览器自检",
+    "DeepSeek & GPT 多模型",
+    "多对话分支改版",
+    "固定网址热更新",
+    "完整源码随时导出",
   ];
   return (
     <>
@@ -81,17 +90,17 @@ export function HowItWorks() {
       </div>
       <section id="how" className="mk-section mk-how">
         <div className="mk-container">
-          <Chapter code="01 / HOW IT WORKS" title="创作流程" />
+          <Chapter code="01 / HOW IT WORKS" title="三步上手" />
           <div className="mk-split-head">
             <h2 className="mk-heading">
-              说出想法，
+              从想法到可访问应用，
               <br />
-              <span>一起做出来。</span>
+              <span>只需要三步</span>
             </h2>
             <p>
-              你熟悉自己的生意和生活。
+              省掉搭框架、装依赖、配服务器和调适配的繁琐步骤，
               <br />
-              让棱创AI把这些细节写进网页里。
+              把时间留给真正重要的业务和创意。
             </p>
           </div>
           <div className="mk-step-grid">
@@ -112,60 +121,109 @@ export function HowItWorks() {
   );
 }
 
-const services: { title: string; text: string; icon: LucideIcon }[] = [
+const capabilities: {
+  title: string;
+  badge: string;
+  text: string;
+  tags: string[];
+  icon: LucideIcon;
+}[] = [
   {
-    title: "对话开发",
-    text: "把需求留给 AI，先做出能操作的第一版。下一句话可以接着改同一个项目。",
-    icon: MessageCircle,
-  },
-  {
-    title: "运行与预览",
-    text: "在工作台试用页面和表单。带后端的应用可以为每位访客单独保存数据，也可以让多个人共享。",
-    icon: PanelsTopLeft,
-  },
-  {
-    title: "发布与版本",
-    text: "把满意的版本放到独立网址。新版先在工作台试，发布后才会替换读者看到的内容。",
-    icon: Globe2,
-  },
-  {
-    title: "源码交付",
-    text: "下载所选版本的完整源码。静态网页可以直接打开，带 Node.js 或 Python 后端的应用附有本地启动说明。",
+    title: "前后端一体，真的能存数据",
+    badge: "FULL-STACK",
+    text: "不只生成静态展示页。需要记账统计、表单提交、预约登记或团队协作时，直接生成带 Python / Node.js 后端接口与持久化数据的完整应用，刷新页面记录不丢。",
+    tags: ["React + TypeScript", "Python / Node.js", "访客隔离 / 多人共享"],
     icon: Code2,
   },
+  {
+    title: "交付前先替你跑一遍真实测试",
+    badge: "AUTO VERIFY",
+    text: "AI 写完代码不是盲丢出来。每轮改动都会在独立云沙箱里跑通语法编译、后端 API 断言以及桌面与手机双端 Chromium 真实点击检查，尽量把白屏和错位拦在前面。",
+    tags: ["源码静态检查", "后端接口实测", "桌面 & 手机真机验证"],
+    icon: ShieldCheck,
+  },
+  {
+    title: "多模型切换，思考深度随手调",
+    badge: "MULTI-MODEL",
+    text: "内置 DeepSeek 与 GPT 6.2 / 6.1，支持按每一轮任务自由切换模型并调节思考强度——改个文案配色用轻度几秒出稿，搭复杂前后端架构随时拉高深度推理。",
+    tags: ["DeepSeek V4.1", "GPT 6.2 / 6.1", "支持个人 API Key"],
+    icon: Cpu,
+  },
+  {
+    title: "多分支并行改稿，源码随时带走",
+    badge: "VERSION & EXPORT",
+    text: "想基于现版试一套全新视觉？从任意历史版本开条新对话并行改，互不干扰。满意后再覆盖发布到同一个固定链接，随时一键打包完整源码与启动说明本地部署。",
+    tags: ["多对话分支", "历史版本对比回滚", "完整源码 ZIP 下载"],
+    icon: GitBranch,
+  },
 ];
+
+const personas: { title: string; role: string; text: string; icon: LucideIcon }[] = [
+  {
+    role: "实体小店与工作室",
+    title: "菜单、预约与作品集",
+    text: "几分钟搭出手机扫码即用的线上菜单、会员集点卡、服务报价单或作品集网站，自己随时改价上新。",
+    icon: Store,
+  },
+  {
+    role: "产品经理与创业者",
+    title: "可交互、能存数据的 MVP",
+    text: "跳过画死板原型图的阶段，直接做出带真实后端逻辑的可点 Demo，拿去内部评审或拉第一批用户实测。",
+    icon: Rocket,
+  },
+  {
+    role: "运营与个人效率控",
+    title: "趁手的专属业务小工具",
+    text: "选题排期表、活动报名统计、个人记账本、客户跟进清单，完全贴合自己平时的工作流，不再将就通用表格。",
+    icon: Briefcase,
+  },
+  {
+    role: "开发者与独立创作者",
+    title: "快速起盘并导出二次开发",
+    text: "把重复的页面排版、表单校验和 CRUD 后端交给 AI 搭好并测通，一键下载干净的多文件源码继续深度开发。",
+    icon: Terminal,
+  },
+];
+
 const guides = [
   {
-    title: "怎样让 AI 做出第一版？",
-    note: "从零开始",
+    title: "完全不会写代码，真的能做出能用的应用吗？",
+    note: "上手门槛",
     content:
-      "用一句话说明使用者和他们要完成的事，再列出页面必需的内容。比如做一张店内菜单，告诉它菜品名称、价格和售罄状态就够了。",
+      "可以。你不需要懂 React、Python 或服务器命令，只要像发微信一样说清「给谁用、页面上有什么、点了按钮该发生什么」就行。第一版出来后直接点开预览试用，不满意就继续提修改意见。",
     sample:
-      "给我的咖啡馆做一个菜单网页，列出 4 种饮品、价格和售罄状态。顾客用手机浏览，店员可以切换售罄状态。",
+      "给我的独立咖啡馆做一个手机友好的菜单网页，展示 4 款招牌饮品、价格和售罄状态，店员可以一键切换售罄，底部附带一张会员集点卡。",
   },
   {
-    title: "怎样在预览旁继续改？",
-    note: "多轮修改",
+    title: "生成的应用带后端吗？刷新页面后数据会不会丢？",
+    note: "后端与数据",
     content:
-      "先在预览里试一次实际操作。回到左侧对话，说清要改哪个位置、希望怎样变化。例如「保留菜单和价格，在顶部加一个只看有货的开关」。",
+      "支持真后端。只要你的需求涉及保存账单、预约记录、客户列表或统计计算，工作台会自动生成 Python 或 Node.js 后端接口并接入平台持久存储，刷新或重新打开页面数据都在。需要多人共同维护时，还支持多访客共享数据。",
   },
   {
-    title: "怎样发布和更新同一个网址？",
-    note: "发布网页",
+    title: "第一版不满意，或者想同时试两套设计风格怎么办？",
+    note: "多轮迭代与分支",
     content:
-      "打开工作台右侧的「发布」，先试跑当前版本，确认后发布。复制作品链接即可打开成品。以后接着修改，再发布一次，链接会指向新版本。可以把同一个作品链接分享给使用它的人。",
+      "小修改直接在当前对话里继续说就行；如果你想保留当前版本，同时大胆试一套全新风格，可以在右侧「版本历史」里点击「从此版新建对话」，两条分支互不影响，挑满意的那一版发布即可。",
   },
   {
-    title: "怎样带走自己做好的网页？",
-    note: "下载源码",
+    title: "做好的网页怎么发给别人用？后续改版链接会变吗？",
+    note: "发布与热更新",
     content:
-      "在「源码」中下载当前项目，也可以在「版本历史」下载指定版本。解压后，静态网页直接打开 index.html。带后端的应用按 README.md 启动，就能在自己电脑上继续使用和保存数据。",
+      "打开工作台右侧的「发布」，先试跑确认无误，点击发布就会生成一个独立网址，直接发微信或做成二维码都能访问。之后你继续改版并重新发布，老网址会自动展示最新版本，不用重新发链接。",
+  },
+  {
+    title: "我能把源码下载下来自己部署吗？平台额度怎么算？",
+    note: "源码与费用",
+    content:
+      "随时可以。在「源码」或「版本历史」里点击下载，静态网页解压双击 index.html 就能跑，带 Python / Node.js 后端的应用会附带完整目录与 README 启动说明。当前试运营期间平台模型免费体验，也支持在个人中心配置你自己的 API Key。",
   },
 ];
+
 const plans = [
-  { name: "免费版", tier: "free", price: 0, icon: Layers3, description: "做出第一个应用，分享给朋友试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
-  { name: "个人版", tier: "vip", price: 29, icon: Sparkles, description: "持续迭代自己的项目，长期发布作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
-  { name: "专业版", tier: "pro", price: 99, icon: Wallet, description: "同时开发多个应用，托管更多作品。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
+  { name: "免费版", tier: "free", price: 0, icon: Layers3, description: "先做出第一个完整应用，发给朋友或客户试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
+  { name: "个人版", tier: "vip", price: 29, icon: Sparkles, description: "适合持续打磨多个项目，长期托管线上作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
+  { name: "专业版", tier: "pro", price: 99, icon: Wallet, description: "多项目并行开发，更充裕的云端生成时长与托管配额。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
 ] as const;
 
 export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
@@ -174,25 +232,35 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
     <>
       <section className="mk-section mk-services" id="services">
         <div className="mk-container">
-          <Chapter code="04 / SERVICES" title="服务项目" />
+          <Chapter code="04 / CAPABILITIES" title="核心能力" />
           <div className="mk-split-head">
             <h2 className="mk-heading">
-              一个工作台，
+              不止做静态页面，
               <br />
-              <span>从开发到交付。</span>
+              <span>而是交付能跑起来的完整应用</span>
             </h2>
             <p>
-              把写需求、试用和发布放在一起，
+              前后端运行、自动真机检查、多模型推理与源码导出全部内置，
               <br />
-              每一次修改都有地方接着做。
+              让每一次对话产出都更接近真实上线的成品。
             </p>
           </div>
-          <div className="mk-service-grid">
-            {services.map(({ title, text, icon: Icon }) => (
-              <article key={title}>
-                <Icon size={24} />
+          <div className="mk-bento-grid">
+            {capabilities.map(({ title, badge, text, tags, icon: Icon }) => (
+              <article key={title} className="mk-bento-card">
+                <div className="mk-bento-top">
+                  <span className="mk-bento-icon" aria-hidden="true">
+                    <Icon size={21} />
+                  </span>
+                  <span className="mk-bento-badge" lang="en">{badge}</span>
+                </div>
                 <h3>{title}</h3>
                 <p>{text}</p>
+                <div className="mk-bento-tags">
+                  {tags.map((tag) => (
+                    <span key={tag}>{tag}</span>
+                  ))}
+                </div>
               </article>
             ))}
           </div>
@@ -200,41 +268,55 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
       </section>
       <section className="mk-section mk-about" id="about">
         <div className="mk-container">
-          <Chapter code="05 / ABOUT" title="关于棱创AI" />
+          <Chapter code="05 / WHO IT’S FOR" title="适用场景与关于我们" />
           <div className="mk-about-layout">
             <div>
               <h2 className="mk-heading">
-                好用的小工具，
+                不管会不会写代码，
                 <br />
-                <span>常从小事开始。</span>
+                <span>都能把脑子里的工具做出来</span>
               </h2>
             </div>
             <div className="mk-about-text">
               <p>
-                一位店主想给熟客记下偏爱的口味，一名摄影师想把新作品排成一页。知道它该怎么用的人，往往也是最适合决定它怎么做的人。
+                很多好点子最后没落地，并不是想得不够清楚，而是卡在「为了一个具体需求，不值当去搭服务器、写接口、调手机兼容」。
               </p>
               <p>
-                棱创AI是为这些具体想法做的 Web 创作工作台。你描述使用场景，AI
-                写网页，你在旁边试。项目、对话和每次发布，都可以回来继续。
+                棱创AI想做的事很简单：把写代码、跑接口、测浏览器、发线上链接这些工程门槛全部包圆，让你把精力留在真正懂的业务和创意上。
               </p>
               <a href="#cases">
-                看看能做什么 <ArrowUpRight size={16} />
+                逛逛真实案例 <ArrowUpRight size={16} />
               </a>
             </div>
+          </div>
+          <div className="mk-persona-grid">
+            {personas.map(({ role, title, text, icon: Icon }) => (
+              <article key={role} className="mk-persona-card">
+                <div className="mk-persona-head">
+                  <span className="mk-persona-icon" aria-hidden="true"><Icon size={18} /></span>
+                  <small>{role}</small>
+                </div>
+                <h3>{title}</h3>
+                <p>{text}</p>
+              </article>
+            ))}
           </div>
         </div>
       </section>
       <section className="mk-section" id="tutorials">
         <div className="mk-container">
-          <Chapter code="06 / FIELD GUIDE" title="使用教程" />
+          <Chapter code="06 / FAQ & GUIDE" title="常见问题与上手" />
           <div className="mk-guide-layout">
             <div>
               <BookOpen className="mk-section-icon" />
               <h2 className="mk-heading">
-                第一次做网页，
+                第一次用？
                 <br />
-                <span>从这里开始。</span>
+                <span>你关心的问题都在这里</span>
               </h2>
+              <p className="mk-guide-sub">
+                关于零代码上手、后端数据存储、版本回滚和源码导出的常见疑问，一页看明白。
+              </p>
             </div>
             <div className="mk-guides">
               {guides.map(({ title, note, content, sample }, i) => (
@@ -262,8 +344,8 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
         <div className="mk-container">
           <Chapter code="07 / PRICING" title="价格与用量" />
           <div className="mk-split-head">
-            <h2 className="mk-heading">会员方案<span>与价格</span></h2>
-            <p>试运营方案预览，付费订阅与充值尚未开放。<br />默认使用棱创AI平台的 DeepSeek 或 GPT，支持实时预览和源码下载。</p>
+            <h2 className="mk-heading">会员方案<span>与用量预览</span></h2>
+            <p>试运营期间暂未开放付费订阅与充值。<br />默认即可体验平台内置 DeepSeek 与 GPT，支持在线预览、自动测试和源码下载。</p>
           </div>
           <div className="mk-plans">
             {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => {

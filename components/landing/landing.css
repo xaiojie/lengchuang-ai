@@ -684,39 +684,88 @@
   padding-bottom: 36px;
 }
 
-/* Services */
+/* Services / Bento Capabilities */
 .mk-services {
   background:
     radial-gradient(ellipse at 12% 18%, color-mix(in srgb, var(--brand-orchid) 10%, transparent), transparent 52%),
     radial-gradient(ellipse at 88% 82%, color-mix(in srgb, var(--brand-mint) 14%, transparent), transparent 52%),
     var(--m-soft);
 }
-.mk-service-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px;
+.mk-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 44px;
 }
-.mk-service-grid article {
-  border: 1px solid color-mix(in srgb, var(--m-line) 86%, transparent);
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--m-card) 88%, transparent);
-  padding: 24px 22px;
+.mk-bento-card {
+  display: flex;
+  flex-direction: column;
+  padding: 28px 26px 26px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--m-line) 90%, transparent);
+  background: color-mix(in srgb, var(--m-card) 92%, transparent);
   box-shadow: var(--m-card-shadow);
-  transition: transform 220ms ease, border-color 200ms ease;
+  transition: transform 220ms ease, border-color 200ms ease, box-shadow 220ms ease;
 }
-.mk-service-grid article:hover {
-  transform: translateY(-3px);
-  border-color: color-mix(in srgb, var(--m-accent) 42%, var(--m-line));
+.mk-bento-card:hover {
+  transform: translateY(-4px);
+  border-color: color-mix(in srgb, var(--m-accent) 46%, var(--m-line));
+  box-shadow: 0 22px 44px -20px light-dark(rgb(57 43 181 / 22%), rgb(0 0 0 / 60%));
 }
-.mk-service-grid article svg {
-  color: var(--m-accent);
-  padding: 8px;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
+.mk-bento-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mk-bento-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: inline-grid;
+  place-items: center;
   background: var(--brand-selected-bg);
+  color: var(--brand-selected);
+}
+.mk-bento-badge {
+  font: 600 10.5px/1 ui-monospace, "SFMono-Regular", monospace;
+  letter-spacing: 0.1em;
+  color: var(--m-muted);
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--m-line);
+  background: var(--m-paper);
+}
+.mk-bento-card h3 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 20px 0 10px;
+  line-height: 1.35;
+}
+.mk-bento-card p {
+  color: var(--m-muted);
+  font-size: 14.8px;
+  line-height: 1.72;
+}
+.mk-bento-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 20px;
+}
+.mk-bento-tags span {
+  font-size: 12px;
+  font-weight: 560;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--m-soft);
+  color: var(--m-ink);
+  border: 1px solid color-mix(in srgb, var(--m-line) 80%, transparent);
 }
 
-/* About */
+/* About & Personas */
 .mk-about {
   background:
     radial-gradient(ellipse at 12% 15%, rgb(117 76 197 / 24%), transparent 48%),
@@ -734,6 +783,66 @@
 }
 .mk-about-text a {
   color: #8cebd8;
+}
+.mk-persona-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 48px;
+}
+.mk-persona-card {
+  padding: 22px 20px;
+  border-radius: 18px;
+  border: 1px solid rgb(186 196 255 / 14%);
+  background: rgb(255 255 255 / 4.5%);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
+}
+.mk-persona-card:hover {
+  border-color: rgb(154 239 223 / 36%);
+  background: rgb(255 255 255 / 7.5%);
+  transform: translateY(-3px);
+}
+.mk-persona-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mk-persona-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  background: rgb(154 239 223 / 14%);
+  color: #8cebd8;
+  flex: none;
+}
+.mk-persona-head small {
+  font-size: 12px;
+  font-weight: 600;
+  color: #bfb8ff;
+}
+.mk-persona-card h3 {
+  font-size: 16.5px;
+  font-weight: 680;
+  color: #fff;
+  line-height: 1.35;
+}
+.mk-persona-card p {
+  font-size: 13.8px;
+  line-height: 1.65;
+  color: #c6cde6;
+}
+.mk-guide-sub {
+  margin-top: 16px;
+  max-width: 34ch;
+  color: var(--m-muted);
+  font-size: 15px;
+  line-height: 1.65;
 }
 .mk-about-layout,
 .mk-guide-layout {
@@ -1113,7 +1222,8 @@
     padding: 6px 10px;
     font-size: 13.5px;
   }
-  .mk-service-grid {
+  .mk-service-grid,
+  .mk-persona-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .mk-plans article {
@@ -1256,9 +1366,14 @@
     margin-top: 28px;
   }
   .mk-step-grid,
-  .mk-plans {
+  .mk-plans,
+  .mk-bento-grid,
+  .mk-persona-grid {
     grid-template-columns: 1fr;
     gap: 16px;
+  }
+  .mk-bento-card {
+    padding: 22px 20px;
   }
   .mk-service-grid {
     gap: 14px;

@@ -83,10 +83,10 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
         </div>
         <div className="mk-cases__intro">
           <h2 className="mk-heading mk-cases__title" id="mk-cases-title">
-            这些想法，<br /><span>变成了应用。</span>
+            看看大家用一句话<br /><span>做出了什么</span>
           </h2>
           <div className="mk-cases__lead">
-            <p>菜单、图鉴、排期表，各有各的用处。<br />点开案例，可以带着它的需求继续创作。</p>
+            <p>涵盖门店官网、电商配置、数据看板与互动小游戏。<br />点开任意案例，就能看完整需求描述并直接拿去改出你的版本。</p>
             <button type="button" className="mk-cases__outline" aria-expanded={group === "all" && expanded}
               aria-controls="mk-cases-grid" onClick={() => toggleAll(true)}>
               {group === "all" && expanded ? "收起更多案例" : "查看全部案例"}
