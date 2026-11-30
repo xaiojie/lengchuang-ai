@@ -45,6 +45,7 @@ export const projects = mysqlTable("projects", {
   title: varchar("title", { length: 255 }).notNull(),
   provider: provider().default("deepseek"),
   model: model().default("deepseek-flash"),
+  reasoningEffort: varchar("reasoning_effort", { length: 16 }),
   createdAt: time("created_at").notNull(),
   updatedAt: time("updated_at").notNull(),
 }, (table) => [
@@ -62,6 +63,7 @@ export const projectThreads = mysqlTable("project_threads", {
   goalRevision: int("goal_revision", {unsigned: true}).notNull().default(0),
   provider: provider(),
   model: model(),
+  reasoningEffort: varchar("reasoning_effort", { length: 16 }),
   baseVersionId: id("base_version_id"),
   headVersionId: id("head_version_id"),
   publishedBaseVersionId: id("published_base_version_id"),
@@ -106,6 +108,7 @@ export const jobs = mysqlTable("jobs", {
   workspaceUrl: text("workspace_url"),
   provider: provider().default("deepseek"),
   model: model().default("deepseek-flash"),
+  reasoningEffort: varchar("reasoning_effort", { length: 16 }),
   createdAt: time("created_at").notNull(),
   updatedAt: time("updated_at").notNull(),
 }, (table) => [

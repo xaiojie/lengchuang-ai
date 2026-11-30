@@ -24,6 +24,7 @@ export function missingThread() {
 const selectThread = `
   SELECT t.id,t.project_id AS projectId,t.title,t.base_version_id AS baseVersionId,
          IF(t.id=p.id,p.provider,t.provider) AS provider,IF(t.id=p.id,p.model,t.model) AS model,
+         IF(t.id=p.id,p.reasoning_effort,t.reasoning_effort) AS reasoningEffort,
          IF(t.id=p.id,(SELECT v.id FROM versions v WHERE v.project_id=p.id
               AND (v.thread_id=t.id OR v.thread_id IS NULL) AND v.detached=0 ORDER BY v.seq DESC LIMIT 1),
               t.head_version_id) AS headVersionId,
@@ -40,8 +41,8 @@ const selectThread = `
 
 export async function ensureDefaultThread(db: PlatformDatabase, projectId: string) {
   await db.prepare(`
-    INSERT INTO project_threads (id,project_id,title,provider,model,head_version_id,published_base_version_id,created_at,updated_at)
-    SELECT p.id,p.id,'默认对话',p.provider,p.model,
+    INSERT INTO project_threads (id,project_id,title,provider,model,reasoning_effort,head_version_id,published_base_version_id,created_at,updated_at)
+    SELECT p.id,p.id,'默认对话',p.provider,p.model,p.reasoning_effort,
            (SELECT v.id FROM versions v WHERE v.project_id=p.id AND (v.thread_id=p.id OR v.thread_id IS NULL)
             AND v.detached=0 ORDER BY v.seq DESC LIMIT 1),
            b.version_id,p.created_at,p.updated_at
@@ -125,9 +126,9 @@ export async function createThread(tx: PlatformDatabase, projectId: string, data
   const id = crypto.randomUUID();
   const at = new Date().toISOString();
   await tx.prepare(`INSERT INTO project_threads
-    (id,project_id,creation_request_id,base_mode,title,provider,model,base_version_id,head_version_id,published_base_version_id,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .bind(id, projectId, data.requestId, mode, title, model.provider, model.model, base, base, anchor, at, at).run();
+    (id,project_id,creation_request_id,base_mode,title,provider,model,reasoning_effort,base_version_id,head_version_id,published_base_version_id,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id, projectId, data.requestId, mode, title, model.provider, model.model, model.reasoningEffort ?? null, base, base, anchor, at, at).run();
   await tx.prepare("UPDATE projects SET updated_at=GREATEST(updated_at,?) WHERE id=?").bind(at, projectId).run();
   return readThread(tx, projectId, id);
 }

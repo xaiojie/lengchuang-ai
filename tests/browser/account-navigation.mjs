@@ -14,7 +14,7 @@ test("the native landing form preserves early input and model through sign-in na
   const page = await context.newPage();
   const input = page.getByLabel("描述你想创建的网页"), picker = page.getByLabel("生成模型");
   const draft = "  先输入两行需求。\n在客户端加载前打开登录。  ";
-  const model = "openai:gpt-4.1-mini";
+  const model = "openai:gpt-6.2-sol";
   await page.goto(base);
   await input.fill(draft); await picker.selectOption(model);
   await page.getByRole("link",{name:"登录",exact:true}).click();
@@ -47,7 +47,7 @@ for (const [device, viewport] of [["desktop", {width: 1440, height: 900}], ["pho
     await page.goto(base);
     const composer = page.getByLabel("描述你想创建的网页");
     const draft = "  做一个书摘网页。\n保留我的原文。  ";
-    const model = "openai:gpt-4.1-mini";
+    const model = "openai:gpt-6.2-sol";
     await chooseModel(page, "生成模型", model);
     await composer.fill(draft);
     const login = page.getByRole("link", {name: "登录", exact: true});

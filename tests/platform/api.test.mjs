@@ -68,7 +68,7 @@ test("private projects, session transitions and concurrent retries on MySQL", as
   assert.match(first.setCookie, /SameSite=Lax/);
   const id = first.data.project.id;
   const path = `/api/projects/${id}`;
-  assert.deepEqual(Object.keys(first.data.project).sort(), ["id", "model", "provider", "title", "updatedAt"]);
+  assert.deepEqual(Object.keys(first.data.project).sort(), ["id", "model", "provider", "reasoningEffort", "title", "updatedAt"]);
   assert.equal(new Date(first.data.project.updatedAt).toISOString(), first.data.project.updatedAt);
   assert.deepEqual((await call("/api/session", { cookie: guest })).data, { user: null });
   assert.equal((await call(path, { cookie: guest })).data.messages[0].content, turn.prompt);
@@ -375,27 +375,44 @@ test("each inference request uses the current owner's key, then returns to the p
   assert.deepEqual(seen, [platform, personal, platform].map(value => "Bearer " + value));
 });
 
-test("project model is selected on the first turn and each queued message retains its own selection", async t => {
+test("model and reasoning effort are captured per turn, inherited per thread and checked on replay", async t => {
   const {call,db} = await fixture(t);
-  const key = crypto.randomUUID();
-  const first = {prompt:"写一条便签",requestId:key,provider:"openai",model:"gpt-4.1-mini"};
+  const first = {prompt:"写一条便签",requestId:crypto.randomUUID(),provider:"openai",model:"gpt-6.2-sol",reasoningEffort:"high"};
   const original = await call("/api/projects",{body:first,status:201});
   const cookie = original.cookie;
   const id = original.data.project.id;
   const path = "/api/projects/"+id;
   assert.equal(original.data.project.model,first.model);
-  const follow = {prompt:"加入搜索",requestId:crypto.randomUUID(),provider:"deepseek",model:"deepseek-v4-pro"};
+  assert.equal(original.data.project.reasoningEffort,"high");
+  const follow = {prompt:"加入搜索",requestId:crypto.randomUUID(),provider:"deepseek",model:"deepseek-v4-pro",reasoningEffort:"max"};
   await call(path+"/messages",{cookie,body:follow});
   await call(path+"/messages",{cookie,body:{prompt:"换一种颜色",requestId:crypto.randomUUID()}});
-  const rows = (await db.prepare("SELECT provider,model FROM jobs WHERE project_id=? ORDER BY seq").bind(id).all()).results;
-  assert.deepEqual(rows.map(row=>[row.provider,row.model]),[
-    ["openai","gpt-4.1-mini"],["deepseek","deepseek-v4-pro"],["deepseek","deepseek-v4-pro"],
+  const rows = (await db.prepare("SELECT provider,model,reasoning_effort FROM jobs WHERE project_id=? ORDER BY seq").bind(id).all()).results;
+  assert.deepEqual(rows.map(row=>[row.provider,row.model,row.reasoning_effort]),[
+    ["openai","gpt-6.2-sol","high"],["deepseek","deepseek-v4-pro","max"],["deepseek","deepseek-v4-pro","max"],
   ]);
   await call("/api/projects",{cookie,body:first,status:201});
-  await call("/api/projects",{cookie,body:{...first,provider:"zai",model:"glm-4.7"},status:409});
-  await call(path+"/messages",{cookie,body:{...follow,provider:"zai",model:"glm-4.7"},status:409});
+  await call("/api/projects",{cookie,body:{...first,reasoningEffort:"low"},status:409});
+  await call(path+"/messages",{cookie,body:{...follow,reasoningEffort:"low"},status:409});
+  await call(path+"/messages",{cookie,body:{...follow,reasoningEffort:"invalid"},status:400});
   await call(path+"/messages",{cookie,body:{...follow,model:"unlisted"},status:400});
-  assert.equal((await call(path,{cookie})).data.project.provider,"deepseek");
+  const legacy = {provider:"openai",model:"gpt-4.1-mini"};
+  await call(path+"/messages",{cookie,body:{...legacy,prompt:"继续",requestId:crypto.randomUUID()},status:400});
+  const branch = (await call(path+"/threads",{cookie,body:{title:"独立方向",baseVersionId:null,requestId:crypto.randomUUID()},status:201})).data.thread;
+  assert.equal(branch.reasoningEffort,"max");
+  const sibling = {...follow,requestId:crypto.randomUUID(),reasoningEffort:"low"};
+  const submitted = (await call(path+"/messages?thread="+branch.id,{cookie,body:sibling})).data;
+  assert.equal(submitted.project.reasoningEffort,"low");
+  assert.equal(submitted.task.reasoningEffort,"low");
+  assert.equal((await call(path,{cookie})).data.project.reasoningEffort,"max");
+
+  // Retries from a pre-upgrade client still resolve to the original job, without creating a retired-model job.
+  await db.prepare("UPDATE jobs SET model=?,reasoning_effort=NULL WHERE project_id=? AND provider=?")
+    .bind(legacy.model,id,legacy.provider).run();
+  const legacyReplay = {prompt:first.prompt,requestId:first.requestId,...legacy};
+  await call("/api/projects",{cookie,body:legacyReplay,status:201});
+  const replay = (await call(path+"/messages",{cookie,body:legacyReplay})).data;
+  assert.equal(replay.submittedTaskId,(await db.prepare("SELECT id FROM jobs WHERE project_id=? ORDER BY seq LIMIT 1").bind(id).first()).id);
   const collision = crypto.randomUUID();
   const imported = await call("/api/projects/import",{cookie,body:{requestId:collision,html:"<h1>导入</h1>",title:"导入"},status:201});
   assert.ok(imported.data.id);

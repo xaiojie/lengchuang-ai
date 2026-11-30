@@ -17,6 +17,7 @@ export const earlyDraftScript = `(() => {
     const field = event.target;
     const key = field.id === "lc-prompt" ? draftKey : field.name === "modelChoice" && field.form?.id === "create" ? modelKey : "";
     if (!key) return;
+    if (key === modelKey) field.form.elements.namedItem("reasoningEffort").value = "";
     try { if (field.value) storage.setItem(key, field.value); else storage.removeItem(key); } catch {}
   }
   function accountLink(event) {
@@ -35,8 +36,12 @@ export const earlyDraftScript = `(() => {
     const field = form.elements.namedItem("prompt"), select = form.elements.namedItem("modelChoice");
     try {
       if (!field.value) field.value = storage.getItem(draftKey) || "";
-      const model = storage.getItem(modelKey);
-      if (model && Array.from(select.options).some(option => option.value === model)) select.value = model;
+      const [provider, model, effort] = (storage.getItem(modelKey) || "").split(":");
+      const code = provider + ":" + model;
+      if (Array.from(select.options).some(option => option.value === code)) {
+        select.value = code;
+        form.elements.namedItem("reasoningEffort").value = effort || "";
+      }
     } catch {}
   }
   const observer = new MutationObserver(restore);
@@ -99,8 +104,8 @@ export function saveDraftModel(value: string) {
   listeners.forEach(listener => listener());
 }
 
-export function requestIdFor(text: string, selection: {provider: string; model: string}) {
-  const prompt = JSON.stringify([text, selection.provider, selection.model]);
+export function requestIdFor(text: string, selection: {provider: string; model: string; reasoningEffort?: string}) {
+  const prompt = JSON.stringify([text, selection.provider, selection.model, selection.reasoningEffort]);
   if (!pending) {
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(requestKey) ?? "null");

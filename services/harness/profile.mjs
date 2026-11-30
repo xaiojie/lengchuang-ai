@@ -4,7 +4,7 @@ import catalog from "./models.json" with { type: "json" };
 export function projectProfile(pluginUrl, gateway) {
   const providers = gateway && Object.fromEntries(catalog.filter(({ provider }) => provider !== "deepseek")
     .map(({ provider, name, models }) => [provider, {
-      displayName: name, models, api: "openai-completions",
+      displayName: name, models, api: provider === "openai" ? "openai-responses" : "openai-completions",
       baseURL: gateway + "/" + provider + "/v1", apiKeyEnv: "LC_INFERENCE_TOKEN",
       // K2.5 is explicitly served in this deployment and is no longer listed
       // in the pinned pi-ai Moonshot catalog. Its native context is 256 Ki tokens.

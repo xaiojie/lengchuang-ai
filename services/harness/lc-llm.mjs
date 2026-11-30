@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { embeddedInferenceCode } from "../../shared/inference-failure.mjs";
+import { responsesRequest, responsesTurn } from "./lc-responses.mjs";
 import { validateSourcePath } from "../../shared/web-bundle.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -39,11 +40,16 @@ function toolRecords(group) {
   }
   let calls;
   if (Array.isArray(assistant.content)) calls = assistant.content.filter(b => b.type === "tool_use");
-  else calls = (assistant.tool_calls ?? []).map(c => {
-    let input;
-    try { input = JSON.parse(c.function.arguments); } catch { input = {}; }
-    return { id:c.id, name:c.function.name, input };
-  });
+  else {
+    const chatCalls = assistant.responseOutput
+      ? assistant.responseOutput.filter(item => item.type === "function_call").map(item => ({id:item.call_id, function:item}))
+      : assistant.tool_calls ?? [];
+    calls = chatCalls.map(c => {
+      let input;
+      try { input = JSON.parse(c.function.arguments); } catch { input = {}; }
+      return { id:c.id, name:c.function.name, input };
+    });
+  }
   return calls.map(({id,name,input}) => {
     const paths = [input?.path,input?.file_path,...(Array.isArray(input?.files) ? input.files.map(f => f?.path) : [])]
       .filter(path => { try { validateSourcePath(path); return true; } catch { return false; } });
@@ -249,7 +255,10 @@ function onlyObservation(data) {
   return object(data) && typeof data.type === "string" && Object.keys(data).every(key => observationFields.has(key));
 }
 
-function collector(anthropic) {
+function collector(protocol) {
+  const anthropic = protocol === "messages";
+  const responses = protocol === "responses";
+  let responseTurn;
   const usage = newUsage(), slots = new Map(), active = new Set();
   let complete = false, started = false, stopReason = null, chatText = "", reasoning;
   function index(n) { if (!Number.isInteger(n) || n < 0 || n >= 128) throw invalid("block_index"); return n; }
@@ -359,21 +368,42 @@ function collector(anthropic) {
       }
       if (raw.trim() === "[DONE]") {
         if (event === "error") throw invalid("error_event");
-        if (anthropic && !complete) throw invalid("incomplete_stream");
+        if ((anthropic || responses) && !complete) throw invalid("incomplete_stream");
         complete = true;
         return;
       }
       if ((event === "ping" || event === "heartbeat") && /^(ping|heartbeat)$/i.test(raw.trim())) return;
       let data;
       try { data = JSON.parse(raw); } catch { throw invalid("frame_json"); }
+      if (responses && data?.type === "error" && !data.error) checkEmbeddedError({error:data}, true);
       checkEmbeddedError(data, event === "error");
       if (["ping","heartbeat"].includes(data.type) ||
           (["ping","heartbeat"].includes(event) && !data.type && !data.choices)) return;
       if (complete) throw invalid("after_stop");
-      if (anthropic) message(data); else chat(data);
+      if (responses) {
+        // The terminal event carries the complete ordered output and usage. No
+        // partial argument delta may execute, even if the stream then ends.
+        if (data.type === "response.output_item.done" && data.item?.type === "reasoning" &&
+            typeof data.item.id === "string" && typeof data.item.encrypted_content === "string") {
+          slots.set(data.item.id, data.item.encrypted_content);
+        } else if (["response.completed", "response.incomplete", "response.failed"].includes(data.type)) {
+          const response = data.response;
+          checkEmbeddedError(response);
+          if (data.type !== "response." + response.status) throw invalid("stop_reason");
+          // Providers may return the finished reasoning envelope on item.done
+          // or response.completed. Never reuse the partial value on item.added.
+          if (Array.isArray(response.output)) for (const item of response.output) {
+            if (item?.type === "reasoning" && !item.encrypted_content && slots.has(item.id))
+              item.encrypted_content = slots.get(item.id);
+          }
+          responseTurn = responsesTurn(response, invalid);
+          complete = true;
+        }
+      } else if (anthropic) message(data); else chat(data);
     },
     finish() {
       if (!complete) throw invalid("incomplete_stream");
+      if (responses) return responseTurn;
       const sorted = [...slots].sort(([a],[b]) => a-b).map(([,v]) => v);
       const assistant = anthropic ? { role: "assistant", content: sorted.map(s => s.block) } :
         { role: "assistant", content: chatText || null, tool_calls: sorted, reasoning_content: reasoning };
@@ -382,9 +412,10 @@ function collector(anthropic) {
   };
 }
 
-async function parseResponse(response, anthropic) {
+async function parseResponse(response, protocol) {
+  const anthropic = protocol === "messages";
   const streaming = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream";
-  const blocks = collector(anthropic), decoder = new TextDecoder("utf-8", { fatal: true });
+  const blocks = collector(protocol), decoder = new TextDecoder("utf-8", { fatal: true });
   const pieces = [], data = [], lineParts = [];
   let event = "", lastCR = false, bytes = 0;
   function line(s) {
@@ -444,6 +475,7 @@ async function parseResponse(response, anthropic) {
   let result;
   try { result = JSON.parse(pieces.join("")); } catch { throw invalid("response_json"); }
   checkEmbeddedError(result);
+  if (protocol === "responses") return responsesTurn(result, invalid);
   const usage = newUsage();
   mergeUsage(usage, result.usage, anthropic);
   if (anthropic) return normalize(result, result.stop_reason, usage, true);
@@ -509,7 +541,10 @@ export async function callModel({ origin, projectId, token, provider, model, mes
       model !== model.trim() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(model) || !uuid.test(messageId) || !token)
     throw Error("无效的模型选择或生成轮次。");
   const anthropic = provider === "deepseek";
-  const endpoint = gatewayBase(origin, projectId) + (anthropic ? "/v1/messages" : "/" + provider + "/v1/chat/completions");
+  const responses = provider === "openai" && /^gpt-6\.[12]-/.test(model);
+  const protocol = responses ? "responses" : anthropic ? "messages" : "chat";
+  const routes = {messages:"/v1/messages", responses:"/openai/v1/responses", chat:"/" + provider + "/v1/chat/completions"};
+  const endpoint = gatewayBase(origin, projectId) + routes[protocol];
   const headers = { "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json",
     authorization: "Bearer " + token,
     ...(anthropic ? { "x-api-key": token, "anthropic-version": "2023-06-01" } : { "x-lingchuang-turn": messageId }) };
@@ -517,13 +552,19 @@ export async function callModel({ origin, projectId, token, provider, model, mes
   const originalGoal = compactedGoals.get(anchor)?.goal ?? anchor;
   const budget = Math.min(180_000, Math.max(contextBytes, byteSize([originalGoal])));
   const history = compactMessages(messages, budget, goalIndex);
-  const body = JSON.stringify({ model, stream, max_tokens: maxTokens, ...(anthropic ? {
+  let payload;
+  if (responses) payload = responsesRequest({model, stream, maxTokens, system, history, tools});
+  else if (anthropic) payload = {
+    model, stream, max_tokens:maxTokens,
     system, messages: history, lingchuang_turn: messageId,
     tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })),
-  } : {
+  };
+  else payload = {
+    model, stream, max_tokens:maxTokens,
     messages: [{ role: "system", content: system }, ...history],
     tools: tools.map(t => ({ type: "function", function: t })), ...(stream && { stream_options: { include_usage: true } }),
-  }) });
+  };
+  const body = JSON.stringify(payload);
   for (let attempt = 0; ; ++attempt) {
     signal.throwIfAborted();
     let retryMs = 200 * (2 ** attempt);
@@ -535,7 +576,7 @@ export async function callModel({ origin, projectId, token, provider, model, mes
         if (after && /^\d+$/.test(after)) retryMs = Math.min(3000, Math.max(retryMs, Number(after) * 1000));
         throw await httpFailure(response);
       }
-      return await parseResponse(response, anthropic);
+      return await parseResponse(response, protocol);
     } catch (error) {
       signal.throwIfAborted();
       const failure = safeModelReason(error) ? error : response ? invalid("protocol") : interrupted("transport_error");

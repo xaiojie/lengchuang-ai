@@ -4,7 +4,10 @@ import { test } from "node:test";
 import { chromium } from "playwright-core";
 import { chooseModel, modelPicker } from "../workspace-controls.mjs";
 
-const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url))).filter(g => ["deepseek","openai"].includes(g.provider));
+const catalog = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url)));
+const groups = catalog.filter(g => ["deepseek","openai"].includes(g.provider)).map(g => ({
+  ...g, models: g.models.filter(m => g.provider === "deepseek" || /^gpt-6\.[12]-/.test(m.id)),
+}));
 const first = groups[0];
 const alt = groups[1];
 const projectId = "8d5b9468-ab22-4cd0-88b7-0dfaaa31af0c";
@@ -26,7 +29,7 @@ async function setup(t, options = {}) {
   await page.route("**/start", route => {
     const values = new URLSearchParams(route.request().postData() || "");
     const [provider, model] = (values.get("modelChoice") || "").split(":");
-    calls.created.push({prompt:values.get("prompt"), provider, model, requestId:values.get("requestId")});
+    calls.created.push({prompt:values.get("prompt"), provider, model, reasoningEffort:values.get("reasoningEffort"), requestId:values.get("requestId")});
     return route.fulfill({status:303,headers:{Location:"/workspace/"+projectId}});
   });
   const configured = new Set();
@@ -51,7 +54,7 @@ async function setup(t, options = {}) {
     if (path === "/api/projects/"+projectId) { calls.details++; return ok(detail()); }
     if (path === "/api/projects/"+projectId+"/threads") return ok({threads:[thread()]});
     if (path === "/api/projects/"+projectId+"/messages" && post) {
-      calls.messages.push(post); queued=false; mode={provider:post.provider,model:post.model};
+      calls.messages.push(post); queued=false; mode={provider:post.provider,model:post.model,reasoningEffort:post.reasoningEffort};
       return ok(detail());
     }
     if (path.endsWith("/versions")) return ok({thread:thread(),versions:[{id:"v1",label:"第一版",createdAt:when}],source:"<!doctype html><title>排练室</title><h1>今日预订</h1>",publication:null});
@@ -192,6 +195,7 @@ test("native start form preserves an alternate model choice before hydration", a
   await page.getByRole("button",{name:"开始创作"}).click();
   const body = new URLSearchParams((await sent).postData());
   assert.equal(body.get("modelChoice"),encoded(altModel));
+  assert.equal(body.get("reasoningEffort"), "");
   assert.equal(body.get("prompt"),"做一张排练表");
 });
 
@@ -312,6 +316,57 @@ test("the branded model list fits a phone and supports keyboard selection withou
   assert.equal(calls.created.length,0);
 });
 
+test("reasoning sliders follow each model, survive reload and reach first and later turns", async t => {
+  const {page, calls} = await setup(t, {viewport:{width:390,height:844},hasTouch:true});
+  await page.goto(base);
+  const popup = page.getByRole("dialog", {name:"选择推理强度"});
+  const trigger = page.getByRole("button", {name:/^推理强度 ·/});
+  const range = popup.getByRole("slider", {name:"推理强度"});
+  const hidden = page.locator('input[name="reasoningEffort"]');
+
+  await trigger.click();
+  const bounds = await popup.boundingBox();
+  assert.ok(bounds && bounds.width > 200 && bounds.x >= 0 && bounds.x + bounds.width <= 390);
+  const initial = await hidden.inputValue();
+  await range.press("End");
+  const deepseekHighest = await hidden.inputValue();
+  assert.equal(await range.inputValue(), await range.getAttribute("max"));
+  await range.press("Home");
+  assert.notEqual(await hidden.inputValue(), deepseekHighest);
+  await popup.getByRole("button",{name:"恢复默认推理强度"}).click();
+  assert.equal(await hidden.inputValue(), initial);
+  await page.keyboard.press("Escape");
+  await popup.waitFor({state:"hidden"});
+
+  const astra = "openai:gpt-6.2-astra";
+  await chooseModel(page, "生成模型", astra);
+  await trigger.click();
+  await range.press("End");
+  const highest = await hidden.inputValue();
+  assert.equal(await range.getAttribute("aria-valuetext"), "Ultra");
+  assert.equal(highest, "max");
+  await page.reload();
+  await modelPicker(page,"生成模型").waitFor();
+  assert.equal(await modelPicker(page,"生成模型").getAttribute("value"), astra);
+  assert.equal(await hidden.inputValue(), highest);
+  await page.getByLabel("描述你想创建的网页").fill("做一张排练表");
+  await page.getByRole("button",{name:"开始创作"}).click();
+  await page.waitForURL("**/workspace/"+projectId);
+  assert.equal(calls.created[0].reasoningEffort, highest);
+  assert.equal(encoded(calls.created[0]), astra);
+
+  await chooseModel(page, "下一轮模型", encoded(defaultModel));
+  await trigger.click();
+  await range.press("End");
+  await range.press("Escape");
+  await popup.waitFor({state:"hidden"});
+  await page.getByLabel("补充需求").fill("增加日期筛选");
+  await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname.endsWith("/messages")),
+    page.getByRole("button",{name:"发送",exact:true}).click()]);
+  assert.equal(calls.messages[0].reasoningEffort, deepseekHighest);
+  assert.equal(encoded(calls.messages[0]), encoded(defaultModel));
+});
+
 test("pricing and workspace show the same non-paying recharge preview and model badges", async t => {
   const {page} = await setup(t);
   for (const [path, width] of [["/#pricing",390],["/workspace",1280]]) {
@@ -333,8 +388,9 @@ test("pricing and workspace show the same non-paying recharge preview and model 
   }
   await page.getByRole("combobox",{name:"生成模型"}).click();
   const options=page.getByRole("listbox",{name:"生成模型"}).getByRole("option");
-  assert.equal(await options.count(),3);
-  assert.equal(await options.locator("svg.model-icon").count(),3);
+  const modelCount = groups.reduce((total, group) => total + group.models.length, 0);
+  assert.equal(await options.count(),modelCount);
+  assert.equal(await options.locator("svg.model-icon").count(),modelCount);
   await page.goto(base+"/workspace?view=profile");
   await page.locator(".profile-person [data-tier=vip]").waitFor();
   assert.equal(await page.locator("#profile-key").isVisible(),false);

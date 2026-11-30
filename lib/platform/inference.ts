@@ -1,11 +1,12 @@
 import type { PlatformDatabase } from "@/db";
 import { setTimeout as delay } from "node:timers/promises";
-import { isProvider, validSelection, type Provider } from "@/lib/models";
+import { isProvider, validLaunchSelection, validSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 import { allowsInference } from "@/lib/runner/project-token";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { UpstreamInferenceCode } from "@/shared/inference-failure.mjs";
 import { ApiError, readObject, reply, withApi } from "./http";
 import { emptyUsage, measureJson, meteredStream, type MeasuredUsage } from "./inference-meter";
+import { applyModelEffort, responsesBody } from "./model-effort";
 import { platformKey, projectModelKey } from "./model-key";
 import { priceUsage, readRateCard } from "./usage-cost";
 
@@ -69,11 +70,12 @@ async function effectiveSelection(db: PlatformDatabase, id: string, includeRunni
   // The latest delivered turn is also the model saved in the native Harness session.
   return db.prepare(`
     WITH source AS (
-      SELECT project_id AS projectId,id,provider,model FROM project_threads WHERE id=?
+      SELECT project_id AS projectId,id,provider,model,reasoning_effort FROM project_threads WHERE id=?
       UNION ALL
-      SELECT id,id,provider,model FROM projects WHERE id=? AND NOT EXISTS (SELECT 1 FROM project_threads WHERE id=?)
+      SELECT id,id,provider,model,reasoning_effort FROM projects WHERE id=? AND NOT EXISTS (SELECT 1 FROM project_threads WHERE id=?)
     )
     SELECT p.projectId, COALESCE(j.provider, p.provider) AS provider, COALESCE(j.model, p.model) AS model,
+           CASE WHEN j.id IS NULL THEN p.reasoning_effort ELSE j.reasoning_effort END AS reasoningEffort,
            j.status, j.id AS jobId, j.message_id AS messageId
       FROM source p
       LEFT JOIN jobs j ON j.id = (
@@ -85,10 +87,10 @@ async function effectiveSelection(db: PlatformDatabase, id: string, includeRunni
         ORDER BY (t.status = 'running') DESC, t.seq DESC LIMIT 1
       )
 
-  `).bind(id,id,id,includeRunning ? 1 : 0, queueStart()).first<{ projectId:string; provider: string; model: string; status: string | null; jobId: string | null; messageId: string | null }>();
+  `).bind(id,id,id,includeRunning ? 1 : 0, queueStart()).first<{ projectId:string; provider: string; model: string; reasoningEffort: ReasoningEffort | null; status: string | null; jobId: string | null; messageId: string | null }>();
 }
 
-export function inference(request: Request, runtimeId: string, provider: string) {
+export function inference(request: Request, runtimeId: string, provider: string, apiMode?: "responses") {
   return withApi(request, async (db) => {
     const secret = process.env.DSH_PROJECT_SECRET;
     const token = request.headers.get("Authorization")?.replace(/^Bearer /i, "") || request.headers.get("x-api-key") || "";
@@ -96,8 +98,9 @@ export function inference(request: Request, runtimeId: string, provider: string)
       throw new ApiError(403, "项目生成服务凭据无效。");
     if (!isProvider(provider)) throw new ApiError(404, "未找到此模型供应商。");
 
-    const body = await readObject(request, 4 * 1024 * 1024);
-    const protocol = provider === "deepseek" ? "messages" : "chat";
+    let body = await readObject(request, 4 * 1024 * 1024);
+    if (apiMode === "responses" && provider !== "openai") throw new ApiError(404, "未找到此模型接口。");
+    const protocol = apiMode ?? (provider === "deepseek" ? "messages" : "chat");
     const turn = protocol === "messages" ? body.lingchuang_turn : request.headers.get("x-lingchuang-turn");
     delete body.lingchuang_turn;
     if (turn != null && turn !== "native" && (typeof turn !== "string" || !uuid.test(turn)))
@@ -128,7 +131,11 @@ export function inference(request: Request, runtimeId: string, provider: string)
     if (!matches(choice)) throw new ApiError(409, "模型与当前生成任务的选择不一致。");
     if (turn && turn !== "native" && (choice.status !== "running" || choice.messageId !== turn))
       throw new ApiError(409, "此生成任务已结束或发生变化。");
+    if (protocol === "chat" && provider === "openai" && validLaunchSelection(provider, choice.model))
+      throw new ApiError(400, "此模型的生成任务需要使用 Responses 接口。");
+    if (protocol === "responses") body = responsesBody(body);
     body.model = choice.model;
+    applyModelEffort(body, provider, choice.model, choice.reasoningEffort, protocol);
     const projectId = choice.projectId;
     const personal = await projectModelKey(db, projectId, provider);
     const key = personal?.key ?? platformKey(provider);
@@ -171,7 +178,7 @@ export function inference(request: Request, runtimeId: string, provider: string)
     };
     let upstream: Response;
     try {
-      upstream = await fetch(upstreams[provider], {
+      upstream = await fetch(protocol === "responses" ? "https://api.openai.com/v1/responses" : upstreams[provider], {
         method: "POST", body: JSON.stringify(body), headers, redirect: "manual", signal: request.signal,
       });
     } catch {

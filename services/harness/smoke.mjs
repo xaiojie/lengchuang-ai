@@ -42,6 +42,19 @@ function chatFrames(model, block) {
   events.push({ ...common, choices: [], usage: { prompt_tokens: 21, completion_tokens: 11 } });
   return events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n";
 }
+function responsesFrames(model, block) {
+  const item = block.type === "tool_use" ?
+    {type:"function_call", id:"fc_" + block.id, call_id:block.id, name:block.name, arguments:JSON.stringify(block.input), status:"completed"} :
+    {type:"message", id:"msg_fixture", role:"assistant", status:"completed", content:[{type:"output_text",text:block.text,annotations:[]}]};
+  const response = {id:"resp_fixture", model, status:"completed", output:[item],
+    usage:{input_tokens:21,output_tokens:11,input_tokens_details:{cached_tokens:0}}};
+  return [
+    {type:"response.created", response:{...response, status:"in_progress", output:[]}},
+    {type:"response.output_item.added", output_index:0, item:{...item, status:"in_progress", ...(block.type === "tool_use" ? {arguments:""} : {content:[]})}},
+    {type:"response.output_item.done", output_index:0, item},
+    {type:"response.completed", response},
+  ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
 function messageFrames(block) {
   const frames = [
     { type: "message_start", message: { role: "assistant", usage: { input_tokens: 10 } } },
@@ -85,24 +98,26 @@ const model = createServer(async (req, res) => {
       return;
     }
     const messages = turn.provider === "deepseek";
-    const path = `/api/inference/${turn.projectId ?? projectId}` + (messages ? "/v1/messages" : `/${turn.provider}/v1/chat/completions`);
+    const responses = turn.provider === "openai";
+    const path = `/api/inference/${turn.projectId ?? projectId}` + (messages ? "/v1/messages" : responses ? "/openai/v1/responses" : `/${turn.provider}/v1/chat/completions`);
     try {
       assert.equal(req.url, path, "unexpected provider protocol or endpoint");
       assert.ok((messages ? req.headers["x-api-key"] : req.headers.authorization?.slice(7)) === (turn.derived ?? derived), "missing project credential");
       assert.equal(contents.model, turn.model);
       assert.equal(messages ? contents.lingchuang_turn : req.headers["x-lingchuang-turn"], turn.source);
       assert.equal(contents.stream, true);
-      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
-      assert.ok(contents.tools.some(tool => (tool.function?.name ?? tool.name) === "todo_write"));
-      const appCheck = contents.tools.find(tool => (tool.function?.name ?? tool.name) === "check_app");
-      const checkSchema = messages ? appCheck?.input_schema : appCheck?.function?.parameters;
+      const tools = [...(contents.tools ?? []), ...(contents.input ?? []).filter(item => item.type === "additional_tools").flatMap(item => item.tools)];
+      assert.ok(tools.some(tool => (tool.function?.name ?? tool.name) === "write"));
+      assert.ok(tools.some(tool => (tool.function?.name ?? tool.name) === "todo_write"));
+      const appCheck = tools.find(tool => (tool.function?.name ?? tool.name) === "check_app");
+      const checkSchema = messages ? appCheck?.input_schema : responses ? appCheck?.parameters : appCheck?.function?.parameters;
       assert.deepEqual(checkSchema?.properties.mode.enum, ["source", "api", "browser"]);
       assert.deepEqual(checkSchema.properties.viewport.enum, ["desktop", "mobile"]);
       const browserStep = checkSchema.properties.steps.items;
       assert.deepEqual(browserStep.properties.action.enum, ["click", "fill", "select", "expectText", "expectValue", "reload", "layout"]);
       assert.equal(browserStep.properties.target.type, "string");
       assert.equal(browserStep.properties.value.type, "string");
-      if (!messages) assert.equal(contents.stream_options.include_usage, true);
+      if (!messages && !responses) assert.equal(contents.stream_options.include_usage, true);
       const actions = turn.actions ?? [{ name: "write", input: { file_path: "index.html", content: turn.html } }];
       const step = turn.calls.length;
       turn.calls.push(contents);
@@ -110,8 +125,8 @@ const model = createServer(async (req, res) => {
       const gate = turn.gates?.get(step) ?? (step === 0 ? turn.gate : undefined);
       if (gate) await gate.promise;
       if (step > 0) {
-        const last = contents.messages.at(-1);
-        assert.ok(messages ? last.content.some(item => item.type === "tool_result") : last.role === "tool",
+        const last = responses ? contents.input.findLast(item => item.type === "function_call_output") : contents.messages.at(-1);
+        assert.ok(messages ? last.content.some(item => item.type === "tool_result") : responses ? last?.type === "function_call_output" : last.role === "tool",
           "follow-up requests must contain the actual Harness tool result");
         const expected = actions[step - 1].expected;
         if (expected) assert.ok(JSON.stringify(last).includes(expected), "unexpected Harness result for " + actions[step - 1].name);
@@ -123,7 +138,7 @@ const model = createServer(async (req, res) => {
         ? { type: "tool_use", id: "call_" + turn.provider + "_" + step, name: action.name, input: action.input }
         : { type: "text", text: "已完成本轮工具验证。" };
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      res.end(messages ? messageFrames(block) : chatFrames(turn.model, block));
+      res.end(messages ? messageFrames(block) : responses ? responsesFrames(turn.model, block) : chatFrames(turn.model, block));
     } catch (error) {
       mockErrors.push(error.message);
       res.writeHead(400).end();
@@ -666,7 +681,7 @@ try {
   console.log("Hard restart closed the in-flight turn and its unclaimed queue item without retrying inference.");
   cookie = await openEditor();
   const routes = [
-    ["deepseek", "deepseek-v4-pro"], ["openai", "gpt-4.1-mini"],
+    ["deepseek", "deepseek-v4-pro"], ["openai", "gpt-6.2-sol"],
     ["moonshotai", "kimi-k2.5"], ["zai", "glm-4.7"], ["deepseek", "deepseek-flash"],
   ];
   for (const [provider, modelId] of routes) {
@@ -682,11 +697,12 @@ try {
     assert.equal(scenario.calls.length, 2);
     // Providers may append their own instruction after the last user message or encode
     // its text parts separately. Each of these three fixture strings is unique to this turn.
-    const userMessages = scenario.calls[0].messages.filter(message => message.role === "user");
+    const input = scenario.calls[0].messages ?? scenario.calls[0].input;
+    const userMessages = input.filter(message => message.role === "user");
     const submitted = JSON.stringify(userMessages);
     for (const text of [goal.objective, ...goal.criteria, handoff.prompt])
       assert.ok(submitted.includes(text), `missing ${modelId} user content: ${text}; tail ${submitted.slice(-900)}`);
-    assert.ok(!JSON.stringify(scenario.calls[0].messages).includes(unclaimed.prompt), "cold queue item entered a later paid turn");
+    assert.ok(!JSON.stringify(input).includes(unclaimed.prompt), "cold queue item entered a later paid turn");
     assert.deepEqual(await (await api("managed-handoff", handoff)).json(), receipt);
     assert.equal((await api("managed-handoff", {...handoff, goal: {...goal, criteria: []}})).status, 409);
     assert.equal((await api("managed-handoff", {...handoff, goal: {...goal, criteria: "invalid"}})).status, 400);

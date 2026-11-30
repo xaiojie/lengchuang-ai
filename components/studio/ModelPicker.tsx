@@ -1,11 +1,11 @@
 "use client";
 
-import { Check, ChevronDown } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { Check, ChevronDown, RotateCcw, Zap } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
 import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
 import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
-import { defaultSelection, isLaunchProvider, launchGroups, validSelection, type ModelSelection, type Provider } from "@/lib/models";
+import { defaultEffort, defaultSelection, effortOptions, isLaunchProvider, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
 type CatalogGroup = {
   provider: Provider;
@@ -14,7 +14,10 @@ type CatalogGroup = {
   keySource?: "personal" | "platform" | null;
 };
 type Catalog = { groups: CatalogGroup[]; default: ModelSelection };
-const initialCatalog: Catalog = { groups: launchGroups, default: defaultSelection };
+const initialCatalog: Catalog = {
+  groups: launchGroups,
+  default: { ...defaultSelection, reasoningEffort: defaultEffort(defaultSelection.provider, defaultSelection.model) },
+};
 
 export function useModelCatalog() {
   const [catalog, setCatalog] = useState(initialCatalog);
@@ -23,7 +26,14 @@ export function useModelCatalog() {
     const abort = new AbortController();
     function refresh() {
       api<Catalog>("/api/models", undefined, abort.signal).then(result => {
-        if (result.groups?.length && !abort.signal.aborted) { setCatalog(result); setFailed(false); }
+        if (!result.groups?.length || abort.signal.aborted) return;
+        const groups = result.groups.map(group => ({
+          ...group, models: group.models.filter(model => validLaunchSelection(group.provider, model.id)),
+        })).filter(group => group.models.length);
+        if (!groups.length) return;
+        const preferred = result.default && readModelChoice(encodeModelChoice(result.default));
+        setCatalog({ groups, default: preferred ?? initialCatalog.default });
+        setFailed(false);
       }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
     }
     refresh();
@@ -34,11 +44,14 @@ export function useModelCatalog() {
 }
 
 export function readModelChoice(value: string): ModelSelection | null {
-  const split = value.indexOf(":");
-  if (split < 1) return null;
-  const provider = value.slice(0, split);
-  const model = value.slice(split + 1);
-  return isLaunchProvider(provider) && validSelection(provider, model) ? { provider, model } : null;
+  const [provider, model, effort] = value.split(":");
+  if (!isLaunchProvider(provider) || !validLaunchSelection(provider, model)) return null;
+  const reasoningEffort = effortOptions(provider, model).find(option => option === effort) ?? defaultEffort(provider, model);
+  return { provider, model, reasoningEffort };
+}
+
+export function encodeModelChoice(selection: ModelSelection) {
+  return [selection.provider, selection.model, selection.reasoningEffort ?? defaultEffort(selection.provider, selection.model)].join(":");
 }
 
 function ModelIcon({ provider }: { provider: Provider }) {
@@ -58,7 +71,7 @@ const subscribeToBrowser = () => () => {};
 const canUseMenu = () => typeof HTMLElement.prototype.showPopover === "function";
 const nativeOnServer = () => false;
 
-function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement) {
+function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement, preferredWidth = 266) {
   const anchor = trigger.getBoundingClientRect();
   const viewport = window.visualViewport;
   const left = viewport?.offsetLeft ?? 0;
@@ -67,7 +80,7 @@ function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement) {
   const height = viewport?.height ?? window.innerHeight;
   const edge = 10;
   const gap = 6;
-  menu.style.width = Math.min(266, width - edge * 2) + "px";
+  menu.style.width = Math.min(preferredWidth, width - edge * 2) + "px";
   const below = top + height - anchor.bottom - gap - edge;
   const above = anchor.top - gap - top - edge;
   const desiredHeight = Math.min(384, menu.scrollHeight + menu.offsetHeight - menu.clientHeight);
@@ -78,44 +91,21 @@ function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement) {
   menu.style.top = Math.max(top + edge, Math.min(menuTop, top + height - edge - menu.offsetHeight)) + "px";
 }
 
-export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false }: {
-  catalog: ReturnType<typeof useModelCatalog>;
-  value: ModelSelection;
-  onChange: (selection: ModelSelection) => void;
-  label?: string;
-  native?: boolean;
-  disabled?: boolean;
-}) {
-  const enhanced = useSyncExternalStore(subscribeToBrowser, canUseMenu, nativeOnServer);
-  const id = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const search = useRef({ query: "", time: 0 });
-  const [active, setActive] = useState<string | null>(null);
-  const open = enhanced && !disabled && active !== null;
-  const choices = catalog.groups.flatMap(item => item.models.map(model => ({
-    provider: item.provider, model: model.id, name: model.name, code: item.provider + ":" + model.id,
-  })));
-  const code = value.provider + ":" + value.model;
-  const selected = choices.find(choice => choice.code === code);
-  const highlighted = choices.find(choice => choice.code === active) ?? selected ?? choices[0];
-  const group = catalog.groups.find(item => item.provider === value.provider);
-  const source = group?.keySource;
-  const status = catalog.failed && source === undefined ? "状态暂不可读" : sourceLabel(source);
-
+function useAnchoredMenu(open: boolean, trigger: RefObject<HTMLButtonElement | null>, menu: RefObject<HTMLDivElement | null>,
+  dismiss: () => void, width = 266, focus?: RefObject<HTMLInputElement | null>) {
   useLayoutEffect(() => {
     const button = trigger.current;
     const list = menu.current;
     if (!open || !button || !list) return;
     list.showPopover();
-    const reposition = () => placeMenu(button, list);
+    const reposition = () => placeMenu(button, list, width);
     reposition();
+    focus?.current?.focus({ preventScroll: true });
     const dismissOutside = (event: Event) => {
       if (event.target instanceof Node && !list.contains(event.target) && !button.contains(event.target)) {
-        setActive(null);
+        dismiss();
       }
     };
-    const dismiss = () => setActive(null);
     const onEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -146,7 +136,94 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
       visible.disconnect();
       events.abort();
     };
-  }, [open]);
+  }, [open, trigger, menu, dismiss, width, focus]);
+}
+
+const isClient = () => true;
+
+function effortLabel(provider: Provider, effort: ReasoningEffort) {
+  if (effort === "none") return "关闭";
+  if (effort === "xhigh") return "Extra High";
+  if (provider === "openai" && effort === "max") return "Ultra";
+  return effort[0].toUpperCase() + effort.slice(1);
+}
+
+function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
+  value: ModelSelection;
+  modelName: string;
+  onChange: (selection: ModelSelection) => void;
+  enhanced: boolean;
+  disabled: boolean;
+}) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const slider = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const levels = effortOptions(value.provider, value.model);
+  const standard = defaultEffort(value.provider, value.model);
+  const effort = levels.find(item => item === value.reasoningEffort) ?? standard;
+
+  const close = useCallback(() => setOpen(false), []);
+  useAnchoredMenu(open && enhanced && !disabled, trigger, panel, close, 256, slider);
+
+  const update = (reasoningEffort: ReasoningEffort) => onChange({ ...value, reasoningEffort });
+  if (levels.length < 2) return null;
+  if (!enhanced) return <select className="effort-native" aria-label="推理强度"
+    value={effort} disabled={disabled} onChange={event => {
+      const choice = levels.find(level => level === event.target.value);
+      if (choice) update(choice);
+    }}>
+    {levels.map(level => <option key={level} value={level}>{effortLabel(value.provider, level)}</option>)}
+  </select>;
+  return <>
+    <button type="button" className="effort-trigger" ref={trigger} disabled={disabled} onClick={() => setOpen(!open)} aria-controls={open ? id : undefined}
+      aria-haspopup="dialog" aria-expanded={open} aria-label={"推理强度 · " + effortLabel(value.provider, effort)} title="选择推理强度">
+      <Zap size={14} aria-hidden="true" /><span>{effortLabel(value.provider, effort)}</span>
+    </button>
+    {open && !disabled && <div id={id} ref={panel} popover="manual" className="model-menu effort-panel" role="dialog" aria-label="选择推理强度">
+      <div className="effort-heading">
+        <Zap size={14} aria-hidden="true" />
+        <div><strong>{effortLabel(value.provider, effort)}</strong><small>{modelName}</small></div>
+        <button type="button" aria-label="恢复默认推理强度" title={"恢复默认 · " + effortLabel(value.provider, standard)} onClick={() => update(standard)}>
+          <RotateCcw size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <input ref={slider} className="effort-slider" type="range" aria-label="推理强度" aria-valuetext={effortLabel(value.provider, effort)}
+        min={0} max={levels.length - 1} step={1} value={levels.indexOf(effort)}
+        onChange={event => update(levels[event.currentTarget.valueAsNumber])} />
+    </div>}
+  </>;
+}
+
+export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false }: {
+  catalog: ReturnType<typeof useModelCatalog>;
+  value: ModelSelection;
+  onChange: (selection: ModelSelection) => void;
+  label?: string;
+  native?: boolean;
+  disabled?: boolean;
+}) {
+  const hydrated = useSyncExternalStore(subscribeToBrowser, isClient, nativeOnServer);
+  const enhanced = useSyncExternalStore(subscribeToBrowser, canUseMenu, nativeOnServer);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const search = useRef({ query: "", time: 0 });
+  const [active, setActive] = useState<string | null>(null);
+  const open = enhanced && !disabled && active !== null;
+  const choices = catalog.groups.flatMap(item => item.models.map(model => ({
+    provider: item.provider, model: model.id, name: model.name, code: item.provider + ":" + model.id,
+  })));
+  const code = value.provider + ":" + value.model;
+  const selected = choices.find(choice => choice.code === code);
+  const highlighted = choices.find(choice => choice.code === active) ?? selected ?? choices[0];
+  const group = catalog.groups.find(item => item.provider === value.provider);
+  const source = group?.keySource;
+  const status = catalog.failed && source === undefined ? "状态暂不可读" : sourceLabel(source);
+
+  const closeMenu = useCallback(() => setActive(null), []);
+  useAnchoredMenu(open, trigger, menu, closeMenu);
 
   const activeId = open && highlighted ? id + "-" + highlighted.code : undefined;
   useLayoutEffect(() => {
@@ -160,7 +237,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
   }, [activeId]);
 
   function choose(option: (typeof choices)[number]) {
-    onChange({ provider: option.provider, model: option.model });
+    if (option.code !== code) onChange({ provider: option.provider, model: option.model, reasoningEffort: defaultEffort(option.provider, option.model) });
     setActive(null);
     trigger.current?.focus({ preventScroll: true });
   }
@@ -245,7 +322,10 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
         </button>)}
       </div>)}
     </div>}
+    {hydrated && <EffortPicker key={code} value={value} modelName={selected?.name ?? value.model} onChange={onChange}
+      enhanced={enhanced} disabled={disabled} />}
     <span id={id + "-status"} className="model-readiness">{status}</span>
-    {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} /></>}
+    {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} />
+      <input type="hidden" name="reasoningEffort" value={hydrated ? value.reasoningEffort ?? defaultEffort(value.provider, value.model) : ""} /></>}
   </div>;
 }

@@ -79,10 +79,10 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
     const suffix = req.url?.startsWith(prefix) && req.url.slice(prefix.length);
     const messages = suffix === "/v1/messages";
     // The site authorizes its catalog and turn. The unit relay only permits this
-    // one fixed chat route under its own project and always uses the site origin.
+    // fixed inference routes under its own project and always uses the site origin.
     const chat = /^\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/v1\/chat\/completions$/.test(suffix) &&
       suffix !== "/deepseek/v1/chat/completions";
-    if (req.method !== "POST" || (!messages && !chat && suffix !== "/check")) return res.writeHead(404).end();
+    if (req.method !== "POST" || (!messages && !chat && suffix !== "/openai/v1/responses" && suffix !== "/check")) return res.writeHead(404).end();
     const auth = req.headers.authorization?.replace(/^Bearer /, "") || req.headers["x-api-key"];
     function rejectInference(status, inferenceCode, error) {
       if (suffix === "/check") return res.writeHead(status).end();

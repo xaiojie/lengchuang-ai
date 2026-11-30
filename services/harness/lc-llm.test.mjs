@@ -96,6 +96,9 @@ test("catalog and custom gateway models route through the real isolated unit pro
   const upstream = await serve(t,(req,res,body) => {
     seen.push({path:req.url,headers:req.headers,body});
     if (req.url.endsWith("/v1/messages")) return res.writeHead(200,{"content-type":"text/event-stream"}).end(anthropicFrames());
+    if (req.url.endsWith("/openai/v1/responses")) return res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({
+      status:"completed", output:[{type:"message", role:"assistant", content:[{type:"output_text",text:"已接通"}]}],
+    }));
     const usage = {prompt_tokens:31,completion_tokens:7,prompt_tokens_details:{cached_tokens:5}};
     if (!body.stream) return res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({
       choices:[{message:{role:"assistant",content:null,tool_calls,reasoning_content:"思考"},finish_reason:"tool_calls"}],usage,
@@ -123,6 +126,12 @@ test("catalog and custom gateway models route through the real isolated unit pro
   });
   relay.listen(0,"127.0.0.1"); await once(relay,"listening"); t.after(() => relay.close());
   const origin = "http://127.0.0.1:" + relay.address().port;
+  for (const model of ["gpt-6.2-sol","gpt-6.2-astra","gpt-6.1-sol","gpt-6.1-terra"]) {
+    const result = await request(origin,"openai",{model});
+    assert.equal(result.text,"已接通");
+    assert.equal(seen.at(-1).path,"/api/inference/"+projectId+"/openai/v1/responses");
+    assert.equal(seen.at(-1).headers["x-lingchuang-turn"],messageId);
+  }
   for (const model of ["deepseek-flash","deepseek-v4-pro"]) {
     const result = await request(origin,"deepseek",{model});
     assert.deepEqual(result.assistant.content,answerBlocks);

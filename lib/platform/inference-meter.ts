@@ -1,6 +1,6 @@
 import { embeddedInferenceCode, type UpstreamInferenceCode } from "../../shared/inference-failure.mjs";
 
-export type InferenceProtocol = "messages" | "chat";
+export type InferenceProtocol = "messages" | "chat" | "responses";
 
 export type MeasuredUsage = {
   inputTokens: number | null;
@@ -33,6 +33,10 @@ function readUsage(value: unknown, protocol: InferenceProtocol, usage: MeasuredU
     usage.outputTokens = count(data.output_tokens, usage.outputTokens);
     usage.cacheReadTokens = count(data.cache_read_input_tokens, usage.cacheReadTokens);
     usage.cacheWriteTokens = count(data.cache_creation_input_tokens, usage.cacheWriteTokens);
+  } else if (protocol === "responses") {
+    usage.inputTokens = count(data.input_tokens, usage.inputTokens);
+    usage.outputTokens = count(data.output_tokens, usage.outputTokens);
+    usage.cacheReadTokens = count(object(data.input_tokens_details)?.cached_tokens, usage.cacheReadTokens);
   } else {
     usage.inputTokens = count(data.prompt_tokens, usage.inputTokens);
     usage.outputTokens = count(data.completion_tokens, usage.outputTokens);
@@ -52,6 +56,12 @@ function providerFailure(data: Record<string, unknown>) {
   });
 }
 
+function responsesOutcome(data: Record<string, unknown>) {
+  const terminal = ["completed", "incomplete", "failed"].includes(String(data.status));
+  const truncated = data.status === "incomplete" && object(data.incomplete_details)?.reason === "max_output_tokens";
+  return { terminal, usable: Array.isArray(data.output) && !data.error && (data.status === "completed" || truncated) };
+}
+
 export function measureJson(bytes: ArrayBuffer, protocol: InferenceProtocol) {
   const usage = emptyUsage();
   let success = false, finalUsage = false;
@@ -61,6 +71,11 @@ export function measureJson(bytes: ArrayBuffer, protocol: InferenceProtocol) {
     if (data) {
       readUsage(data.usage, protocol, usage);
       failureCode = embeddedInferenceCode(data);
+      if (protocol === "responses") {
+        const result = responsesOutcome(data);
+        return {usage, success:result.usable, finalUsage: result.terminal && object(data.usage) !== undefined,
+          ...(failureCode && {failureCode})};
+      }
       const messageEnvelope = data.type === "message" || (data.type == null && data.role === "assistant" &&
         Array.isArray(data.content) && typeof data.stop_reason === "string");
       finalUsage = !data.error && (protocol === "messages" ? messageEnvelope : Array.isArray(data.choices));
@@ -151,9 +166,24 @@ class StreamMeter {
       if (!data) { this.interrupted = this.failed = true; return; }
       if (data.error || data.type === "error") {
         this.interrupted = true;
-        this.failureCode ??= embeddedInferenceCode(data);
+        this.failureCode ??= embeddedInferenceCode(data) ?? (this.protocol === "responses" ? embeddedInferenceCode({error:data}) : undefined);
       }
       if (providerFailure(data)) this.failed = true;
+      if (this.protocol === "responses") {
+        if (["response.completed", "response.incomplete", "response.failed"].includes(String(data.type))) {
+          const result = object(data.response);
+          if (!result || data.type !== "response." + result.status) { this.failed = true; return; }
+          const outcome = responsesOutcome(result);
+          this.complete = outcome.terminal;
+          if (!outcome.usable) {
+            this.failed = true;
+            this.failureCode ??= embeddedInferenceCode(result);
+          }
+          readUsage(result.usage, this.protocol, this.usage);
+          this.sawFinalUsage = object(result.usage) !== undefined;
+        }
+        return;
+      }
       if (this.protocol === "messages") {
         if (data.type === "message_start") readUsage(object(data.message)?.usage, "messages", this.usage);
         // message_start can contain a provisional output_tokens of zero even if the model generates content.

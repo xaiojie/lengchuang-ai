@@ -24,5 +24,6 @@
 
 !lc-agent.mjs
 !lc-llm.mjs
+!lc-responses.mjs
 !lc-tools.mjs
 !lc-prompt.mjs

@@ -7,7 +7,7 @@ export async function backfillLegacyThreads(connection, { inTransaction = false 
       SELECT p.id,p.seq FROM projects p LEFT JOIN project_threads t ON t.id=p.id AND t.project_id=p.id
         LEFT JOIN publications b ON b.project_id=p.id LEFT JOIN versions v ON v.id=b.version_id AND v.project_id=p.id
        WHERE (? IS NULL OR p.seq>?) AND (
-          t.id IS NULL OR t.provider<>p.provider OR t.model<>p.model
+          t.id IS NULL OR t.provider<>p.provider OR t.model<>p.model OR NOT (t.reasoning_effort <=> p.reasoning_effort)
           OR (COALESCE(v.thread_id,v.project_id)=p.id AND NOT (t.published_base_version_id <=> b.version_id))
           OR EXISTS (SELECT 1 FROM messages m WHERE m.project_id=p.id AND m.thread_id IS NULL)
           OR EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.thread_id IS NULL)
@@ -22,8 +22,8 @@ export async function backfillLegacyThreads(connection, { inTransaction = false 
       // Take project locks in the same order as normal writes before deriving the default heads.
       await connection.execute("SELECT p.id FROM projects p WHERE " + batch + " ORDER BY p.seq FOR UPDATE", ids);
       await connection.execute(`
-        INSERT INTO project_threads (id,project_id,title,provider,model,published_base_version_id,created_at,updated_at)
-        SELECT p.id,p.id,'默认对话',p.provider,p.model,b.version_id,p.created_at,p.updated_at
+        INSERT INTO project_threads (id,project_id,title,provider,model,reasoning_effort,published_base_version_id,created_at,updated_at)
+        SELECT p.id,p.id,'默认对话',p.provider,p.model,p.reasoning_effort,b.version_id,p.created_at,p.updated_at
           FROM projects p LEFT JOIN publications b ON b.project_id=p.id
          WHERE ${batch} AND NOT EXISTS (SELECT 1 FROM project_threads t WHERE t.id=p.id)
         ON DUPLICATE KEY UPDATE id=project_threads.id`, ids);
@@ -52,7 +52,7 @@ export async function backfillLegacyThreads(connection, { inTransaction = false 
         UPDATE project_threads t JOIN projects p ON t.id=p.id AND t.project_id=p.id
           LEFT JOIN publications b ON b.project_id=p.id
           LEFT JOIN versions v ON v.id=b.version_id AND v.project_id=p.id
-           SET t.provider=p.provider,t.model=p.model,
+           SET t.provider=p.provider,t.model=p.model,t.reasoning_effort=p.reasoning_effort,
                t.updated_at=GREATEST(t.updated_at,
                  COALESCE((SELECT m.created_at FROM messages m WHERE m.project_id=p.id AND m.thread_id=t.id
                            ORDER BY m.seq DESC LIMIT 1),t.updated_at),

@@ -132,3 +132,17 @@ test("early reader cancellation and request abortion cancel the upstream and rec
     assert.deepEqual(records, [{ success: false, usage: { ...emptyUsage(), inputTokens: 8 } }]);
   }
 });
+
+test("Responses counts inclusive cached input and reasoning output only from the terminal result", async () => {
+  const usage = {input_tokens:20,input_tokens_details:{cached_tokens:4},output_tokens:8,output_tokens_details:{reasoning_tokens:6}};
+  const expected = {inputTokens:20,cacheReadTokens:4,outputTokens:8,cacheWriteTokens:null};
+  const prefix = frame({type:"response.created",response:{usage}});
+  for (const [status, reason, success] of [["completed",null,true],["incomplete","max_output_tokens",true],
+    ["incomplete","content_filter",false],["failed",null,false]]) {
+    const response = {status,output:[],usage,incomplete_details:{reason}};
+    assert.deepEqual(json(response,"responses"),{usage:expected,success,finalUsage:true});
+    assert.deepEqual(await stream(prefix + frame({type:"response." + status,response}),"responses"),{usage:expected,success});
+  }
+  assert.deepEqual(await stream(prefix,"responses"),{usage:emptyUsage(),success:false});
+  assert.equal(json({status:"completed",output:[]},"responses").finalUsage,false);
+});

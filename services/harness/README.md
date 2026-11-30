@@ -10,7 +10,7 @@
 
 主站与生成服务分别设置同一份 `DSH_PROJECT_SECRET`。主站通过 `DSH_LOCAL_BROKER` 连接生成服务，生成服务通过 `LC_PLATFORM_ORIGIN` 访问主站的推理网关。服务替每个项目派生独立凭据。用户或运营方提供的模型密钥由主站管理，模型调用与用量在主站记录。
 
-每次收到新消息，服务在投递前选择该轮指定的供应商和模型。DeepSeek 使用官方 Messages 接口，OpenAI、Kimi、智谱使用官方 Harness 的 pi-ai 适配器和 Chat Completions 接口。模型 ID 和显示名称见[模型清单](models.json)。主站优先使用项目所属账号在该供应商保存的个人密钥，再查该供应商的平台配置。缺少可用密钥的任务会显示配置提示。
+每次收到新消息，服务在投递前选择该轮指定的供应商和模型。DeepSeek 使用 Anthropic Messages 接口。GPT-6.1 和 GPT-6.2 使用 OpenAI Responses 接口执行工具调用，每一轮通过主站网关使用发送时保存的推理强度。Kimi 和智谱沿用 Chat Completions 接口。模型 ID 和显示名称见[模型清单](models.json)。主站优先使用项目所属账号在该供应商保存的个人密钥，再查该供应商的平台配置。缺少可用密钥的任务会显示配置提示。
 
 Nginx 将 `/runtime/<runtime UUID>/` 转发给生成服务。每次 HTTP 请求和 WebSocket 握手都用当前主站会话检查对话归属，长连接定期复核。用户可在原生界面查看会话和文件。生成、模型切换和取消通过主站任务队列执行，模型工具仅能读写本对话的普通文件。[上游 Web 部署文档](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/docs/user/guide/public-deployments.md)
 

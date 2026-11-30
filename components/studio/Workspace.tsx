@@ -20,7 +20,7 @@ import {
   Users,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
-import { ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
+import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
 import type { ModelSelection, Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
@@ -37,7 +37,6 @@ import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
 import type { MembershipTier } from "@/components/MembershipBadge";
-import { isLaunchProvider } from "@/lib/models";
 import { PricingDialog } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
@@ -250,8 +249,12 @@ export function Workspace({
       router.push(fallback ? "/workspace/" + encodeURIComponent(fallback.id) : "/workspace");
     }
   }, [projects, projectId, router]);
-  const model = readModelChoice(choice) ?? (isLaunchProvider(detail?.thread?.provider) ? detail!.thread : catalog.default);
-  function selectModel(selection: ModelSelection) { setChoice(selection.provider + ":" + selection.model); }
+  const thread = detail?.thread;
+  const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"));
+  const replacement = catalog.groups.find(group => group.provider === thread?.provider)?.models[0];
+  const model = readModelChoice(choice) ?? threadSelection ??
+    (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id)) ?? catalog.default;
+  function selectModel(selection: ModelSelection) { setChoice(encodeModelChoice(selection)); }
   const appearance: Appearance = {
     theme,
     color: color === "blue" || color === "green" || color === "violet" ? color : "indigo",
@@ -338,14 +341,14 @@ export function Workspace({
     lock.current = true;
     setSending(true);
     setSendError("");
-    const identity = JSON.stringify([prompt, model.provider, model.model]);
+    const identity = JSON.stringify([prompt, model.provider, model.model, model.reasoningEffort]);
     const remembered = previousRequest.indexOf("\n");
     const requestId = remembered > 0 && previousRequest.slice(remembered + 1) === identity
       ? previousRequest.slice(0, remembered) : crypto.randomUUID();
-    setChoice(model.provider + ":" + model.model);
+    selectModel(model);
     setPreviousRequest(requestId + "\n" + identity);
     try {
-      const data = { prompt, provider: model.provider, model: model.model, requestId };
+      const data = { prompt, provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort, requestId };
       if (!projectId) {
         const result = await api<{ project: ProjectSummary }>("/api/projects", data);
         setPrompt(""); setChoice(""); setPreviousRequest("");

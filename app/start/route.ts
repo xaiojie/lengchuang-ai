@@ -13,6 +13,7 @@ export async function POST(request: Request) {
       const result = await createProject(db, jsonRequest(request, {
         prompt, requestId: form.get("requestId") || crypto.randomUUID(),
         ...(provider || model ? { provider, model } : {}),
+        ...(form.get("reasoningEffort") ? { reasoningEffort: form.get("reasoningEffort") } : {}),
       }));
       const data = await result.json() as {project: {id: string}};
       return afterForm("/workspace/" + encodeURIComponent(data.project.id), result);

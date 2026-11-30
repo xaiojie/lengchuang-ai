@@ -22,7 +22,7 @@ import {
   subscribeToDraft,
 } from "./draft";
 import { AccountLink } from "@/components/studio/AccountDialog";
-import { ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
+import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
 import { ChapterAccents } from "./chapter-accents";
 import { useBrandTheme } from "@/lib/local-preference";
 import { BrandMark } from "@/components/BrandMark";
@@ -379,7 +379,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                 />
                 <div className="lc-composer-tools">
                   <ModelPicker catalog={catalog} value={model} disabled={creating} native
-                    onChange={choice => saveDraftModel(choice.provider + ":" + choice.model)} />
+                    onChange={choice => saveDraftModel(encodeModelChoice(choice))} />
                   <div className="lc-submit-tools">
                     {draft.length > 7200 && <span className="lc-count">{draft.length} / 8000</span>}
                     <button type="submit" className="lc-start" disabled={creating}>

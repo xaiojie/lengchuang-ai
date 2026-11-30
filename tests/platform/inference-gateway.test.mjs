@@ -32,11 +32,11 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   };
   t.after(() => { db.close(); delete globalThis[fixture]; });
   db.exec(`
-    CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT, provider TEXT, model TEXT);
-    CREATE TABLE project_threads (id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, model TEXT);
+    CREATE TABLE projects (id TEXT PRIMARY KEY, owner_id TEXT, provider TEXT, model TEXT, reasoning_effort TEXT);
+    CREATE TABLE project_threads (id TEXT PRIMARY KEY, project_id TEXT, provider TEXT, model TEXT, reasoning_effort TEXT);
     CREATE TABLE owners (id TEXT PRIMARY KEY, account_id TEXT);
     CREATE TABLE model_keys (identity TEXT, provider TEXT, encrypted TEXT);
-    CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, thread_id TEXT, message_id TEXT, provider TEXT, model TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
+    CREATE TABLE jobs (seq INTEGER PRIMARY KEY, id TEXT, project_id TEXT, thread_id TEXT, message_id TEXT, provider TEXT, model TEXT, reasoning_effort TEXT, status TEXT, created_at TEXT DEFAULT '2026-11-20T00:00:00.000Z');
     CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, role TEXT);
     CREATE TABLE model_usage (id TEXT PRIMARY KEY, project_id TEXT, thread_id TEXT, job_id TEXT, provider TEXT, model TEXT, key_source TEXT,
       status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT,
@@ -58,7 +58,7 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   Object.assign(process.env, env);
   t.after(() => { for (const [k, v] of Object.entries(original)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   db.prepare("INSERT INTO owners VALUES ('owner','account')").run();
-  db.prepare("INSERT INTO projects VALUES (?,'owner','deepseek','deepseek-flash')").run(id);
+  db.prepare("INSERT INTO projects VALUES (?,'owner','deepseek','deepseek-flash','low')").run(id);
 
   const personalKey = randomUUID();
   const iv = randomBytes(12);
@@ -83,6 +83,13 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     assert.equal(body.model, expected.model);
     const pending = db.prepare("SELECT status, pricing_state, cost_cny FROM model_usage ORDER BY rowid DESC LIMIT 1").get();
     assert.deepEqual([pending.status,pending.pricing_state,pending.cost_cny], ["pending","pending",null]);
+    if (expected.responsesEffort) {
+      assert.deepEqual(body.reasoning, {effort:expected.responsesEffort});
+      assert.equal(body.store, false);
+      assert.ok(!Object.hasOwn(body,"reasoning_effort"));
+      return Response.json({object:"response",status:"completed",output:[{type:"message",content:[{type:"output_text",text:"ok"}]}],
+        usage:{input_tokens:24,output_tokens:7,input_tokens_details:{cached_tokens:8}}});
+    }
     if (typeof network === "function") return network();
     if (network === "error") throw Error("fixture transport failed");
     if (network === "quota") return Response.json({ error: "fixture rejected", usage: { prompt_tokens: 3 } }, { status: 429 });
@@ -91,7 +98,11 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
       return new Response('data: {"choices":[{"finish_reason":"content_filter"}]}\n\ndata: ' +
         JSON.stringify({choices: [], usage}) + '\n\ndata: [DONE]\n\n', {headers: {"Content-Type": "text/event-stream"}});
     }
-    if (expected.provider === "deepseek") return Response.json({ type: "message", usage: { input_tokens: 15, output_tokens: 1, cache_read_input_tokens: 6, cache_creation_input_tokens: 0 } });
+    if (expected.provider === "deepseek") {
+      assert.deepEqual(body.thinking, {type:"enabled"});
+      assert.deepEqual(body.output_config, {effort:"max"});
+      return Response.json({ type: "message", usage: { input_tokens: 15, output_tokens: 1, cache_read_input_tokens: 6, cache_creation_input_tokens: 0 } });
+    }
     assert.equal(body.stream_options.include_usage, true);
     return new Response('data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
       { headers: { "Content-Type": "text/event-stream" } });
@@ -113,10 +124,10 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   assert.equal(calls.length, 0);
   for (const [provider, model, keyEnv, url] of routes) {
     const jobId = randomUUID(), messageId = randomUUID();
-    db.prepare("INSERT INTO jobs(id,project_id,message_id,provider,model,status) VALUES(?,?,?,?,?,'running')")
-      .run(jobId, id, messageId, provider, model);
+    db.prepare("INSERT INTO jobs(id,project_id,message_id,provider,model,reasoning_effort,status) VALUES(?,?,?,?,?,?,'running')")
+      .run(jobId, id, messageId, provider, model, provider === "deepseek" ? "max" : null);
     expected = { provider, model, url, key: provider === "openai" ? personalKey : env[keyEnv] };
-    const body = { stream: provider !== "deepseek", model, messages: [{ role: "user", content: "fixture" }] };
+    const body = { stream: provider !== "deepseek", model, ...(provider === "deepseek" && {thinking:{type:"disabled"}, output_config:{effort:"low"}}), messages: [{ role: "user", content: "fixture" }] };
     const before = calls.length;
     await verifyError(await ask(provider, body, randomUUID()), 409, "platform_conflict");
     assert.equal((await ask(provider, { ...body, model: "other" }, messageId)).status, 409);
@@ -164,7 +175,7 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   assert.ok(db.prepare("SELECT cost_cny,pricing_state FROM model_usage WHERE status='failure'").all().every(r=>r.cost_cny === null && r.pricing_state === "incomplete"));
   // A sibling has its own scoped credential, pinned model and accounting within the parent project.
   const branchId=randomUUID(),branchJob=randomUUID(),branchMessage=randomUUID();
-  db.prepare("INSERT INTO project_threads VALUES (?,?,?,?)").run(branchId,id,"openai","gpt-4.1-mini");
+  db.prepare("INSERT INTO project_threads VALUES (?,?,?,?,null)").run(branchId,id,"openai","gpt-4.1-mini");
   db.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,provider,model,status) VALUES(?,?,?,?,?,?,'running')")
     .run(branchJob,id,branchId,branchMessage,"openai","gpt-4.1-mini");
   const branchToken=createHmac("sha256", createHmac("sha256",secret).update("lingchuang-harness:"+branchId).digest("hex"))
@@ -178,6 +189,25 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   const switched=await sibling(branchToken);assert.equal(switched.status,200);await switched.text();
   const recorded=db.prepare("SELECT project_id,thread_id,key_source FROM model_usage WHERE job_id=?").get(branchJob);
   assert.deepEqual([recorded.project_id,recorded.thread_id,recorded.key_source],[id,branchId,"personal"]);
+  const modern = {model:"gpt-6.2-sol", messageId:randomUUID(), jobId:randomUUID()};
+  db.prepare("UPDATE jobs SET status='ready' WHERE id=?").run(branchJob);
+  db.prepare(`INSERT INTO jobs(id,project_id,thread_id,message_id,provider,model,reasoning_effort,status)
+    VALUES(?,?,?,?,'openai',?,'xhigh','running')`).run(modern.jobId,id,branchId,modern.messageId,modern.model);
+  const modernRequest = () => new Request("https://test.invalid/inference",{method:"POST", headers:{
+    Authorization:"Bearer "+branchToken, "Content-Type":"application/json", "x-lingchuang-turn":modern.messageId
+  }, body:JSON.stringify({model:modern.model,input:"fixture",reasoning:{effort:"none"},reasoning_effort:"low"})});
+  const beforeResponses=calls.length, previousExpected=expected;
+  await verifyError(await inference(modernRequest(),branchId,"openai"),400,"platform_request");
+  assert.equal(calls.length,beforeResponses);
+  expected={provider:"openai",model:modern.model,url:"https://api.openai.com/v1/responses",key:personalKey,responsesEffort:"xhigh"};
+  const modernReply=await inference(modernRequest(),branchId,"openai","responses");
+  assert.equal(modernReply.status,200);
+  await modernReply.text();
+  const modernUsage=db.prepare("SELECT job_id,model,status,input_tokens,output_tokens,cache_read_tokens FROM model_usage WHERE job_id=?").get(modern.jobId);
+  assert.deepEqual({...modernUsage},{job_id:modern.jobId,model:modern.model,status:"success",input_tokens:24,output_tokens:7,cache_read_tokens:8});
+  expected=previousExpected;
+  db.prepare("UPDATE jobs SET status='ready' WHERE id=?").run(modern.jobId);
+  db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(branchJob);
   const mode=process.env.LC_REQUIRE_JOB_INFERENCE;
   t.after(()=> {if(mode===undefined) delete process.env.LC_REQUIRE_JOB_INFERENCE;else process.env.LC_REQUIRE_JOB_INFERENCE=mode;});
   process.env.LC_REQUIRE_JOB_INFERENCE="1";
