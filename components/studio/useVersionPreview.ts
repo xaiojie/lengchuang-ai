@@ -9,14 +9,14 @@ export function useVersionPreview(url: string | null) {
   const [result, setResult] = useState<{url: string; attempt: number; snapshot?: Versions; error?: string} | null>(null);
   useEffect(() => {
     if (!url) return;
-    const controller = new AbortController();
-    api<Versions>(url, undefined, controller.signal).then(snapshot => {
+    let cancelled = false;
+    api<Versions>(url).then(snapshot => {
       if (!snapshot.source) throw new RequestError("找不到这个版本的源码。", 404);
-      if (!controller.signal.aborted) setResult({url, attempt, snapshot});
+      if (!cancelled) setResult({url, attempt, snapshot});
     }).catch(error => {
-      if (!controller.signal.aborted) setResult({url, attempt, error: errorText(error)});
+      if (!cancelled) setResult({url, attempt, error: errorText(error)});
     });
-    return () => controller.abort();
+    return () => { cancelled = true; };
   }, [url, attempt]);
   const current = url && result?.url === url && result.attempt === attempt ? result : null;
   return {snapshot: current?.snapshot, error: current?.error, retry: () => setAttempt(value => value + 1)};

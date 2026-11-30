@@ -102,11 +102,11 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const accountState = !info ? "loading" : account ? "member" : "guest";
 
   useEffect(() => {
-    const abort = new AbortController();
-    api<Profile>("/api/account/model", undefined, abort.signal)
-      .then(data => { if (!abort.signal.aborted) setInfo(data); })
-      .catch(err => { if (!abort.signal.aborted) setLoadError(errorText(err)); });
-    return () => abort.abort();
+    let cancelled = false;
+    api<Profile>("/api/account/model")
+      .then(data => { if (!cancelled) setInfo(data); })
+      .catch(err => { if (!cancelled) setLoadError(errorText(err)); });
+    return () => { cancelled = true; };
   }, [loadAttempt]);
 
   useEffect(() => {

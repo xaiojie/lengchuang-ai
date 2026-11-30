@@ -296,39 +296,36 @@ export function Workspace({
     lock = useRef(false), taskLocks = useRef(new Set<string>());
   const returnTo = projectId ? workspaceLink(projectId, threadId) : view === "new" ? "/workspace" : "/workspace?view=" + view;
   useEffect(() => {
-    const c = new AbortController(),
-      signal = c.signal;
+    let cancelled = false;
     async function boot() {
       setLoading(true);
       setError("");
       try {
-        const session = await api<{ user: User | null }>("/api/session", undefined, signal);
+        const session = await api<{ user: User | null }>("/api/session");
+        if (cancelled) return;
         setUser(session.user);
-        await refreshProjectsList(signal);
+        await refreshProjectsList();
+        if (cancelled) return;
         if (session.user) {
-          void api<{ account: { displayName: string | null } | null }>(
-            "/api/account/model",
-            undefined,
-            signal,
-          )
+          void api<{ account: { displayName: string | null } | null }>("/api/account/model")
             .then((x) => {
-              if (!signal.aborted) setName(x.account?.displayName || "");
+              if (!cancelled) setName(x.account?.displayName || "");
             })
             .catch(() => {});
         }
       } catch (ex) {
-        if (!signal.aborted)
+        if (!cancelled)
           setError(
             ex instanceof RequestError && ex.status === 404
               ? "当前身份无法打开这个项目。请使用创建它的账号登录。"
               : errorText(ex),
           );
       } finally {
-        if (!signal.aborted) setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     void boot();
-    return () => c.abort();
+    return () => { cancelled = true; };
   }, [retry, refreshProjectsList]);
   const tasks = useMemo(() => detail ? visibleTasks(detail) : [], [detail]);
   const conversation = useMemo(() => detail && conversationTurns(detail, tasks), [detail, tasks]);

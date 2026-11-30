@@ -69,42 +69,41 @@ function RecordList({
   const [state, setState] = useState(() => ({ ...initial, path }));
   const [refresh, setRefresh] = useState(0);
   const [expanded, setExpanded] = useState(!defaultCollapsed);
-  const moreRequest = useRef<AbortController | null>(null);
+  const moreTicket = useRef(0);
   // Keep the project selector mounted and focused when switching records.
   if (state.path !== path) setState({ ...initial, path });
   const { usage: items, nextCursor: cursor, busy, error } = state;
 
   useEffect(() => {
-    const abort = new AbortController();
-    api<Page>(path, undefined, abort.signal)
+    let cancelled = false;
+    api<Page>(path)
       .then(data => {
-        if (abort.signal.aborted) return;
+        if (cancelled) return;
         setState({ ...data, path, busy: false, error: "" });
       })
       .catch(err => {
-        if (!abort.signal.aborted) setState(previous => ({
+        if (!cancelled) setState(previous => ({
           ...(previous.path === path ? previous : initial), path, busy: false, error: errorText(err),
         }));
       });
-    return () => { abort.abort(); moreRequest.current?.abort(); };
+    return () => { cancelled = true; moreTicket.current++; };
   }, [path, refresh]);
 
   async function more() {
     if (!cursor || busy) return;
-    const abort = new AbortController();
-    moreRequest.current = abort;
+    const ticket = ++moreTicket.current;
     setState(previous => ({ ...previous, busy: true, error: "" }));
     try {
       const url = path + (path.includes("?") ? "&" : "?") + "cursor=" + encodeURIComponent(cursor);
-      const data = await api<Page>(url, undefined, abort.signal);
-      if (abort.signal.aborted) return;
+      const data = await api<Page>(url);
+      if (ticket !== moreTicket.current) return;
       setState(previous => {
         const seen = new Set(previous.usage.map(row => row.id));
         const usage = [...previous.usage, ...data.usage.filter(row => !seen.has(row.id))];
         return { path, usage, nextCursor: data.nextCursor, busy: false, error: "" };
       });
     } catch (err) {
-      if (!abort.signal.aborted) setState(previous => ({ ...previous, busy: false, error: errorText(err) }));
+      if (ticket === moreTicket.current) setState(previous => ({ ...previous, busy: false, error: errorText(err) }));
     }
   }
 

@@ -174,29 +174,28 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
     const seed = threadCache.get(targetKey);
     latest.current = seed?.detail ?? null;
     loadedVersion.current = seed?.versions?.thread ?? null;
-    const c = new AbortController();
-    const {signal} = c;
+    let cancelled = false;
     let polling = false, checkingRunner = false, initialized = Boolean(seed?.versions), lastCheck = 0;
     async function checkRunner(d: Detail) {
       if (checkingRunner) return;
       checkingRunner = true;
       try {
-        const result = await api<Runner>(runnerRoot + "/dispatch" + query, {}, signal);
-        if (signal.aborted || activeKey.current !== targetKey) return;
+        const result = await api<Runner>(runnerRoot + "/dispatch" + query, {});
+        if (cancelled || activeKey.current !== targetKey) return;
         patchState(targetKey, pid, { runner: result });
         const running = visibleTasks(d).find(task => task.status === "running");
         if (result.canLaunch && running) {
-          const preview = await api<{html: string | null}>(runnerRoot + "/preview" + query, undefined, signal).catch(() => null);
-          if (!signal.aborted && activeKey.current === targetKey && preview?.html) {
+          const preview = await api<{html: string | null}>(runnerRoot + "/preview" + query).catch(() => null);
+          if (!cancelled && activeKey.current === targetKey && preview?.html) {
             patchState(targetKey, pid, { live: { job: running.id, html: preview.html } });
           }
         }
       } catch {
-        if (!signal.aborted && activeKey.current === targetKey) patchState(targetKey, pid, { runner: { state: "unavailable" } });
+        if (!cancelled && activeKey.current === targetKey) patchState(targetKey, pid, { runner: { state: "unavailable" } });
       } finally { checkingRunner = false; }
     }
     async function poll(full: boolean) {
-      if (polling || signal.aborted || activeKey.current !== targetKey) return;
+      if (polling || cancelled || activeKey.current !== targetKey) return;
       const previous = latest.current;
       if (!full && (document.hidden || (previous && !visibleTasks(previous).some(working) && Date.now() - lastCheck < 25000))) return;
       const loadAll = full || !initialized;
@@ -205,35 +204,35 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
       try {
         if (loadAll) {
           const [next] = await Promise.all([
-            refreshDetail(signal),
-            loadVersions(signal).catch(() => null),
-            api<{threads: Thread[]}>(root + "/threads", undefined, signal).then(list => {
-              if (!signal.aborted && activeKey.current === targetKey) {
+            refreshDetail(),
+            loadVersions().catch(() => null),
+            api<{threads: Thread[]}>(root + "/threads").then(list => {
+              if (!cancelled && activeKey.current === targetKey) {
                 projectThreadsCache.set(pid, list.threads);
                 patchState(targetKey, pid, { threads: list.threads });
               }
             }).catch(() => {}),
           ]);
-          if (!next || signal.aborted || activeKey.current !== targetKey) return;
+          if (!next || cancelled || activeKey.current !== targetKey) return;
           initialized = true;
           patchState(targetKey, pid, { error: "", warning: "" });
           return;
         }
-        const next = await refreshDetail(signal);
-        if (!next || signal.aborted || activeKey.current !== targetKey) return;
+        const next = await refreshDetail();
+        if (!next || cancelled || activeKey.current !== targetKey) return;
         const tasks = visibleTasks(next);
         const hasV2 = next.activities?.some((a) => Boolean(a.v2Activity));
         if (!hasV2 && tasks.some(working)) void checkRunner(next);
         const settled = previous && visibleTasks(previous).some(task => working(task) && !tasks.some(now => now.id === task.id && working(now)));
         const saved = loadedVersion.current;
         const updateVersions = settled || next.thread.headVersionId !== saved?.headVersionId || next.thread.updatedAt !== saved?.updatedAt;
-        if (updateVersions) await loadVersions(signal);
-        if (!signal.aborted && activeKey.current === targetKey) {
+        if (updateVersions) await loadVersions();
+        if (!cancelled && activeKey.current === targetKey) {
           initialized = true;
           patchState(targetKey, pid, { error: "", warning: "" });
         }
       } catch (e) {
-        if (signal.aborted || activeKey.current !== targetKey) return;
+        if (cancelled || activeKey.current !== targetKey) return;
         if (!initialized || (e instanceof RequestError && [400,401,403,404].includes(e.status))) {
           threadCache.delete(targetKey);
           patchState(targetKey, pid, { detail: null, versions: null, error: errorText(e) });
@@ -250,7 +249,7 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
     window.addEventListener("focus", visible);
     window.addEventListener("pageshow", restored);
     return () => {
-      c.abort(); clearInterval(timer);
+      cancelled = true; clearInterval(timer);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("focus", visible);
       window.removeEventListener("pageshow", restored);
