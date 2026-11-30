@@ -3,17 +3,63 @@
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { sanitizeActivity } from "../../shared/job-activity.mjs";
+import { FINAL_PLAN_STEPS, sanitizeActivity } from "../../shared/job-activity.mjs";
+import { parseBrowserScenario } from "../../shared/browser-check.mjs";
 import { upstreamFailures } from "../../shared/inference-failure.mjs";
 import { configuration, prepareProjectVolumes, ProjectInbox, projectHttp, reject } from "./project.mjs";
 import { buildCompletionResult, completionResult, sourceDigest } from "./source.mjs";
 import { callModel, compactMessages, safeModelReason, toolResultMessages } from "./lc-llm.mjs";
-import { executeTool, toolDefinitions } from "./lc-tools.mjs";
+import { executeTool, toolDefinitions, validateWorkspaceTree } from "./lc-tools.mjs";
 import { buildSystemPrompt } from "./lc-prompt.mjs";
 
 const maxSteps = 48;
 const maxConsecutiveInvalid = 4;
+const maxBrowserChecks = 5;
+const maxUnchangedChecks = 2;
+const maxViewportFailures = 3;
 const checkLabels = { source: "源码", api: "后端接口", desktop: "桌面浏览器", mobile: "手机浏览器" };
+
+// All counters are private to the admitted turn. Reads, cosmetic scenario edits and
+// repeat writes of the same bytes do not buy more browser dispatches.
+function browserLimit(browser, viewport, digest) {
+  const state = browser.views[viewport];
+  if (browser.total >= maxBrowserChecks) return "本轮已使用 5 次浏览器检查，无法再复测。请根据现有回执结束本轮并说明未验证项。";
+  if (state.failures >= maxViewportFailures) return checkLabels[viewport] + "已连续 3 次未通过，本轮已停止该宽度的检查。请结束本轮并说明失败项，可在下一轮修复和复测。";
+  if ((state.attempts.get(digest) ?? 0) >= maxUnchangedChecks) return checkLabels[viewport] + "已对同一份源码检查 2 次。请读取相关源码定位问题，修复后再复测，或结束本轮并说明进度。";
+}
+
+function browserAllowance(turn, scenario, digest) {
+  const { viewport, steps } = scenario;
+  const browser = turn.browser;
+  const state = browser.views[viewport];
+  const failedActions = turn.checks.get(viewport + "/" + digest)?.failedActions ?? state.failedActions;
+  const blocked = browserLimit(browser, viewport, digest);
+  if (blocked) return blocked;
+  if (failedActions) {
+    // Permit corrections to selectors and test data while retaining the failed
+    // journey. A shorter layout-only probe cannot clear its earlier defect.
+    let position = 0;
+    for (const step of steps) if (step.action === failedActions[position]) position++;
+    if (position < failedActions.length) return "复测需覆盖之前失败场景的操作和断言。请读取相关源码定位并修复，或结束本轮并说明失败项。";
+  }
+  browser.total++;
+  state.attempts.set(digest, (state.attempts.get(digest) ?? 0) + 1);
+  state.actions = steps.map(step => step.action);
+}
+
+function budgetHint(turn) {
+  const remaining = Math.max(0, turn.deadline - performance.now());
+  if (remaining > 150_000 && remaining > turn.budget / 4) return "";
+  return `本轮剩余约 ${Math.ceil(remaining / 1000)} 秒，系统将预留最后 ${Math.ceil(turn.reserve / 1000)} 秒构建预览。优先核对已完成的核心场景并收尾，停止额外测试和润色。`;
+}
+
+function evidenceText(review) {
+  return [
+    review.passed.length && "已通过：" + review.passed.join("、") + "。",
+    review.failures.length && "未通过：" + review.failures.join("、") + "。",
+    review.pending.length && "待确认（当前源码尚无通过回执）：" + review.pending.join("、") + "。",
+  ].filter(Boolean).join("\n");
+}
 
 // Each reason comes from a closed vocabulary. Provider and model are catalog-validated at admission.
 function logTurn(turn, event, reason, status = null) {
@@ -85,7 +131,8 @@ export class WebAgentInbox extends ProjectInbox {
     // current worker releases the workspace. Legacy queue-only messages keep FIFO.
     if (this.current && (base !== undefined || provider !== undefined)) reject(409, "turn_busy");
     const turn = { id, base, baseHash, provider: provider ?? "deepseek", model: model ?? "deepseek-flash",
-      message: userMessage(prompt, goal), controller: new AbortController(), checks: new Map(), sources: {}, activity: null };
+      message: userMessage(prompt, goal), controller: new AbortController(), checks: new Map(), sources: {}, activity: null,
+      browser: { total: 0, views: Object.fromEntries(["desktop","mobile"].map(view => [view, { failures: 0, attempts: new Map() }])) } };
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare(`INSERT INTO handoffs(id,hash,accepted,provider,model,base_hash,engine)
@@ -111,7 +158,6 @@ export class WebAgentInbox extends ProjectInbox {
       logTurn(turn, "lc_agent.turn_error", reason, error?.upstreamStatus ?? error?.status);
       this.finish(turn, "failed", failureText(reason));
     }).finally(() => {
-      clearTimeout(turn.timer);
       this.current = null;
       this.next();
     });
@@ -170,10 +216,16 @@ export class WebAgentInbox extends ProjectInbox {
     this.saveActivity.run(JSON.stringify(next), JSON.stringify(turn.sources), turn.id, id);
     turn.activity = next;
   }
-  toolContext(turn) {
+  toolContext(turn, signal) {
     return { workspace: this.config.workspace, origin: process.env.LC_PLATFORM_ORIGIN,
       projectId: this.config.projectId, token: process.env.LC_INFERENCE_TOKEN,
-      messageId: turn.id, signal: turn.controller.signal,
+      messageId: turn.id, signal,
+      beforeBrowser: input => {
+        const scenario = parseBrowserScenario(input);
+        if (!scenario) return;
+        const raw = completionResult(this.config.workspace, "");
+        if (raw.html?.trim()) return browserAllowance(turn, scenario, sourceDigest(raw.html, raw.bundle));
+      },
       onPlan: plan => this.activity(turn, () => ({ plan })),
       onChanged: () => {
         turn.changes = (turn.changes ?? 0) + 1;
@@ -187,73 +239,127 @@ export class WebAgentInbox extends ProjectInbox {
       onCheck: (check, digest, invalidScenario = false) => this.activity(turn, (previous, id) => {
         const key = check.kind === "browser" ? check.viewport : check.kind;
         if (key in checkLabels) {
-          const prior = turn.checks.get(key);
+          const receiptKey = key + "/" + (digest ?? "");
+          const prior = turn.checks.get(receiptKey);
+          let failedActions = prior?.failedActions;
+          if (check.kind === "browser" && !invalidScenario && digest) {
+            const view = turn.browser.views[key];
+            if (check.status === "done") {
+              view.failures = 0;
+              delete view.failedActions;
+              failedActions = undefined;
+            } else {
+              view.failures++;
+              if (check.code === "browser") {
+                view.failedActions = view.actions;
+                failedActions = view.actions;
+              }
+            }
+          }
           // Unavailability cannot erase a real defect on these bytes. A fresh check on
           // a changed source may instead report that verification is temporarily pending.
-          let failedDigest = prior?.failedDigest;
-          if (check.status === "done") failedDigest = undefined;
-          else if (!invalidScenario && check.code !== "unavailable") failedDigest = digest;
-          turn.checks.set(key, { check, digest, failedDigest, invalidScenario });
+          const failed = check.status !== "done" && (prior?.failed || (!invalidScenario && check.code !== "unavailable"));
+          turn.checks.set(receiptKey, { check, failed, failedActions, invalidScenario });
         }
         if (digest) turn.sources[id] = digest;
         return { checks: [...(previous.checks ?? []), { ...check, id, ...(digest && { current: true }) }] };
       }),
     };
   }
-  async reviewDelivery(turn, text) {
+  async reviewDelivery(turn, signal, allowPartial = false) {
     const raw = completionResult(this.config.workspace, "");
     const digest = raw.html ? sourceDigest(raw.html, raw.bundle) : null;
-    let source = turn.checks.get("source"), detail;
-    if (!source || !digest || source.digest !== digest || source.check.code === "unavailable") {
+    const sourceKey = "source/" + (digest ?? "");
+    let source = turn.checks.get(sourceKey), detail;
+    if (!source || !digest || source.check.code === "unavailable") {
       // A final answer is not source evidence. Run the same checker that a model
       // tool call uses so syntax errors receive the same private repair details.
-      const result = await executeTool("check_app", {mode:"source"}, this.toolContext(turn));
-      turn.controller.signal.throwIfAborted();
+      const result = await executeTool("check_app", {mode:"source"}, this.toolContext(turn, signal));
+      signal.throwIfAborted();
       if (result.isError) detail = result.content.slice(0, 1600);
-      if (turn.checks.get("source") === source) {
+      if (turn.checks.get(sourceKey) === source) {
         // A bad workspace tree may be rejected before check_app captures a digest.
-        this.toolContext(turn).onCheck({kind:"source", status:"failed", code:"structure"}, undefined);
+        this.toolContext(turn, signal).onCheck({kind:"source", status:"failed", code:"structure"}, undefined);
+        source = undefined;
+      } else source = turn.checks.get(sourceKey);
+    } else if (source.check.status === "done") {
+      // The HTML fast path ignores adjacent files. A cached pass must not bypass
+      // the tree guard if the workspace changed while awaiting a model reply.
+      try { validateWorkspaceTree(this.config.workspace); }
+      catch {
+        this.toolContext(turn, signal).onCheck({kind:"source", status:"failed", code:"structure"}, undefined);
+        source = undefined;
+        detail = "请核对整个工作区的文件类型、路径和容量。";
       }
-      source = turn.checks.get("source");
     }
-    if (!digest || source?.check.status !== "done" || source.digest !== digest) {
-      return { digest, failures:["源码"], pending:[], missing:[], detail };
+    // An unavailable parser still returned a fresh receipt after workspace validation.
+    const sourcePending = source?.check.code === "unavailable" && !source.failed;
+    if (!digest || (source?.check.status !== "done" && !sourcePending)) {
+      return { digest, passed:[], failures:["源码"], pending:[], missing:[], detail };
     }
     const expected = ["desktop", "mobile"];
     if (["node","python"].includes(raw.bundle?.runtime)) expected.unshift("api");
-    const failures = [], pending = [], missing = [];
+    const passed = sourcePending ? [] : ["源码"], failures = [], pending = sourcePending ? ["源码"] : [], missing = [];
+    const required = [];
     for (const key of expected) {
-      const check = turn.checks.get(key);
-      if (check?.digest === digest && check.check.status === "done") continue;
-      pending.push(checkLabels[key]);
-      if (check?.failedDigest === digest || (check?.digest === digest && check.invalidScenario)) failures.push(checkLabels[key]);
-      else if (turn.baseline !== digest && (!check || check.digest !== digest)) missing.push(checkLabels[key]);
+      const entry = turn.checks.get(key + "/" + digest);
+      const label = checkLabels[key];
+      if (entry?.check.status === "done") passed.push(label);
+      else if (entry?.failed) { failures.push(label); required.push(key); }
+      else {
+        pending.push(label);
+        if (entry?.invalidScenario || (!entry && turn.baseline !== digest)) { missing.push(label); required.push(key); }
+      }
     }
-    if (failures.length || missing.length) return { digest, failures, pending, missing };
-    const snapshot = await buildCompletionResult(this.config.workspace, text);
-    turn.controller.signal.throwIfAborted();
-    if (snapshot.state !== "ready" || !snapshot.html?.trim())
-      return { digest, failures:["交付构建"], pending, missing:[], detail:snapshot.text };
-    return { digest, failures, pending, missing, snapshot };
+    const exhausted = required.length > 0 && required.every(key =>
+      (key === "desktop" || key === "mobile") && browserLimit(turn.browser, key, digest));
+    const review = { digest, passed, failures, pending, missing, exhausted };
+    if (!allowPartial && (failures.length || missing.length)) return review;
+    let captured;
+    const snapshot = await buildCompletionResult(this.config.workspace, "", hash => { captured = hash; });
+    signal.throwIfAborted();
+    if (snapshot.state !== "ready" || !snapshot.html?.trim() || captured !== digest)
+      return { ...review, failures:["交付构建"], detail:snapshot.text };
+    return { ...review, snapshot };
   }
   async drive(turn) {
-    const signal = turn.controller.signal;
+    const cancelled = turn.controller.signal;
+    const work = new AbortController();
+    const signal = AbortSignal.any([cancelled, work.signal]);
+    turn.budget = this.turnLimit;
+    turn.deadline = performance.now() + turn.budget;
+    turn.reserve = Math.min(10_000, Math.floor(turn.budget / 4));
+    const stopAt = turn.deadline - turn.reserve;
+    const timer = setTimeout(() => work.abort(), turn.budget - turn.reserve).unref();
+    const checkTime = () => {
+      if (performance.now() >= stopAt) work.abort();
+      signal.throwIfAborted();
+    };
+    let limit;
+    try {
+      limit = await this.runSteps(turn, signal, checkTime);
+    } catch (error) {
+      cancelled.throwIfAborted();
+      if (!work.signal.aborted) throw error;
+      logTurn(turn, "lc_agent.turn_limit", "deadline");
+      limit = "本轮生成达到执行时间上限，模型未完成本轮总结。";
+    } finally {
+      clearTimeout(timer);
+    }
+    if (limit) await this.finishAtLimit(turn, limit);
+  }
+  async runSteps(turn, signal, checkTime) {
     this.prepareBase(turn.base, turn.baseHash);
     this.db.prepare("INSERT OR REPLACE INTO lc_draft(slot,owner) VALUES(1,?)").run(turn.id);
     this.recoveredDraftBase = undefined;
     const baseline = turn.base === undefined ? completionResult(this.config.workspace, "") : turn.base;
     turn.baseline = baseline?.html ? sourceDigest(baseline.html, baseline.bundle) : null;
-    turn.timer = setTimeout(() => {
-      logTurn(turn, "lc_agent.turn_limit", "deadline");
-      this.finish(turn, "failed", "本轮生成达到执行时间上限，已停止。");
-      turn.controller.abort();
-    }, this.turnLimit).unref();
     const history = this.history(turn);
     let messages = [turn.message], invalidStreak = 0, hint = "", lastReview, reviewInstruction = "";
-    let contextBytes = 180_000, maxTokens = 16_384;
+    let contextBytes = 180_000, maxTokens = 16_384, blockedRounds = 0;
     for (turn.step = 0; turn.step < maxSteps;) {
       turn.step++;
-      signal.throwIfAborted();
+      checkTime();
       // Keep the original active goal at position zero even after private review reminders.
       // Bound retained memory between calls as well as the provider's wire context.
       if (Buffer.byteLength(JSON.stringify(messages)) > 360_000) messages = compactMessages(messages, 180_000, 0);
@@ -261,7 +367,7 @@ export class WebAgentInbox extends ProjectInbox {
       try {
         model = await callModel({ origin: process.env.LC_PLATFORM_ORIGIN, projectId: this.config.projectId,
           token: process.env.LC_INFERENCE_TOKEN, messageId: turn.id, provider: turn.provider, model: turn.model,
-          system: buildSystemPrompt() + (hint ? "\n\n" + hint : ""),
+          system: [buildSystemPrompt(), budgetHint(turn), hint].filter(Boolean).join("\n\n"),
           messages: [...history, ...(turn.provider === "deepseek" ? withRepairHint(messages, hint) : messages)],
           goalIndex:history.length, contextBytes, maxTokens, stream:invalidStreak < 2, tools: toolDefinitions, signal });
       } catch (error) {
@@ -277,8 +383,7 @@ export class WebAgentInbox extends ProjectInbox {
         }
         logTurn(turn, "lc_agent.parse_recover", reason ?? "parse_protocol", error.status);
         if (++invalidStreak >= maxConsecutiveInvalid) {
-          await this.finishAtLimit(turn, failureText(reason));
-          return;
+          return failureText(reason) + " 模型未完成本轮总结。";
         }
         if (reason === "upstream_response" && error.upstreamStatus === 400) {
           // A compatible endpoint can accept the first request but reject its own
@@ -301,11 +406,15 @@ export class WebAgentInbox extends ProjectInbox {
       if (model.toolCalls.length) {
         const results = [];
         for (const call of model.toolCalls) {
-          signal.throwIfAborted();
-          const result = await executeTool(call.name, call.input, this.toolContext(turn));
+          checkTime();
+          const result = await executeTool(call.name, call.input, this.toolContext(turn, signal));
           signal.throwIfAborted();
           if (result.isError) logTurn(turn, "lc_agent.tool_feedback", "tool_error");
-          results.push({ id: call.id, ...result });
+          const plan = turn.activity?.plan;
+          const remindPlan = plan?.length && !plan.some(item => item.status === "done") &&
+            ["write","write_files","edit_file","delete_file","check_app"].includes(call.name);
+          const progress = remindPlan ? `计划仍为 0/${plan.length}。请用 todo_write 将实际完成的步骤标为 completed，并保留待验证项。` : "";
+          results.push({ id: call.id, ...result, content:[result.content, progress, budgetHint(turn)].filter(Boolean).join("\n") });
         }
         const replies = toolResultMessages(turn.provider, results);
         messages.push(...replies);
@@ -315,11 +424,17 @@ export class WebAgentInbox extends ProjectInbox {
           this.store(turn.id, model.assistant);
           for (const reply of replies) this.store(turn.id, reply);
         }
+        // Give the model a chance to use the first refusal. Two entire replies
+        // consisting only of blocked rechecks cannot advance the project.
+        blockedRounds = results.every(result => result.browserLimited) ? blockedRounds + 1 : 0;
+        if (blockedRounds >= 2) return "连续两次只请求了已达上限或已被拦截的浏览器复测，已结束本轮重测。";
         continue;
       }
+      blockedRounds = 0;
       this.store(turn.id, model.assistant);
-      const review = await this.reviewDelivery(turn, model.text);
+      const review = await this.reviewDelivery(turn, signal);
       signal.throwIfAborted();
+      if (review.exhausted) return "本轮已达到相关浏览器检查上限。";
       if (review.failures.length || review.missing.length) {
         const failed = review.failures.join("、");
         const missing = review.missing.join("、");
@@ -327,9 +442,7 @@ export class WebAgentInbox extends ProjectInbox {
         const key = JSON.stringify([review.digest ?? turn.changes ?? 0, failed, missing]);
         if (lastReview === key) {
           logTurn(turn, "lc_agent.review_incomplete", failed ? "check_failed" : "check_missing");
-          this.finish(turn, "failed", (failed ? "以下检查仍需要修复并复测：" + failed :
-            "以下检查尚未在修改后的源码上执行：" + missing) + "。可在本对话继续修改草稿。");
-          return;
+          return "复核后仍有未完成的检查。";
         }
         lastReview = key;
         let instruction = "";
@@ -338,36 +451,51 @@ export class WebAgentInbox extends ProjectInbox {
           if (review.detail) instruction += "\n检查工具返回的诊断数据：" + JSON.stringify(review.detail);
         }
         if (missing) {
-          instruction += "\n请用 check_app 补测当前改动：" + missing + "。后端接口请用目标相关的 /api/ 请求和字段断言，浏览器请在指定宽度执行实际操作并断言结果和布局。";
+          instruction += "\n请用 check_app 补测当前改动：" + missing + "。后端接口请用目标相关的 /api/ 请求和字段断言，浏览器先桌面再手机，各执行一个核心场景并断言结果和布局。如果已达到重试上限，请结束本轮并说明实际进度。";
         }
         reviewInstruction = instruction.trim();
         const reminder = { role:"user", content:reviewInstruction };
         messages.push(reminder);
         continue;
       }
-      const source = review.snapshot;
-      const note = review.pending.length ? "\n\n本轮在当前源码上尚无通过回执的检查：" + review.pending.join("、") + "。" : "";
-      this.finish(turn, "ready", (source.text || "本轮修改已完成。").slice(0, 16000 - note.length) + note, source.html, source.bundle);
+      this.deliverPreview(turn, review, model.text, false);
       return;
     }
     logTurn(turn, "lc_agent.turn_limit", "step_limit");
-    await this.finishAtLimit(turn, "本轮达到模型调用次数上限，工作副本已保留。");
+    return "本轮达到模型调用次数上限，模型未完成本轮总结。";
+  }
+  deliverPreview(turn, review, message, limited) {
+    turn.controller.signal.throwIfAborted();
+    const plan = turn.activity?.plan;
+    const incomplete = review.failures.length || review.pending.length;
+    if (plan?.length) {
+      const closed = plan.map(step => ({...step, status: !limited && !incomplete ? "done" :
+        step.status === "active" ? "pending" : step.status}));
+      if (closed.every(step => step.status !== "done")) closed.push(FINAL_PLAN_STEPS.build);
+      if (incomplete && closed.every(step => step.status === "done")) closed.push(FINAL_PLAN_STEPS.verify);
+      if (closed.some((step, index) => step.status !== plan[index]?.status || step.text !== plan[index]?.text))
+        this.activity(turn, () => ({plan:closed}));
+    }
+    const note = [review.digest === turn.baseline && limited ? "当前源码与起始版本一致，已构建原有预览。" : "当前源码已构建，可以预览。",
+      evidenceText(review), turn.activity?.plan?.some(step => step.status !== "done") && "计划中仍有待完成的步骤。"]
+      .filter(Boolean).join("\n");
+    // Incomplete verification must never inherit an unsupported claim from the model summary.
+    const summary = incomplete && !limited ? "" : message;
+    this.finish(turn, "ready", [summary?.slice(0, 15998 - note.length), note].filter(Boolean).join("\n\n"),
+      review.snapshot.html, review.snapshot.bundle);
   }
   async finishAtLimit(turn, message) {
-    // If only the final model summary is missing, deliver the checked change with an explicit caveat.
-    // An unchanged baseline, unfinished plan, or a failing/missing check cannot qualify.
-    if (turn.changes && !turn.activity?.plan?.some(item => item.status !== "done")) {
-      const review = await this.reviewDelivery(turn, "");
-      turn.controller.signal.throwIfAborted();
-      if (review.snapshot && review.digest !== turn.baseline) {
-        const verification = review.pending.length ? "当前修改已构建，尚无通过回执的检查：" + review.pending.join("、") + "。" :
-          "当前修改已构建并通过检查。";
-        this.finish(turn, "ready", verification + "模型未完成本轮总结，请在预览中核对需求。",
-          review.snapshot.html, review.snapshot.bundle);
-        return;
-      }
+    // Finalization belongs to this same driver. The stopped model/tool is already
+    // joined, and only explicit cancellation can abort this last local validation.
+    const signal = turn.controller.signal;
+    signal.throwIfAborted();
+    const review = await this.reviewDelivery(turn, signal, true);
+    signal.throwIfAborted();
+    if (!review.snapshot) {
+      this.finish(turn, "failed", message + " 当前源码未能通过构建与验证，工作副本已保留。");
+      return;
     }
-    this.finish(turn, "failed", message);
+    this.deliverPreview(turn, review, message, true);
   }
   async close() {
     this.closing = true;

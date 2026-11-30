@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { WebAgentInbox } from "./lc-agent.mjs";
 import { componentProject } from "../../tests/fixtures/component-project.mjs";
 
 const launch = fileURLToPath(new URL("./start.mjs", import.meta.url));
@@ -63,7 +64,7 @@ async function fixture(t) {
       requests.push({message,body,anthropic});
       const next = plan.shift();
       if (next === held) { res.on("close", () => closed.add(message)); return; }
-      const item = typeof next === "function" ? next(body) : next;
+      const item = typeof next === "function" ? await next(body) : next;
       if (item && typeof item === "object" && !Array.isArray(item) && typeof item.rawStream === "string") {
         res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end(item.rawStream);
         return;
@@ -183,7 +184,7 @@ test("default engine repairs an actual syntax error, binds evidence and preserve
   assert.equal((await fetch(f.origin,{headers:{cookie}})).status,401);
   const second = f.job([body => {
     const messages = JSON.stringify(body.messages);
-    assert.match(messages,/已修复首轮页面/); assert.match(messages,/完成双轮页面/);
+    assert.match(messages,/已通过：源码/); assert.match(messages,/完成双轮页面/);
     return [tool("edit_file",{path:"index.html",old_text:"第一轮",new_text:"第二轮"}),...screens];
   }, "已更新第二轮"], {provider:"openai",model:"gpt-4.1-mini",base:{id:randomUUID(),html:fixed},prompt:"修改标题为第二轮"});
   f.checks.set(second.messageId,browserUnavailable);
@@ -233,7 +234,8 @@ test("cancellation, timeout and crash recovery enforce durable draft ownership",
   const timed = edit();
   await f.json("managed-handoff",timed);
   const timeout = await f.result(timed);
-  assert.equal(timeout.state,"failed"); assert.match(timeout.text,/上限/);
+  assert.equal(timeout.state,"ready"); assert.equal(timeout.html,disk);
+  assert.match(timeout.text,/时间上限/); assert.match(timeout.text,/待确认.*桌面浏览器、手机浏览器/);
   await until("deadline closes upstream",()=>f.closed.has(timed.messageId));
   await f.stop(); await f.boot("lc-agent");
 
@@ -372,7 +374,8 @@ test("a changed full-stack project receives one opportunity to run missing API a
   }]);
   await f.json("managed-handoff",job);
   const receipt=await f.result(job);
-  assert.equal(receipt.state,"failed"); assert.match(receipt.text,/后端接口、桌面浏览器、手机浏览器/);
+  assert.equal(receipt.state,"ready"); assert.match(receipt.text,/待确认.*后端接口、桌面浏览器、手机浏览器/);
+  assert.match(receipt.bundle.files["server.mjs"],/ok:true/);
   assert.equal(receipt.activity.checks[0].status,"done");
 });
 
@@ -562,7 +565,7 @@ test("a failed supplier call keeps a changed working copy across a restart on th
   assert.equal((await f.result(next)).html,"<p>续写成功</p>");
 });
 
-test("repeated empty summaries can deliver a changed and fully tested preview but never an unfinished one", async t => {
+test("repeated empty summaries deliver a build and accurately distinguish checks and unfinished work", async t => {
   const f=await fixture(t); await f.boot();
   const empty = ["", "", "", ""];
   const plan = status => tool("todo_write", {todos:[{content:"完成页面并检查",status}]});
@@ -583,11 +586,14 @@ test("repeated empty summaries can deliver a changed and fully tested preview bu
   const active=f.job([[plan("in_progress"),write("<h1>计划未完成</h1>"),source,...screens], ...empty]);
   f.checks.set(active.messageId,body=>({ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}));
   await f.json("managed-handoff",active);
-  assert.equal((await f.result(active)).state,"failed");
+  const unfinished = await f.result(active);
+  assert.equal(unfinished.state,"ready"); assert.equal(unfinished.html,"<h1>计划未完成</h1>");
+  assert.deepEqual(unfinished.activity.plan, [{text:"完成页面并检查",status:"pending"},{text:"构建源码并生成预览",status:"done"}]);
   const partial=f.job([[write("<h1>未测草稿</h1>")], ...empty]);
   await f.json("managed-handoff",partial);
   const end=await f.result(partial);
-  assert.equal(end.state,"failed"); assert.equal(end.html,null); assert.doesNotMatch(end.text,/余额|额度/);
+  assert.equal(end.state,"ready"); assert.equal(end.html,"<h1>未测草稿</h1>");
+  assert.match(end.text,/待确认.*桌面浏览器、手机浏览器/); assert.doesNotMatch(end.text,/余额|额度/);
   assert.equal((await f.json("preview")).html,"<h1>未测草稿</h1>");
 });
 
@@ -653,7 +659,8 @@ test("a flaky verifier cannot clear a real defect on the same bytes; a revised b
     });
     await f.json("managed-handoff",job);
     const end=await f.result(job);
-    assert.equal(end.state,changed?"ready":"failed",end.text);
+    assert.equal(end.state,"ready",end.text);
+    if (!changed) assert.match(end.text,/未通过：手机浏览器/);
     assert.match(end.text,/手机浏览器/);
     if(changed) assert.match(end.text,/尚无通过回执/);
   }
@@ -690,4 +697,292 @@ test("a provider rejecting a tool conversation gets a fresh request on the same 
   const receipt = await f.result(job);
   assert.equal(receipt.html, "<h1>活动报名</h1>");
   assert.deepEqual(receipt.activity.events.filter(e => e.status === "done").map(e => e.kind), ["write", "edit"]);
+});
+
+test("a held browser yields to the deadline, validates the committed workspace and cannot execute its next write", async t => {
+  const f = await fixture(t);
+  await f.boot("lc-agent", "2");
+  const html = "<main>本轮已保存</main>";
+  const job = f.job([[
+    tool("todo_write", {todos:[{content:"检查两种宽度",status:"in_progress"}]}),
+    write(html), screens[0], write("<main>晚到的修改</main>"),
+  ]]);
+  f.checks.set(job.messageId, () => held);
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.equal(receipt.state, "ready");
+  assert.equal(receipt.html, html);
+  assert.match(receipt.text, /时间上限/);
+  assert.match(receipt.text, /已通过：源码/);
+  assert.match(receipt.text, /待确认.*桌面浏览器、手机浏览器/);
+  assert.deepEqual(receipt.activity.plan.map(s => s.status), ["pending","done"]);
+  assert.deepEqual(receipt.activity.checks.map(c => c.kind), ["source"]);
+  await until("deadline closed check transport", () => f.closed.has(job.messageId));
+  assert.equal((await f.json("managed-handoff",job)).status,"accepted");
+  assert.deepEqual(await f.result(job), receipt);
+  assert.equal(f.requests.length, 1);
+  assert.equal((await f.json("preview")).html, html);
+});
+
+test("deadline finalization builds unchanged component source and rejects an invalid entry", async t => {
+  const f = await fixture(t);
+  await f.boot("lc-agent", "2");
+  const bundle = componentProject();
+  for (const base of [{id:randomUUID(),html:bundle.files["index.html"],bundle},
+    {id:randomUUID(),html:"<script>const =</script>"}]) {
+    const job = f.job([held], {base});
+    await f.json("managed-handoff", job);
+    const receipt = await f.result(job);
+    if (base.bundle) {
+      assert.equal(receipt.state, "ready");
+      assert.deepEqual(receipt.bundle, bundle);
+      assert.ok(receipt.html.includes("增加"));
+      assert.notEqual(receipt.html, base.html);
+      assert.match(receipt.text, /与起始版本一致/);
+      assert.match(receipt.text, /待确认.*桌面浏览器、手机浏览器/);
+    } else {
+      assert.equal(receipt.state, "failed");
+      assert.equal(receipt.html, null);
+      assert.deepEqual(receipt.activity.checks.map(c => c.code), ["syntax"]);
+    }
+  }
+  assert.equal(f.requests.length, 2);
+});
+
+test("the model sees elapsed wall time and a stale-plan reminder, and checked normal delivery closes the plan", async t => {
+  const f = await fixture(t);
+  await f.boot("lc-agent", "6");
+  let initialSeconds;
+  const plan = tool("todo_write", {todos:[
+    {content:"制作状态页面",status:"in_progress"}, {content:"检查桌面和手机",status:"pending"},
+  ]});
+  const job = f.job([body => {
+    initialSeconds = Number(body.system.match(/剩余约 (\d+) 秒/)[1]);
+    return [plan, write("<main>状态正常</main>")];
+  }, async body => {
+    assert.match(JSON.stringify(body.messages.at(-1)), /计划仍为 0\/2.*todo_write/);
+    await sleep(1100);
+    return [source,...screens];
+  }, body => {
+    const receipt = JSON.stringify(body.messages.at(-1));
+    assert.match(receipt, /计划仍为 0\/2/);
+    assert.ok(Number(receipt.match(/剩余约 (\d+) 秒/)[1]) < initialSeconds);
+    return "已制作并检查状态页面。";
+  }]);
+  f.checks.set(job.messageId, body => ({ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}));
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.deepEqual(receipt.activity.plan.map(s => s.status), ["done","done"]);
+  assert.match(receipt.text, /已通过：源码、桌面浏览器、手机浏览器/);
+  assert.equal(f.requests.length, 3);
+});
+
+test("a smaller browser scenario or an identical rewrite cannot bypass the per-viewport budget", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const html = "<button>计数</button>";
+  const scenario = {mode:"browser",viewport:"desktop",steps:[
+    {action:"click",target:"计数"},{action:"expectText",target:"已计数"},{action:"layout"},
+  ]};
+  const full = tool("check_app",scenario);
+  const job = f.job([[write(html),full,screens[0],full,write(html),full,screens[1]], body => {
+    const receipts = JSON.stringify(body.messages.at(-1));
+    assert.match(receipts, /复测需覆盖之前失败场景/);
+    assert.match(receipts, /同一份源码检查 2 次/);
+    assert.match(receipts, /读取相关源码/);
+    return "提交预览";
+  }]);
+  const observed = [];
+  f.checks.set(job.messageId, body => {
+    observed.push(body.viewport);
+    return body.viewport === "mobile"
+      ? {ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}
+      : {ok:false,code:"browser",viewport:body.viewport,passed:1,total:3,reason:"assertion"};
+  });
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.deepEqual(observed, ["desktop","desktop","mobile"]);
+  assert.equal(receipt.state, "ready");
+  assert.match(receipt.text, /已通过：源码、手机浏览器/);
+  assert.match(receipt.text, /未通过：桌面浏览器/);
+  assert.equal(receipt.activity.checks.filter(c => c.kind === "browser").length, 3);
+  assert.equal(f.requests.length, 2);
+});
+
+test("three failed attempts at one width and five overall cap actual browser dispatch across source revisions", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const [desktop,mobile] = screens;
+  const job = f.job([[
+    write("<p>A</p>"),desktop,mobile,write("<p>B</p>"),desktop,
+    write("<p>C</p>"),desktop,desktop,mobile,mobile,
+  ], body => {
+    const receipts = JSON.stringify(body.messages.at(-1));
+    assert.match(receipts, /桌面浏览器已连续 3 次未通过/);
+    assert.match(receipts, /已使用 5 次浏览器检查/);
+    return "提交当前版本";
+  }]);
+  const observed = [];
+  f.checks.set(job.messageId, body => {
+    observed.push(body.viewport);
+    return body.viewport === "mobile"
+      ? {ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}
+      : {ok:false,code:"browser",viewport:body.viewport,passed:0,total:1,reason:"overflow"};
+  });
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.deepEqual(observed, ["desktop","mobile","desktop","desktop","mobile"]);
+  assert.match(receipt.text, /未通过：桌面浏览器/);
+  assert.match(receipt.text, /已通过：源码、手机浏览器/);
+  assert.equal(receipt.html, "<p>C</p>");
+  assert.equal(f.requests.length, 2);
+});
+
+test("the final allowed model step can write a deliverable without issuing a follow-up request", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const job = f.job([...Array(47).fill([tool("list_files",{})]), [write("<main>最后一次修改</main>")]]);
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.equal(receipt.state, "ready");
+  assert.equal(receipt.html, "<main>最后一次修改</main>");
+  assert.match(receipt.text, /调用次数上限/);
+  assert.match(receipt.text, /待确认.*桌面浏览器、手机浏览器/);
+  assert.equal(f.requests.length, 48);
+  assert.equal((await f.json("managed-handoff",job)).status, "accepted");
+  assert.deepEqual(await f.result(job), receipt);
+  assert.equal(f.requests.length, 48);
+});
+
+test("repeated model turns containing only blocked browser calls hand back the working preview early", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const [desktop] = screens;
+  const job = f.job([[write("<main>项目预览</main>"), desktop, desktop], [desktop], body => {
+    assert.match(JSON.stringify(body.messages.at(-1)), /同一份源码检查 2 次/);
+    return [desktop];
+  }, "模型继续盲试"]);
+  let calls = 0;
+  f.checks.set(job.messageId, body => {
+    calls++;
+    return {ok:false,code:"browser",viewport:body.viewport,passed:0,total:1,reason:"overflow"};
+  });
+  await f.json("managed-handoff",job);
+  const receipt = await f.result(job);
+  assert.equal(receipt.state, "ready");
+  assert.equal(receipt.html, "<main>项目预览</main>");
+  assert.equal(calls, 2);
+  assert.equal(f.requests.length, 3);
+  assert.match(receipt.text, /未通过：桌面浏览器/);
+  assert.match(receipt.text, /待确认.*手机浏览器/);
+});
+
+test("explicit cancellation wins when a local final build returns after the deadline", async () => {
+  const {promise, resolve} = Promise.withResolvers();
+  const controller = new AbortController();
+  const reason = new Error("cancelled");
+  const finishing = WebAgentInbox.prototype.finishAtLimit.call({
+    reviewDelivery: () => promise,
+    finish: () => assert.fail("late failure"),
+    deliverPreview: () => assert.fail("late preview"),
+  }, {controller}, "时间上限");
+  controller.abort(reason);
+  resolve({snapshot:{html:"<p>已有内容</p>"}});
+  await assert.rejects(finishing, err => err === reason);
+});
+
+test("restoring previously failing bytes cannot clear their scenario with a layout-only check", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const original = "<button>旧版</button>";
+  const full = tool("check_app",{mode:"browser",viewport:"desktop",steps:[
+    {action:"click",target:"操作"},{action:"expectText",target:"结果"},{action:"layout"},
+  ]});
+  const job = f.job([[write(original),full,write("<button>新版</button>"),full,write(original),screens[0],screens[1]],
+    body => {
+      assert.match(JSON.stringify(body.messages.at(-1)), /复测需覆盖之前失败场景/);
+      return "提交现有预览";
+    }, "仍未修复"]);
+  const observed = [];
+  f.checks.set(job.messageId, body => {
+    observed.push(body.viewport);
+    const failure = body.html === original && body.viewport === "desktop";
+    return failure ? {ok:false,code:"browser",reason:"missing",viewport:body.viewport,passed:0,total:3}
+      : {ok:true,code:"ok",viewport:body.viewport,passed:body.steps.length,total:body.steps.length};
+  });
+  await f.json("managed-handoff",job);
+  const receipt = await f.result(job);
+  assert.deepEqual(observed, ["desktop","desktop","mobile"]);
+  assert.equal(receipt.html, original);
+  assert.match(receipt.text, /未通过：桌面浏览器/);
+  assert.match(receipt.text, /已通过：源码、手机浏览器/);
+});
+
+test("a full twelve-step plan retains each goal alongside independently attested preview progress", async t => {
+  const f = await fixture(t);
+  await f.boot("lc-agent", "2");
+  for (const complete of [false,true]) {
+    const todos = Array.from({length:12}, (_,i) => ({content:"核对栏目" + (i+1),
+      status:complete ? "completed" : i === 0 ? "in_progress" : "pending"}));
+    const job = f.job([[tool("todo_write",{todos}),write("<p>已保存</p>")],held]);
+    await f.json("managed-handoff",job);
+    const receipt = await f.result(job);
+    assert.equal(receipt.state,"ready");
+    assert.deepEqual(receipt.activity.plan.slice(0,12),todos.map(s =>
+      ({text:s.content,status:complete ? "done" : "pending"})));
+    assert.deepEqual(receipt.activity.plan[12],complete ? {text:"核对尚未通过的检查",status:"pending"} :
+      {text:"构建源码并生成预览",status:"done"});
+  }
+});
+
+test("an unavailable source parser still delivers a valid build, while fresh workspace validation remains mandatory", async t => {
+  const f = await fixture(t);
+  // Substitute only the parser worker. The agent, tree walk, bundle compiler and transport stay real.
+  const fixtureHook = join(f.root,"unavailable-checker.mjs");
+  await writeFile(fixtureHook,`
+    import workers from "node:worker_threads";
+    import {syncBuiltinESMExports} from "node:module";
+    const Worker = workers.Worker;
+    workers.Worker = class extends Worker {
+      constructor(file, options) {
+        if (String(file).endsWith("/source-check.mjs")) super("", {eval:true,execArgv:[],env:{}});
+        else super(file, options);
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  await f.boot("lc-agent","2",{env:{NODE_OPTIONS:"--import=" + fixtureHook}});
+  const bundle = componentProject();
+  const base = {id:randomUUID(),html:bundle.files["index.html"],bundle};
+  const job = f.job([[source],held],{base});
+  await f.json("managed-handoff",job);
+  const receipt = await f.result(job);
+  assert.equal(receipt.state,"ready");
+  assert.deepEqual(receipt.bundle,bundle);
+  assert.ok(receipt.html.includes("增加"));
+  assert.match(receipt.text,/待确认.*源码、桌面浏览器、手机浏览器/);
+  assert.doesNotMatch(receipt.text,/已通过：源码|未通过：源码/);
+  assert.equal(receipt.activity.checks.at(-1).code,"unavailable");
+
+  // An unchanged single-file digest cannot hide a later, unsafe adjacent file.
+  const unsafe = f.job([[source],held],{base:{id:randomUUID(),html:"<main>初始版本</main>"}});
+  await f.json("managed-handoff",unsafe);
+  await f.waitHeld(unsafe);
+  await symlink(fixtureHook, join(f.root,"workspace","unexpected-link.mjs"));
+  const rejected = await f.result(unsafe);
+  assert.equal(rejected.state,"failed");
+  assert.equal(rejected.html,null);
+  assert.equal(rejected.activity.checks.at(-1).code,"structure");
+
+  await f.stop();
+  await f.boot("lc-agent","2");
+  const cached = f.job([[source],held],{base:{id:randomUUID(),html:"<main>检查已通过</main>"}});
+  await f.json("managed-handoff",cached);
+  await f.waitHeld(cached);
+  assert.equal((await f.json("progress",cached)).activity.checks.at(-1).status,"done");
+  await symlink(fixtureHook,join(f.root,"workspace","unexpected-link.mjs"));
+  const invalidated = await f.result(cached);
+  assert.equal(invalidated.state,"failed");
+  assert.equal(invalidated.html,null);
+  assert.equal(invalidated.activity.checks.at(-1).code,"structure");
 });

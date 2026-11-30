@@ -43,3 +43,14 @@ test("source hints, browser and API diagnostics, model reasoning and tool text n
   const clean = { revision: 1, plan: [], events: [], checks };
   assert.deepEqual(sanitizeActivity({ ...clean, ...privateData, checks: checks.map(c => ({ ...c, ...privateData })) }), clean);
 });
+
+test("a full plan allows one fixed delivery step without extending author-controlled text", () => {
+  const steps = Array.from({length:MAX_PLAN_STEPS}, (_,i) => ({text:"原始步骤" + i,status:"pending"}));
+  const clean = extra => sanitizeActivity({revision:1,events:[],plan:[...steps,...extra]}).plan;
+  for (const final of [{text:"构建源码并生成预览",status:"done"},{text:"核对尚未通过的检查",status:"pending"}]) {
+    assert.deepEqual(clean([{...final,raw:"private"}]), [...steps,final]);
+  }
+  assert.deepEqual(clean([{text:"任意额外事项",status:"done"}]), steps);
+  assert.deepEqual(clean([{text:"核对尚未通过的检查",status:"done"}]), steps);
+  assert.deepEqual(clean([{text:"构建源码并生成预览",status:"done"},...steps]), steps);
+});

@@ -4,6 +4,12 @@ import { BROWSER_VIEWPORTS, parseBrowserReceipt } from "./browser-check.mjs";
 // Only deliberate public plan labels and structured file actions cross the runner boundary.
 // Conversation text, command output and tool arguments are never used as fallbacks.
 export const MAX_PLAN_STEPS = 12;
+// A full author-written plan can still record the final build or outstanding
+// verification without losing a requested step. Tool input retains its own cap.
+export const FINAL_PLAN_STEPS = Object.freeze({
+  build:Object.freeze({text:"构建源码并生成预览",status:"done"}),
+  verify:Object.freeze({text:"核对尚未通过的检查",status:"pending"}),
+});
 export const MAX_FILE_EVENTS = 32;
 export const MAX_APP_CHECKS = 12;
 const privateValue = /(?:\bBearer\s+|\b(?:sk|ghp|gho|github_pat|glpat|xox[baprs])[-_][\w-]{8,}|\bAKIA[A-Z0-9]{16}|-----BEGIN |\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]|\b[A-Za-z\d_-]{32,}\b|:\/\/)/i;
@@ -56,6 +62,11 @@ export function sanitizeActivity(value) {
   for (const step of value.plan.slice(0, MAX_PLAN_STEPS)) {
     const text = publicText(step?.text);
     if (text && ["pending", "active", "done"].includes(step.status)) plan.push({ text, status: step.status });
+  }
+  if (value.plan.length === MAX_PLAN_STEPS + 1) {
+    const last = value.plan[MAX_PLAN_STEPS];
+    const final = Object.values(FINAL_PLAN_STEPS).find(step => step.text === last?.text && step.status === last.status);
+    if (final) plan.push({...final});
   }
   const events = new Map();
   for (const event of value.events.slice(-MAX_FILE_EVENTS)) {

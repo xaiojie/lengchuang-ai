@@ -1,6 +1,10 @@
 import type { BrowserReason, BrowserViewport } from "./browser-check.mjs";
 
 export const MAX_PLAN_STEPS: number;
+export const FINAL_PLAN_STEPS: Readonly<{
+  build: Readonly<{text:string; status:"done"}>;
+  verify: Readonly<{text:string; status:"pending"}>;
+}>;
 export const MAX_FILE_EVENTS: number;
 export const MAX_APP_CHECKS: number;
 export type AppCheck = {

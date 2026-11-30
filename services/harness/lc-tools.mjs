@@ -424,12 +424,18 @@ async function search(input, ctx) {
     await worker.terminate();
   }
 }
+// Legacy single-HTML capture only looks at index.html. Every checked or
+// delivered workspace still has to satisfy the tools' whole-tree boundary.
+export function validateWorkspaceTree(workspace) {
+  walk(workspace, undefined, () => {});
+}
+
 async function check(input, ctx) {
   if (!["source","api","browser"].includes(input.mode)) throw new ToolError("未知的检查模式。");
   schema(input, input.mode === "browser" ? ["mode","viewport","steps"] : input.mode === "api" ? ["mode","cases"] : ["mode"]);
-  // runAppCheck also serves the legacy engine, whose single-HTML capture only reads index.html.
-  // Validate the whole tree here before allowing even that fast path to read the workspace.
-  walk(ctx.workspace, undefined, () => {});
+  validateWorkspaceTree(ctx.workspace);
+  const denied = input.mode === "browser" && ctx.beforeBrowser?.(input);
+  if (denied) return { content:denied, isError:true, browserLimited:true };
   let digest;
   const result = await runAppCheck(input, { workspace:ctx.workspace, token:ctx.token, messageId:ctx.messageId,
     endpoint:ctx.origin && gatewayBase(ctx.origin,ctx.projectId) + "/check", signal:ctx.signal,
@@ -440,9 +446,9 @@ async function check(input, ctx) {
   if (publicCheck) {
     const receipt = { ...publicCheck };
     delete receipt.id;
-    // An invalid scenario never reached the browser. Keep its public receipt
-    // compatible, but let the delivery review request a corrected scenario.
-    if (!await notify(ctx.signal, ctx.onCheck, receipt, digest, result.detail === "browserInput"))
+    // Invalid cases cannot establish that the project failed its business scenario.
+    const invalidScenario = result.detail === "browserInput" || (input.mode === "api" && result.detail === "input");
+    if (!await notify(ctx.signal, ctx.onCheck, receipt, digest, invalidScenario))
       throw new ToolError("检查已经运行，但回执未能保存，请重新检查当前源码。");
   }
   return { content:describeCheck(input.mode,result), isError:result.status !== "done" };
