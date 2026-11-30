@@ -1,6 +1,6 @@
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
-import { defaultSelection, isProvider, validSelection, type ModelSelection } from "@/lib/models";
+import { defaultSelection, isLaunchProvider, isProvider, validSelection, type ModelSelection } from "@/lib/models";
 import { wakeQueue } from "@/lib/runner/gateway";
 import { queuePositions } from "@/lib/runner/scheduler";
 import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
@@ -39,6 +39,7 @@ function checkReplay(original: SavedTurn, turn: Turn) {
 }
 
 async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: string, turn: Turn, selected: ModelSelection, at: string) {
+  if (!isLaunchProvider(selected.provider)) throw new ApiError(400, "此供应商已停止接受新任务，请选择 DeepSeek 或 GPT。");
   const id = crypto.randomUUID();
   const jobId = crypto.randomUUID();
   await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
@@ -177,7 +178,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         submittedTaskId = saved.jobId;
       }
       else {
-        const selected = turn.selection ?? {provider:thread.provider, model:thread.model};
+        const selected = turn.selection ?? (isLaunchProvider(thread.provider) ? {provider:thread.provider, model:thread.model} : defaultSelection);
         const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
         submittedTaskId = await saveTurn(tx, id, thread.id, turn, selected, at);
         await tx.prepare("UPDATE project_threads SET provider=?,model=?,updated_at=? WHERE id=? AND project_id=?")

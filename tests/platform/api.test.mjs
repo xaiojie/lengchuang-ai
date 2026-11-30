@@ -109,7 +109,7 @@ test("private projects, session transitions and concurrent retries on MySQL", as
   const signed = await call("/api/auth/register", { cookie: guest, body: credentials, status: 201 });
   const account = signed.cookie;
   assert.notEqual(account, guest);
-  assert.deepEqual(signed.data, { user: { email: "jane@example.org" } });
+  assert.deepEqual(signed.data, { user: { email: "jane@example.org", membershipTier: "free" } });
   assert.deepEqual((await call("/api/session", { cookie: account })).data, signed.data);
   assert.equal((await call("/api/projects", { cookie: account })).data.projects.length, 2);
   await call(path, { cookie: guest, status: 404 });
@@ -326,6 +326,13 @@ test("personal provider key is validated, encrypted, and only visible as a confi
   await call("/api/account/model",{cookie:account,body:{key}});
   const profile=(await call("/api/account/model",{cookie:account})).data;
   assert.equal(profile.account.hasKey,true);
+  assert.equal(profile.account.membershipTier,"free");
+  await call("/api/account/model",{cookie:account,body:{membershipTier:"pro"},status:400});
+  for (const tier of ["vip","pro"]) {
+    await db.prepare("UPDATE accounts SET membership_tier=? WHERE id=?").bind(tier,profile.account.id).run();
+    assert.equal((await call("/api/account/model",{cookie:account})).data.account.membershipTier,tier);
+    assert.equal((await call("/api/session",{cookie:account})).data.user.membershipTier,tier);
+  }
   assert.ok(!JSON.stringify(profile).includes(key));
   const cipher=await db.prepare("SELECT encrypted FROM model_keys").first("encrypted");
   assert.ok(typeof cipher==="string"&&!cipher.includes(key));
@@ -377,18 +384,18 @@ test("project model is selected on the first turn and each queued message retain
   const id = original.data.project.id;
   const path = "/api/projects/"+id;
   assert.equal(original.data.project.model,first.model);
-  const follow = {prompt:"加入搜索",requestId:crypto.randomUUID(),provider:"moonshotai",model:"kimi-k2.5"};
+  const follow = {prompt:"加入搜索",requestId:crypto.randomUUID(),provider:"deepseek",model:"deepseek-v4-pro"};
   await call(path+"/messages",{cookie,body:follow});
   await call(path+"/messages",{cookie,body:{prompt:"换一种颜色",requestId:crypto.randomUUID()}});
   const rows = (await db.prepare("SELECT provider,model FROM jobs WHERE project_id=? ORDER BY seq").bind(id).all()).results;
   assert.deepEqual(rows.map(row=>[row.provider,row.model]),[
-    ["openai","gpt-4.1-mini"],["moonshotai","kimi-k2.5"],["moonshotai","kimi-k2.5"],
+    ["openai","gpt-4.1-mini"],["deepseek","deepseek-v4-pro"],["deepseek","deepseek-v4-pro"],
   ]);
   await call("/api/projects",{cookie,body:first,status:201});
   await call("/api/projects",{cookie,body:{...first,provider:"zai",model:"glm-4.7"},status:409});
   await call(path+"/messages",{cookie,body:{...follow,provider:"zai",model:"glm-4.7"},status:409});
   await call(path+"/messages",{cookie,body:{...follow,model:"unlisted"},status:400});
-  assert.equal((await call(path,{cookie})).data.project.provider,"moonshotai");
+  assert.equal((await call(path,{cookie})).data.project.provider,"deepseek");
   const collision = crypto.randomUUID();
   const imported = await call("/api/projects/import",{cookie,body:{requestId:collision,html:"<h1>导入</h1>",title:"导入"},status:201});
   assert.ok(imported.data.id);
@@ -401,13 +408,15 @@ test("multiple provider keys are independent; usage and project filters are rest
     outboundService:async request=>{visited.push(new URL(request.url).host);return Response.json({data:[]});}});
   const secret="unit-multimodel-credential";
   const account=(await call("/api/auth/register",{body:{email:"owner@example.test",password:"first-account-password"},status:201})).cookie;
-  for(const provider of ["openai","moonshotai","zai"]) await call("/api/account/model",{cookie:account,body:{provider,key:secret+provider}});
-  assert.deepEqual(visited,["api.openai.com","api.moonshot.cn","open.bigmodel.cn"]);
+  for(const provider of ["openai","deepseek"]) await call("/api/account/model",{cookie:account,body:{provider,key:secret+provider}});
+  assert.deepEqual(visited,["api.openai.com","api.deepseek.com"]);
   const groups=(await call("/api/models",{cookie:account})).data.groups;
-  assert.equal(groups.find(g=>g.provider==="zai").keySource,"personal");
+  assert.deepEqual(groups.map(g=>g.provider),["deepseek","openai"]);
+  assert.equal(groups.find(g=>g.provider==="deepseek").keySource,"personal");
+  await call("/api/account/model",{cookie:account,body:{provider:"zai",key:secret},status:400});
   await call("/api/account/model",{cookie:account,body:{remove:"openai"}});
   assert.equal((await call("/api/models",{cookie:account})).data.groups.find(g=>g.provider==="openai").keySource,"platform");
-  assert.deepEqual(new Set((await call("/api/account/model",{cookie:account})).data.account.keyProviders),new Set(["moonshotai","zai"]));
+  assert.deepEqual(new Set((await call("/api/account/model",{cookie:account})).data.account.keyProviders),new Set(["deepseek"]));
   const id=(await call("/api/projects",{cookie:account,body:{prompt:"用量验收",requestId:"usage-project"},status:201})).data.project.id;
   await db.prepare("INSERT INTO model_usage(id,project_id,provider,model,key_source,status,input_tokens,output_tokens,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
     .bind(crypto.randomUUID(),id,"zai","glm-4.7","personal","success",null,0,new Date().toISOString()).run();

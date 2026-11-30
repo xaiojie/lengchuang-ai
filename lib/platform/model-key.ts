@@ -1,5 +1,5 @@
 import type { PlatformDatabase } from "@/db";
-import { isProvider, type Provider } from "@/lib/models";
+import { isLaunchProvider, isProvider, type Provider } from "@/lib/models";
 import { ApiError } from "./http";
 import { requestTokenHash } from "./sessions";
 
@@ -46,14 +46,14 @@ export async function accountInfo(db: PlatformDatabase, request: Request) {
   if (!token) return null;
   const account = await db
     .prepare(
-      `SELECT a.id, a.email, a.display_name AS displayName, a.created_at AS createdAt
+      `SELECT a.id, a.email, a.display_name AS displayName, a.membership_tier AS membershipTier, a.created_at AS createdAt
          FROM sessions s
          JOIN owners o ON o.id = s.owner_id
          JOIN accounts a ON a.id = o.account_id
         WHERE s.token_hash = ? AND s.expires_at > ?`,
     )
     .bind(token, Date.now())
-    .first<{ id: string; email: string; displayName: string | null; createdAt: string }>();
+    .first<{ id: string; email: string; displayName: string | null; membershipTier: "free" | "vip" | "pro"; createdAt: string }>();
   if (!account) return null;
   const keys = await db
     .prepare("SELECT provider FROM model_keys WHERE identity = ?")
@@ -81,7 +81,7 @@ export async function changeAccount(db: PlatformDatabase, request: Request, data
     return;
   }
   const provider = data.provider === undefined ? "deepseek" : data.provider;
-  if (!isProvider(provider)) throw new ApiError(400, "不支持的模型供应商。");
+  if (!isLaunchProvider(provider)) throw new ApiError(400, "不支持的模型供应商。");
   if (typeof data.key !== "string" || !data.key.trim()) throw new ApiError(400, `请填写 ${PROVIDER_LABELS[provider]} 的 API Key。`);
   const key = data.key.trim();
   if (key.length > 512 || /[^!-~]/.test(key)) throw new ApiError(400, "密钥格式有误，请重新输入。");

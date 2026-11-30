@@ -1,5 +1,6 @@
 "use client";
 
+import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import Link from "next/link";
 import {
   ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, CircleAlert,
@@ -8,7 +9,7 @@ import {
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, errorText } from "@/lib/browser-api";
 import { keySettingsLink } from "@/lib/destination";
-import { defaultSelection, modelGroups, type Provider } from "@/lib/models";
+import { defaultSelection, launchGroups, isLaunchProvider, type Provider } from "@/lib/models";
 import { ProfilePreferences } from "./ProfilePreferences";
 import { AccountLink } from "./AccountDialog";
 import { UsageRecords } from "./UsageRecords";
@@ -20,6 +21,7 @@ type Account = {
   displayName: string | null;
   createdAt: string;
   keyProviders: Provider[];
+  membershipTier: MembershipTier;
 };
 type Counts = { projects: number | string; published: number | string; bytes: number | string };
 type Profile = { account: Account | null; counts?: Counts };
@@ -87,7 +89,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
-  const [provider, setProvider] = useState(initialProvider ?? defaultSelection.provider);
+  const [provider, setProvider] = useState<Provider>(isLaunchProvider(initialProvider) ? initialProvider : defaultSelection.provider);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<"identity" | "verify" | "remove" | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
@@ -95,8 +97,8 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const account = info?.account;
   const displayName = account?.displayName || account?.email.split("@")[0] || "";
   const registrationTime = Date.parse(account?.createdAt ?? "");
-  const providers = account?.keyProviders ?? [];
-  const group = modelGroups.find(item => item.provider === provider)!;
+  const providers: Provider[] = (account?.keyProviders ?? []).filter(isLaunchProvider);
+  const group = launchGroups.find(item => item.provider === provider)!;
   const hasKey = providers.includes(provider);
   const accountReturn = hash === "#usage" ? "/workspace?view=profile#usage"
     : initialProvider || hash === "#keys" ? keySettingsLink(initialProvider) : "/workspace?view=profile";
@@ -195,7 +197,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
               <div className="profile-person">
                 <span className="profile-avatar" aria-hidden="true">{Array.from(displayName)[0]?.toUpperCase()}</span>
                 <div className="profile-person-text">
-                  <h2>{displayName}</h2>
+                  <h2>{displayName} <MembershipBadge tier={account.membershipTier} /></h2>
                   <p>{account.email}</p>
                 </div>
               </div>
@@ -222,14 +224,15 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
           </div>
 
           <div className="profile-settings">
-            <section className="profile-panel profile-keys" id="keys" aria-labelledby="profile-keys-heading">
+            <details className="profile-panel profile-keys" id="keys" open={hash === "#keys" || Boolean(initialProvider)}>
+              <summary>高级设置 · 模型服务</summary>
               <header className="profile-section-head">
                 <h2 id="profile-keys-heading"><span className="profile-icon"><KeyRound size={18} aria-hidden="true" /></span>模型密钥</h2>
-                <span className="profile-key-count">已配置 <b>{providers.length}</b> / {modelGroups.length}</span>
+                <span className="profile-key-count">已配置 <b>{providers.length}</b> / {launchGroups.length}</span>
               </header>
-              <p className="profile-description">调用时优先使用个人密钥，费用由对应供应商结算。</p>
+              <p className="profile-description">默认使用棱创AI平台模型。保存个人密钥后，此供应商改由你的账户结算；移除后恢复平台模型。</p>
               <div className="profile-providers" role="group" aria-label="密钥供应商">
-                {modelGroups.map(item => {
+                {launchGroups.map(item => {
                   const configured = providers.includes(item.provider);
                   return (
                     <button type="button" key={item.provider} aria-pressed={provider === item.provider} disabled={Boolean(busy)}
@@ -257,7 +260,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
                 </div>
               </form>
               {message?.area === "keys" && <Feedback message={message} />}
-            </section>
+            </details>
             <ProfilePreferences />
           </div>
 

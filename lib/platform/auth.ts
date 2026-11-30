@@ -74,16 +74,18 @@ export async function authenticate(db: PlatformDatabase, request: Request, mode:
   }
   await limitAttempts(db, request, email);
   let accountId: string;
+  let membershipTier = "free";
   let passwordHash: string | undefined;
   if (mode === "register") {
     accountId = crypto.randomUUID();
     passwordHash = await hashPassword(password);
   } else {
-    const account = await db.prepare("SELECT id, password_hash AS passwordHash FROM accounts WHERE email = ?")
-      .bind(email).first<{ id: string; passwordHash: string }>();
+    const account = await db.prepare("SELECT id, password_hash AS passwordHash, membership_tier AS membershipTier FROM accounts WHERE email = ?")
+      .bind(email).first<{ id: string; passwordHash: string; membershipTier: string }>();
     const verified = await matchesPassword(password, account?.passwordHash ?? dummyHash);
     if (!account || !verified) throw new ApiError(401, "邮箱或密码有误。");
     accountId = account.id;
+    membershipTier = account.membershipTier;
   }
   const [oldToken, session] = await Promise.all([requestTokenHash(request), makeSession(request)]);
   await db.transaction(async (tx) => {
@@ -113,7 +115,7 @@ export async function authenticate(db: PlatformDatabase, request: Request, mode:
     await tx.prepare("INSERT INTO sessions (token_hash, owner_id, expires_at) VALUES (?, ?, ?)")
       .bind(session.tokenHash, accountId, session.expiresAt).run();
   });
-  return reply({ user: { email } }, mode === "register" ? 201 : 200, session.cookie);
+  return reply({ user: { email, membershipTier } }, mode === "register" ? 201 : 200, session.cookie);
 }
 
 export async function logout(db: PlatformDatabase, request: Request) {

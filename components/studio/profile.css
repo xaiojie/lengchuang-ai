@@ -394,3 +394,5 @@
   .profile-title-actions .profile-jump > svg { display: none; }
   .profile-providers button { grid-template-columns: 1fr; }
 }
+.profile-keys > summary { cursor: pointer; font-weight: 600; }
+.profile-keys[open] > summary { margin-bottom: 18px; }

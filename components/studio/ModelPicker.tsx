@@ -1,10 +1,11 @@
 "use client";
 
-import { Check, ChevronDown, CircuitBoard } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "@/lib/browser-api";
-import { keySettingsLink } from "@/lib/destination";
-import { defaultSelection, isProvider, modelGroups, validSelection, type ModelSelection, type Provider } from "@/lib/models";
+import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
+import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
+import { defaultSelection, isLaunchProvider, launchGroups, validSelection, type ModelSelection, type Provider } from "@/lib/models";
 
 type CatalogGroup = {
   provider: Provider;
@@ -13,7 +14,7 @@ type CatalogGroup = {
   keySource?: "personal" | "platform" | null;
 };
 type Catalog = { groups: CatalogGroup[]; default: ModelSelection };
-const initialCatalog: Catalog = { groups: modelGroups, default: defaultSelection };
+const initialCatalog: Catalog = { groups: launchGroups, default: defaultSelection };
 
 export function useModelCatalog() {
   const [catalog, setCatalog] = useState(initialCatalog);
@@ -37,13 +38,18 @@ export function readModelChoice(value: string): ModelSelection | null {
   if (split < 1) return null;
   const provider = value.slice(0, split);
   const model = value.slice(split + 1);
-  return isProvider(provider) && validSelection(provider, model) ? { provider, model } : null;
+  return isLaunchProvider(provider) && validSelection(provider, model) ? { provider, model } : null;
+}
+
+function ModelIcon({ provider }: { provider: Provider }) {
+  const Icon = provider === "openai" ? OpenAIIcon : DeepSeekIcon;
+  return <Icon className="model-icon" size={17} aria-hidden="true" />;
 }
 
 function sourceLabel(source: CatalogGroup["keySource"]) {
   if (source === "personal") return "个人密钥";
-  if (source === "platform") return "平台密钥";
-  if (source === null) return "需要密钥";
+  if (source === "platform") return "棱创AI平台";
+  if (source === null) return "平台暂不可用";
   return "配置待查";
 }
 
@@ -72,14 +78,13 @@ function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement) {
   menu.style.top = Math.max(top + edge, Math.min(menuTop, top + height - edge - menu.offsetHeight)) + "px";
 }
 
-export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false, separateKeys = false }: {
+export function ModelPicker({ catalog, value, onChange, label = "生成模型", native = false, disabled = false }: {
   catalog: ReturnType<typeof useModelCatalog>;
   value: ModelSelection;
   onChange: (selection: ModelSelection) => void;
   label?: string;
   native?: boolean;
   disabled?: boolean;
-  separateKeys?: boolean;
 }) {
   const enhanced = useSyncExternalStore(subscribeToBrowser, canUseMenu, nativeOnServer);
   const id = useId();
@@ -200,7 +205,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
 
   return <div className="model-picker" data-key-source={source === null ? "missing" : source ?? "unknown"}>
     <span className="model-native" hidden={enhanced}>
-      <CircuitBoard className="model-icon" size={15} aria-hidden="true" />
+      <ModelIcon provider={value.provider} />
       <select disabled={disabled} aria-label={enhanced ? undefined : label} name={native ? "modelChoice" : undefined}
         value={code} onChange={event => {
           const chosen = readModelChoice(event.target.value);
@@ -219,7 +224,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
         trigger.current?.focus({ preventScroll: true });
         setActive(open ? null : selected?.code ?? choices[0]?.code ?? null);
       }}>
-      <CircuitBoard className="model-icon" size={15} aria-hidden="true" />
+      <ModelIcon provider={value.provider} />
       <span className="model-value" id={id + "-value"}>{selected?.name ?? value.model}</span>
       <ChevronDown className="model-chevron" size={13} aria-hidden="true" />
     </button>}
@@ -235,14 +240,12 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
           data-active={choice === highlighted} onPointerMove={event => {
             if (event.pointerType === "mouse") setActive(choice.code);
           }} onMouseDown={event => event.preventDefault()} onClick={() => choose(choice)}>
-          <span>{choice.name}</span>
+          <span className="model-option-label"><ModelIcon provider={choice.provider} />{choice.name}</span>
           {code === choice.code && <Check size={15} aria-hidden="true" />}
         </button>)}
       </div>)}
     </div>}
-    {source === null ? <a id={id + "-status"} href={keySettingsLink(value.provider)} className="model-readiness"
-      target={separateKeys ? "_blank" : undefined} rel={separateKeys ? "noreferrer" : undefined}>配置密钥</a>
-      : <span id={id + "-status"} className="model-readiness">{status}</span>}
+    <span id={id + "-status"} className="model-readiness">{status}</span>
     {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} /></>}
   </div>;
 }

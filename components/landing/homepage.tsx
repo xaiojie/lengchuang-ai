@@ -29,9 +29,10 @@ import { BrandMark } from "@/components/BrandMark";
 import { ShowcaseGallery } from "./gallery";
 import { OrbitBackdrop, ReadingRail } from "./orbit";
 import { WorkbenchTour } from "./workbench-tour";
+import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import { HowItWorks, MarketingDetails, marketingLinks } from "./sections";
 
-type SessionUser = { email: string };
+type SessionUser = { email: string; membershipTier?: MembershipTier };
 type Session = { user: SessionUser | null };
 
 function Brand() {
@@ -128,7 +129,7 @@ function Header({
           </button>
           {user ? (
             <a href="/workspace" className="mk-join">
-              我的工作台 <ArrowUpRight size={15} />
+              {user.membershipTier && <MembershipBadge tier={user.membershipTier} />} 我的工作台 <ArrowUpRight size={15} />
             </a>
           ) : (
             <>

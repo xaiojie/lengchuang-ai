@@ -155,3 +155,4 @@
   .model-menu .model-option { min-height: 40px; }
   .model-picker a.model-readiness { min-height: 28px; }
 }
+.model-option-label { display: inline-flex; align-items: center; gap: 9px; }

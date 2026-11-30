@@ -1,10 +1,11 @@
-import { ChevronRight, KeyRound, LockKeyhole, X } from "lucide-react";
-import { useId, useLayoutEffect, useRef } from "react";
+import { ChevronRight, Coins, LockKeyhole, X } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { BrandMark } from "@/components/BrandMark";
-import { keySettingsLink } from "@/lib/destination";
 import "./pricing-dialog.css";
 
-export function PricingDialog({ onClose }: { onClose: () => void }) {
+export function PricingDialog({ initialView = "plans", onClose }: { initialView?: "plans" | "credits"; onClose: () => void }) {
+  const [view, setView] = useState(initialView);
+  const [amount, setAmount] = useState(10);
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const backdropPress = useRef(false);
@@ -52,13 +53,25 @@ export function PricingDialog({ onClose }: { onClose: () => void }) {
     >
       <div className="ws-pricing-sheet">
         <header className="ws-pricing-header">
-          <h2 id={titleId}>购买方案</h2>
-          <button ref={closeButton} type="button" aria-label="关闭购买弹窗" onClick={onClose}>
+          <h2 id={titleId}>{view === "credits" ? "积分充值" : "购买方案"}</h2>
+          <button ref={closeButton} type="button" aria-label={view === "credits" ? "关闭充值弹窗" : "关闭购买弹窗"} onClick={onClose}>
             <X size={19} aria-hidden="true" />
           </button>
         </header>
 
-        <div className="ws-pricing-ticket">
+        {view === "credits" ? <>
+          <p id={statusId}>积分用于平台 DeepSeek 和 GPT 的模型调用。</p>
+          <fieldset className="lc-topup-amounts">
+            <legend>充值金额</legend>
+            {[10, 30, 100].map(yuan => <label key={yuan}>
+              <input type="radio" name="topup-amount" value={yuan} checked={amount === yuan} onChange={() => setAmount(yuan)} />
+              <b>¥{yuan}</b><span>{(yuan * 100).toLocaleString("zh-CN")} 积分</span>
+            </label>)}
+          </fieldset>
+          <p className="lc-topup-note">支付尚未开放，选择金额仅用于预览。</p>
+          <footer className="ws-pricing-actions"><button className="ws-pricing-return" onClick={onClose}>关闭</button>
+            <button className="ws-pricing-purchase" disabled><LockKeyhole size={15} />支付待开放</button></footer>
+        </> : <><div className="ws-pricing-ticket">
           <p id={statusId}>
             <span>方案与价格</span>
             <strong>免费版、个人版、专业版</strong>
@@ -73,21 +86,18 @@ export function PricingDialog({ onClose }: { onClose: () => void }) {
           <ChevronRight size={17} aria-hidden="true" />
         </a>
 
-        <a className="ws-pricing-keys" href={keySettingsLink()} onClick={onClose}>
-          <span className="ws-pricing-key-icon"><KeyRound size={18} aria-hidden="true" /></span>
-          <span>
-            <strong>管理个人模型密钥</strong>
-            <small>使用个人密钥时，模型费用由供应商结算。</small>
-          </span>
+        <button type="button" className="ws-pricing-keys lc-topup-entry" onClick={() => setView("credits")}>
+          <span className="ws-pricing-key-icon"><Coins size={18} aria-hidden="true" /></span>
+          <span><strong>积分充值</strong><small>查看平台模型积分与充值金额</small></span>
           <ChevronRight size={17} aria-hidden="true" />
-        </a>
+        </button>
 
         <footer className="ws-pricing-actions">
           <button className="ws-pricing-return" type="button" onClick={onClose}>返回工作台</button>
           <button className="ws-pricing-purchase" type="button" disabled>
             <LockKeyhole size={15} aria-hidden="true" /> 暂未开放购买
           </button>
-        </footer>
+        </footer></>}
       </div>
     </dialog>
   );

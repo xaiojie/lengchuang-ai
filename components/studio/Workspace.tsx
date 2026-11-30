@@ -36,13 +36,15 @@ import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
+import type { MembershipTier } from "@/components/MembershipBadge";
+import { isLaunchProvider } from "@/lib/models";
 import { PricingDialog } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
 import "./workspace-activity.css";
 
-type User = { email: string };
+type User = { email: string; membershipTier?: MembershipTier };
 const suggestions = [
   {
     title: "做一个公司官网",
@@ -104,7 +106,7 @@ export function Workspace({
   const [tool, setTool] = useState<Tool | null>(null),
     [previewState, setPreviewState] = useState<{ scope: string; version: string | null }>({ scope: "", version: null }),
     [toolsOpen, setToolsOpen] = useState(false),
-    [showPricing, setShowPricing] = useState(false),
+    [showPricing, setShowPricing] = useState<"plans" | "credits" | null>(null),
     [drawer, setDrawer] = useState(false);
   const { theme, setTheme } = useBrandTheme();
   const [color, setColor] = usePreference("lc-studio-color", "indigo");
@@ -248,7 +250,7 @@ export function Workspace({
       router.push(fallback ? "/workspace/" + encodeURIComponent(fallback.id) : "/workspace");
     }
   }, [projects, projectId, router]);
-  const model = readModelChoice(choice) ?? detail?.thread ?? catalog.default;
+  const model = readModelChoice(choice) ?? (isLaunchProvider(detail?.thread?.provider) ? detail!.thread : catalog.default);
   function selectModel(selection: ModelSelection) { setChoice(selection.provider + ":" + selection.model); }
   const appearance: Appearance = {
     theme,
@@ -430,7 +432,7 @@ export function Workspace({
             <FolderGit2 size={16} /> 源码
           </button>
         )}
-        <ModelPicker disabled={sending} separateKeys={Boolean(projectId)} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
+        <ModelPicker disabled={sending} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
         <button
           className="ws-submit"
           type="submit"
@@ -461,6 +463,8 @@ export function Workspace({
         onRenameProject={handleRenameProject}
         onRequestDeleteProject={setDeleteTarget}
         user={user}
+        membershipTier={user?.membershipTier ?? null}
+        onRecharge={() => setShowPricing("credits")}
         name={name}
         appearance={appearance}
         onAppearance={manageAppearance}
@@ -468,7 +472,7 @@ export function Workspace({
         onOpen={setDrawer}
         collapsed={collapsed}
         onCollapse={() => setFold(String(!collapsed))}
-        onOpenPricing={() => setShowPricing(true)}
+        onOpenPricing={() => setShowPricing("plans")}
         divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
         onLogout={() => {
           clearThreadDataCache();
@@ -492,7 +496,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing(true)} />
+          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing("plans")} />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <h1>我的项目</h1>
@@ -683,7 +687,7 @@ export function Workspace({
         void refreshProjectsList().catch(() => {});
         router.push("/workspace/" + encodeURIComponent(newId));
       }} />}
-      {showPricing && <PricingDialog onClose={() => setShowPricing(false)} />}
+      {showPricing && <PricingDialog initialView={showPricing} onClose={() => setShowPricing(null)} />}
       {renameTarget && (
         <RenameProjectDialog
           project={renameTarget}

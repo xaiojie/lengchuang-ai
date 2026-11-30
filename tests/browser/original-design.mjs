@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { chromium } from "playwright-core";
 import { chooseModel, modelPicker } from "../workspace-controls.mjs";
 
-const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url)));
+const groups = JSON.parse(await readFile(new URL("../../services/harness/models.json", import.meta.url))).filter(g => ["deepseek","openai"].includes(g.provider));
 const first = groups[0];
 const alt = groups[1];
 const projectId = "8d5b9468-ab22-4cd0-88b7-0dfaaa31af0c";
@@ -45,7 +45,7 @@ async function setup(t, options = {}) {
     };
     const ok = body => route.fulfill({json:body});
     if (path === "/api/models") return ok({default:defaultModel,groups:groups.map((group,i) => ({...group,keySource:configured.has(group.provider) ? "personal" : i === 0 ? "platform":null}))});
-    if (path === "/api/session") return ok({user:{email:"studio-ui@example.invalid"}});
+    if (path === "/api/session") return ok({user:{email:"studio-ui@example.invalid",membershipTier:"vip"}});
     if (path === "/api/projects" && !post) return ok({projects:[project]});
     if (path === "/api/projects" && post) { calls.created.push(post); return ok({project}); }
     if (path === "/api/projects/"+projectId) { calls.details++; return ok(detail()); }
@@ -62,7 +62,7 @@ async function setup(t, options = {}) {
       if (post.remove) configured.delete(post.remove);
       return ok({saved:true});
     }
-    if (path === "/api/account/model") return ok({account:{id:"a",email:"studio-ui@example.invalid",createdAt:when,displayName:"阿禾",keyProviders:[...configured]},counts:{projects:1,published:0,bytes:20}});
+    if (path === "/api/account/model") return ok({account:{id:"a",email:"studio-ui@example.invalid",createdAt:when,displayName:"阿禾",membershipTier:"vip",keyProviders:[...configured]},counts:{projects:1,published:0,bytes:20}});
     if (path === "/api/account/usage") {
       const next = url.searchParams.has("cursor");
       return ok({usage:[{id:next?"u2":"u1",projectId,projectTitle:project.title,...altModel,keySource:"personal",status:next?"failure":"success",
@@ -98,7 +98,7 @@ test("classic landing keeps its centred brief, orbit, twelve gallery cases and c
   assert.deepEqual(order,["how","cases","workbench","services","about","tutorials","pricing"]);
   await chooseModel(page,"生成模型",encoded(altModel));
   assert.equal(await page.locator('input[name="provider"]').inputValue(),altModel.provider);
-  assert.match(await page.locator(".model-readiness").first().textContent(),/配置密钥/);
+  assert.match(await page.locator(".model-readiness").first().textContent(),/平台暂不可用/);
   await page.goto(base+"/login");
   await page.getByRole("link",{name:"返回首页"}).click();
   await page.waitForFunction(expected => document.querySelector('select[name="modelChoice"]')?.value === expected, encoded(altModel));
@@ -310,4 +310,34 @@ test("the branded model list fits a phone and supports keyboard selection withou
   await picker.press("ArrowDown"); await picker.press("Home"); await picker.press("Escape");
   assert.equal(await picker.getAttribute("value"),last.provider+":"+last.models.at(-1).id);
   assert.equal(calls.created.length,0);
+});
+
+test("pricing and workspace show the same non-paying recharge preview and model badges", async t => {
+  const {page} = await setup(t);
+  for (const [path, width] of [["/#pricing",390],["/workspace",1280]]) {
+    await page.setViewportSize({width,height:820});
+    await page.goto(base+path);
+    if (path.startsWith("/#")) {
+      assert.deepEqual(await page.locator("#pricing [data-tier]").allTextContents(), ["免费","VIP","Pro"]);
+      assert.equal(await page.locator("#pricing a[href*='#keys']").count(),0);
+    }
+    const open = page.getByRole("button",{name:"积分充值",exact:true});
+    await open.click();
+    const sheet=page.getByRole("dialog",{name:"积分充值"});
+    await sheet.getByRole("radio",{name:/¥30/}).check();
+    assert.ok(await sheet.getByRole("radio",{name:/3,000 积分/}).isChecked());
+    assert.ok(await sheet.getByRole("button",{name:"支付待开放"}).isDisabled());
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({state:"hidden"});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }
+  await page.getByRole("combobox",{name:"生成模型"}).click();
+  const options=page.getByRole("listbox",{name:"生成模型"}).getByRole("option");
+  assert.equal(await options.count(),3);
+  assert.equal(await options.locator("svg.model-icon").count(),3);
+  await page.goto(base+"/workspace?view=profile");
+  await page.locator(".profile-person [data-tier=vip]").waitFor();
+  assert.equal(await page.locator("#profile-key").isVisible(),false);
+  await page.locator("#keys summary").click();
+  assert.equal(await page.locator("#profile-key").isVisible(),true);
 });

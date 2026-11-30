@@ -50,6 +50,7 @@ export async function makeSession(request: Request) {
 interface Visitor {
   ownerId: string;
   email: string | null;
+  membershipTier?: string | null;
   tokenHash: string;
   cookie?: string;
 }
@@ -59,11 +60,11 @@ export async function ensureVisitor(db: PlatformDatabase, request: Request): Pro
   const now = Date.now();
   if (current) {
     const visitor = await db.prepare(`
-      SELECT o.id AS ownerId, a.email
+      SELECT o.id AS ownerId, a.email, a.membership_tier AS membershipTier
         FROM sessions s JOIN owners o ON o.id = s.owner_id
         LEFT JOIN accounts a ON a.id = o.account_id
        WHERE s.token_hash = ? AND s.expires_at > ?`)
-      .bind(current, now).first<{ ownerId: string; email: string | null }>();
+      .bind(current, now).first<{ ownerId: string; email: string | null; membershipTier: string | null }>();
     if (visitor) return { ...visitor, tokenHash: current };
   }
   const ownerId = crypto.randomUUID();

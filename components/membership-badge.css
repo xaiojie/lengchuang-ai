@@ -1,0 +1,13 @@
+.lc-member-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .25em;
+  padding: .2em .55em;
+  border-radius: 1em;
+  vertical-align: middle;
+  font: 650 11px/1.3 system-ui, sans-serif;
+  color: #3b495b;
+  background: #e7edf2;
+}
+.lc-member-badge[data-tier="vip"] { color: #71400a; background: #ffe4ac; }
+.lc-member-badge[data-tier="pro"] { color: #513287; background: #e8ddff; }

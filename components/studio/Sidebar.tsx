@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import { AccountLink } from "./AccountDialog";
 import { validDestination } from "@/lib/destination";
 import { BrandMark } from "@/components/BrandMark";
@@ -19,7 +20,7 @@ import {
   Folders,
   Globe,
   Grid2X2,
-  KeyRound,
+  Coins,
   LogOut,
   Menu,
   MessageCircle,
@@ -62,7 +63,7 @@ export function Sidebar({
   onLogout,
   collapsed,
   onCollapse,
-  onOpenPricing,
+  onOpenPricing, onRecharge, membershipTier,
   divider,
   open,
   onOpen,
@@ -84,6 +85,8 @@ export function Sidebar({
   collapsed: boolean;
   onCollapse: () => void;
   onOpenPricing: () => void;
+  onRecharge: () => void;
+  membershipTier: MembershipTier | null;
   divider: ReactNode;
   open: boolean;
   onOpen: (v: boolean) => void;
@@ -458,6 +461,9 @@ export function Sidebar({
             </span>
             <ChevronRight size={14} />
           </button>
+          <button className="ws-price-link" title="积分充值" aria-label="积分充值" aria-haspopup="dialog" onClick={onRecharge}>
+            <span className="ws-tile"><Coins size={17} /></span><span>积分充值</span><ChevronRight size={14} />
+          </button>
           {accountReturn && (
             <div className="ws-account-menu">
               <strong>{label}</strong>
@@ -465,10 +471,6 @@ export function Sidebar({
               <Link href="/workspace?view=profile" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
                 <CircleUserRound />
                 个人中心
-              </Link>
-              <Link href="/workspace?view=profile#keys" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
-                <KeyRound />
-                模型密钥
               </Link>
               <button className="ws-account-item" aria-haspopup="dialog" onClick={() => {
                 accountButton.current?.focus({preventScroll: true});
@@ -548,7 +550,7 @@ export function Sidebar({
             <span className="ws-avatar">{label.slice(0, 1).toUpperCase()}</span>
             <span>
               {label}
-              <small>{user ? "已登录" : "访客体验"}</small>
+              <small>{user && membershipTier ? <MembershipBadge tier={membershipTier} /> : user ? "已登录" : "访客体验"}</small>
             </span>
             <ChevronsUpDown size={14} />
           </button>

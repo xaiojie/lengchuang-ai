@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { MembershipBadge } from "@/components/MembershipBadge";
+import { PricingDialog } from "@/components/studio/PricingDialog";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -160,12 +163,13 @@ const guides = [
   },
 ];
 const plans = [
-  { name: "免费版", price: 0, icon: Layers3, description: "做出第一个应用，分享给朋友试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
-  { name: "个人版", price: 29, icon: Sparkles, description: "持续迭代自己的项目，长期发布作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
-  { name: "专业版", price: 99, icon: Wallet, description: "同时开发多个应用，托管更多作品。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
+  { name: "免费版", tier: "free", price: 0, icon: Layers3, description: "做出第一个应用，分享给朋友试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
+  { name: "个人版", tier: "vip", price: 29, icon: Sparkles, description: "持续迭代自己的项目，长期发布作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
+  { name: "专业版", tier: "pro", price: 99, icon: Wallet, description: "同时开发多个应用，托管更多作品。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
 ] as const;
 
 export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
+  const [recharge, setRecharge] = useState(false);
   return (
     <>
       <section className="mk-section mk-services" id="services">
@@ -259,13 +263,13 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           <Chapter code="07 / PRICING" title="价格与用量" />
           <div className="mk-split-head">
             <h2 className="mk-heading">会员方案<span>与价格</span></h2>
-            <p>试运营方案预览，付费订阅与充值尚未开放。<br />各档均支持自带模型密钥、实时预览和下载完整源码。</p>
+            <p>试运营方案预览，付费订阅与充值尚未开放。<br />默认使用棱创AI平台的 DeepSeek 或 GPT，支持实时预览和源码下载。</p>
           </div>
           <div className="mk-plans">
-            {plans.map(({ name, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => (
+            {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => (
               <article key={name}>
                 <Icon aria-hidden="true" />
-                <h3>{name}</h3>
+                <h3>{name} <MembershipBadge tier={tier} /></h3>
                 <strong>¥{price}<small> / 月</small></strong>
                 <p>{description}</p>
                 <ul>
@@ -279,8 +283,9 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           </div>
           <div className="mk-credit-note">
             <h3>模型积分怎么用？</h3>
-            <p>计划按 1 元兑换 100 积分。使用平台提供的 DeepSeek 或 GPT 时，按模型和实际用量扣积分。使用自己的 API Key 时，由模型供应商结算，云端生成仍占用方案时长。</p>
-            <a className="mk-text-link" href="/workspace?view=profile#keys">管理模型密钥 <ArrowRight size={15} /></a>
+            <p>计划按 1 元兑换 100 积分。使用平台提供的 DeepSeek 或 GPT 时，按模型和实际用量扣积分。</p>
+            <button type="button" className="mk-text-link" aria-haspopup="dialog" onClick={() => setRecharge(true)}>积分充值 <ArrowRight size={15} /></button>
+            {recharge && <PricingDialog initialView="credits" onClose={() => setRecharge(false)} />}
           </div>
         </div>
       </section>

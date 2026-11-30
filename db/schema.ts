@@ -14,6 +14,7 @@ export const accounts = mysqlTable("accounts", {
   id: id("id").primaryKey(),
   email: varchar("email", { length: 254 }).notNull().unique(),
   displayName: varchar("display_name", { length: 128 }),
+  membershipTier: varchar("membership_tier", { length: 16 }).notNull().default("free"),
   passwordHash: varchar("password_hash", { length: 255 }).notNull(),
   createdAt: time("created_at").notNull(),
 });
