@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Save,
   SlidersHorizontal,
+  Terminal,
 } from "lucide-react";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { modelGroups, type ModelSelection } from "@/lib/models";
@@ -25,16 +26,18 @@ import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
 import { bundleDataAccess, normalizeBundle, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
 import { AppFrame, TrialFrame, type TrialFailure } from "./AppFrame";
+import { SandboxCodePane, SandboxPreviewPane, SandboxTerminalPane } from "./SandboxTools";
 import { threadQuery, useTabDraft, type Versions } from "./thread-state";
 import { useVersionPreview } from "./useVersionPreview";
 
-export type Tool = "preview" | "publish" | "code" | "activity" | "history" | "settings";
+export type Tool = "preview" | "publish" | "code" | "terminal" | "activity" | "history" | "settings";
 const tools = [
   ["preview", "应用预览", Monitor],
-  ["publish", "发布", Rocket],
   ["code", "源码", Code2],
-  ["activity", "运行状态", Activity],
+  ["terminal", "终端日志", Terminal],
+  ["publish", "发布", Rocket],
   ["history", "版本历史", History],
+  ["activity", "运行状态", Activity],
   ["settings", "会话设置", SlidersHorizontal],
 ] as const;
 
@@ -116,6 +119,10 @@ export function ProjectTools({
   setSize,
   model,
   signedIn,
+  sandboxMode,
+  sandboxPreviewUrl,
+  onSandboxPreviewUrl,
+  focusFile,
 }: {
   id: string;
   threadId: string;
@@ -141,6 +148,10 @@ export function ProjectTools({
   setSize: (v: string) => void;
   model: ModelSelection;
   signedIn: boolean;
+  sandboxMode?: boolean;
+  sandboxPreviewUrl?: string | null;
+  onSandboxPreviewUrl?: (url: string | null) => void;
+  focusFile?: string | null;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [file, setFile] = useState("index.html");
@@ -331,15 +342,23 @@ export function ProjectTools({
             <div className="ws-panel-title">
               <Monitor size={17} />
               <h2>应用预览</h2>
+              {sandboxMode && !previewVersion && <small className="ws-runtime">Docker 全栈沙箱 · 实时热更新</small>}
               {previewIndex >= 0 && <small className="ws-preview-version">V{data.versions.length - previewIndex}</small>}
-              {visibleBundle && <small className="ws-runtime">{runtimeLabel(visibleBundle)}</small>}
+              {!sandboxMode && visibleBundle && <small className="ws-runtime">{runtimeLabel(visibleBundle)}</small>}
               {previewVersion && (
                 <button className="ws-link" onClick={() => setPreviewVersion(null)}>
                   退出历史预览
                 </button>
               )}
             </div>
-            {visible ? (
+            {(sandboxMode || sandboxPreviewUrl) && !previewVersion ? (
+              <SandboxPreviewPane
+                projectId={id}
+                threadId={threadId}
+                previewUrl={sandboxPreviewUrl ?? null}
+                onUrlChange={(url) => onSandboxPreviewUrl?.(url)}
+              />
+            ) : visible ? (
               <AppFrame html={visible} storageKey={storageKey} backend={visibleBackend} />
             ) : previewVersion ? (
               <div className="ws-empty">
@@ -352,9 +371,14 @@ export function ProjectTools({
             )}
           </>
         )}
+        {tool === "terminal" && !comparing && (
+          <SandboxTerminalPane projectId={id} threadId={threadId} />
+        )}
         {tool === "code" && !comparing && (
           <>
-            {current ? (
+            {sandboxMode || sandboxPreviewUrl ? (
+              <SandboxCodePane projectId={id} threadId={threadId} focusFile={focusFile} />
+            ) : current ? (
               <div className="ws-code-view">
                 <div className="ws-panel-title">
                   <FileCode2 size={16} />

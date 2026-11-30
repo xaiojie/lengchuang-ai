@@ -2,7 +2,7 @@ export class RequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly retainedVersionId?: string) { super(message); }
 }
 
-export async function api<T>(path: string, data?: unknown, signal?: AbortSignal, method?: "GET" | "POST" | "PATCH" | "DELETE"): Promise<T> {
+export async function api<T>(path: string, data?: unknown, signal?: AbortSignal, method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"): Promise<T> {
   const response = await fetch(path, {
     method: method ?? (data === undefined ? "GET" : "POST"),
     credentials: "same-origin",

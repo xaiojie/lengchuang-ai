@@ -1,6 +1,6 @@
 import type { PlatformDatabase } from "@/db";
 import type { ModelSelection, Provider } from "@/lib/models";
-import { platformKey, projectModelKey } from "./model-key";
+import { platformKey } from "./model-key";
 
 const QUOTE_PATTERN = /[「『“"《]([^「」『』“”"《》\n]{2,18})[」』”"》]/;
 const LEAD_NOISE = /^(?:请|帮我|帮忙|麻烦|我想|我要|给我|为我|请你|请帮我|做|做一个|做个|做一张|做一份|开发|开发一个|写|写一个|创建|创建一个|生成|生成一个|搭建|搭建一个|设计|设计一个|构建|构建一个|打造|打造一个|实现|实现一个)+/;
@@ -56,29 +56,21 @@ export function deriveInitialTitle(prompt: string): string {
 type KeyCandidate = { provider: Provider; key: string; model: string };
 
 async function resolveTitleCredential(
-  db: PlatformDatabase,
-  projectId: string,
+  _db: PlatformDatabase,
+  _projectId: string,
   selection: ModelSelection,
 ): Promise<KeyCandidate | null> {
-  const candidates: Provider[] = [selection.provider, "deepseek", "openai"];
+  const candidates: Provider[] = [selection.provider, "deepseek", "moonshotai"];
   const order = candidates.filter((item, idx, arr) => arr.indexOf(item) === idx);
   for (const provider of order) {
-    try {
-      const personal = await projectModelKey(db, projectId, provider);
-      const key = personal?.key ?? platformKey(provider);
-      if (!key) continue;
-      if (provider === "deepseek") return { provider, key, model: "deepseek-chat" };
-      if (provider === "openai") {
-        return {
-          provider,
-          key,
-          model: selection.provider === "openai" ? selection.model : "gpt-4o-mini",
-        };
-      }
-      return { provider, key, model: selection.model };
-    } catch {
-      // Ignore decryption/lookup issues and try next candidate.
-    }
+    const key = platformKey(provider);
+    if (!key) continue;
+    if (provider === "deepseek") return { provider, key, model: "deepseek-flash" };
+    return {
+      provider,
+      key,
+      model: selection.provider === "moonshotai" ? selection.model : "kimi-k2.7-code-highspeed",
+    };
   }
   return null;
 }
@@ -87,64 +79,10 @@ async function requestAiTitle(cred: KeyCandidate, prompt: string): Promise<strin
   const system = "你是应用命名助手。根据用户的网页或应用需求，提炼一个简洁、自然、像产品名字的中文项目名（4到12个字）。禁止输出标点、引号、书名号、序号或任何解释，只输出名称本身。";
   const userText = "用户需求：\n" + prompt.trim().slice(0, 800);
   const signal = AbortSignal.timeout(8000);
-
-  if (cred.provider === "deepseek") {
-    const res = await fetch("https://api.deepseek.com/anthropic/v1/messages", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + cred.key,
-        "x-api-key": cred.key,
-        "anthropic-version": "2023-06-01",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "deepseek-chat",
-        max_tokens: 36,
-        temperature: 0.2,
-        system,
-        messages: [{ role: "user", content: userText }],
-      }),
-      signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { content?: { type?: string; text?: string }[] };
-    const text = data.content?.find((b) => b.type === "text")?.text ?? "";
-    return cleanTitleText(text);
-  }
-
   const endpoint =
-    cred.provider === "openai"
-      ? "https://api.openai.com/v1/responses"
-      : cred.provider === "moonshotai"
-        ? "https://api.moonshot.cn/v1/chat/completions"
-        : "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-
-  if (cred.provider === "openai") {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + cred.key,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: cred.model,
-        max_output_tokens: 40,
-        instructions: system,
-        input: userText,
-      }),
-      signal,
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      output_text?: string;
-      output?: { content?: { text?: string }[] }[];
-    };
-    const text =
-      data.output_text ||
-      data.output?.flatMap((item) => item.content ?? []).map((c) => c.text ?? "").join("") ||
-      "";
-    return cleanTitleText(text);
-  }
+    cred.provider === "deepseek"
+      ? "https://api.deepseek.com/v1/chat/completions"
+      : "https://api.moonshot.cn/v1/chat/completions";
 
   const res = await fetch(endpoint, {
     method: "POST",
@@ -154,7 +92,7 @@ async function requestAiTitle(cred: KeyCandidate, prompt: string): Promise<strin
     },
     body: JSON.stringify({
       model: cred.model,
-      max_tokens: 36,
+      max_tokens: 48,
       temperature: 0.2,
       messages: [
         { role: "system", content: system },

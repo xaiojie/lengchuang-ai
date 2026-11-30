@@ -40,6 +40,7 @@ yarn-error.log*
 /.codex/
 /outputs/
 /work/
+/.sandbox-workspaces/
 /.playwright-cli/
 /output/playwright/
 

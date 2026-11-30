@@ -67,7 +67,7 @@ export function HowItWorks() {
     "React + TypeScript",
     "Python / Node.js 后端",
     "云端真浏览器自检",
-    "DeepSeek & GPT 多模型",
+    "DeepSeek & Kimi 双引擎",
     "多对话分支改版",
     "固定网址热更新",
     "完整源码随时导出",
@@ -145,8 +145,8 @@ const capabilities: {
   {
     title: "多模型切换，思考深度随手调",
     badge: "MULTI-MODEL",
-    text: "内置 DeepSeek 与 GPT 6.2 / 6.1，支持按每一轮任务自由切换模型并调节思考强度——改个文案配色用轻度几秒出稿，搭复杂前后端架构随时拉高深度推理。",
-    tags: ["DeepSeek V4.1", "GPT 6.2 / 6.1", "支持个人 API Key"],
+    text: "内置 DeepSeek 与 Kimi 国产双引擎，平台统一托管密钥、合规直连。支持按每轮任务自由切换模型并调节思考强度——改文案配色用轻度几秒出稿，搭复杂前后端架构随时拉高深度推理。",
+    tags: ["DeepSeek V4.1", "Kimi K2.7 / K3", "平台内置免配密钥"],
     icon: Cpu,
   },
   {
@@ -216,7 +216,7 @@ const guides = [
     title: "我能把源码下载下来自己部署吗？平台额度怎么算？",
     note: "源码与费用",
     content:
-      "随时可以。在「源码」或「版本历史」里点击下载，静态网页解压双击 index.html 就能跑，带 Python / Node.js 后端的应用会附带完整目录与 README 启动说明。当前试运营期间平台模型免费体验，也支持在个人中心配置你自己的 API Key。",
+      "随时可以。在「源码」或「版本历史」里点击下载，即可获取完整的标准 React + Vite + Node.js 全栈工程与 README 启动说明。当前试运营期间平台内置的 DeepSeek 与 Kimi 均免费体验，无需自己配置 API Key。",
   },
 ];
 
@@ -345,7 +345,7 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           <Chapter code="07 / PRICING" title="价格与用量" />
           <div className="mk-split-head">
             <h2 className="mk-heading">会员方案<span>与用量预览</span></h2>
-            <p>试运营期间暂未开放付费订阅与充值。<br />默认即可体验平台内置 DeepSeek 与 GPT，支持在线预览、自动测试和源码下载。</p>
+            <p>试运营期间暂未开放付费订阅与充值。<br />默认即可体验平台内置 DeepSeek 与 Kimi，支持全栈沙箱实时预览、透明构建日志和源码下载。</p>
           </div>
           <div className="mk-plans">
             {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => {
@@ -393,7 +393,7 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
             <div className="mk-credit-copy">
               <span className="mk-credit-badge">试运营免扣积分</span>
               <h3>模型积分怎么用？</h3>
-              <p>试运营期间，使用平台 DeepSeek 和 GPT 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
+              <p>试运营期间，使用平台内置 DeepSeek 和 Kimi 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
             </div>
             <button type="button" className="mk-credit-action" aria-haspopup="dialog" onClick={() => setRecharge(true)}>
               积分充值 <ArrowRight size={15} />

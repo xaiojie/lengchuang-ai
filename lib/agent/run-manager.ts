@@ -1,0 +1,801 @@
+import { createHash } from "node:crypto";
+import { getDb, type PlatformDatabase } from "@/db";
+import { isLaunchProvider, type Provider, type ReasoningEffort } from "@/lib/models";
+import { priceUsage, readRateCard } from "@/lib/platform/usage-cost";
+import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
+import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } from "./llm-client";
+import { buildSandboxSystemPrompt } from "./prompt";
+import { compactSnapshotForDb, type AgentRunSnapshot, type AgentStep } from "./types";
+
+const MAX_AGENT_ITERATIONS = 18;
+
+const AGENT_TOOLS: ChatToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "list_files",
+      description: "列出当前全栈项目工作区中的所有源码文件、大小和行数（自动跳过 node_modules 和 dist）。",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "读取项目中的文件内容（带行号），可选指定 start_line 和 end_line 分段读取大文件。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "相对项目根目录的路径，例如 src/App.tsx 或 server/index.ts" },
+          start_line: { type: "integer", minimum: 1 },
+          end_line: { type: "integer", minimum: 1 },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "创建或完整覆盖项目中的一个源码文件，写入后 Vite / tsx 会自动热更新。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "相对项目根目录的路径" },
+          content: { type: "string", description: "完整的文件 UTF-8 源码内容" },
+        },
+        required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description: "对已有文件进行精确的文本片段替换，适合局部修改。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "相对项目根目录的路径" },
+          old_text: { type: "string", description: "文件中唯一存在的原始文本片段" },
+          new_text: { type: "string", description: "替换后的新文本片段" },
+        },
+        required: ["path", "old_text", "new_text"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_file",
+      description: "删除项目中不再需要的源码文件。",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "相对项目根目录的路径" },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description: "在 Docker 沙箱容器的 /workspace 目录中执行 bash 命令，例如 npm run build、npm install <pkg>、curl 测试后端接口等。命令输出会实时展示给用户。",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "要执行的 shell 命令" },
+          timeout_ms: { type: "integer", minimum: 1000, maximum: 120000 },
+        },
+        required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_preview_logs",
+      description: "查看沙箱中 Vite 前端与 Express 后端开发服务器的最近运行日志，用于排查运行时错误。",
+      parameters: {
+        type: "object",
+        properties: {
+          tail_lines: { type: "integer", minimum: 10, maximum: 200 },
+        },
+      },
+    },
+  },
+];
+
+type Listener = (snapshot: AgentRunSnapshot) => void;
+
+interface ActiveRun {
+  jobId: string;
+  projectId: string;
+  threadId: string;
+  controller: AbortController;
+  snapshot: AgentRunSnapshot;
+  listeners: Set<Listener>;
+  lastDbSave: number;
+  done: boolean;
+}
+
+export function workspaceKeyFor(projectId: string, threadId: string): string {
+  return projectId === threadId ? projectId : `${projectId}:${threadId}`;
+}
+
+function buildFallbackHtml(title: string, previewUrl: string | null): string {
+  const safeTitle = title.replace(/[<>&"]/g, "");
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${safeTitle}</title></head><body style="margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;"><div style="text-align:center;padding:24px;"><h2>${safeTitle}</h2><p style="opacity:.75;">此应用运行在标准 Node + React 全栈沙箱中${previewUrl ? `（${previewUrl}）` : ""}。</p></div></body></html>`;
+}
+
+class AgentRunManager {
+  private runs = new Map<string, ActiveRun>();
+
+  getSnapshot(jobId: string): AgentRunSnapshot | null {
+    return this.runs.get(jobId)?.snapshot ?? null;
+  }
+
+  isRunning(jobId: string): boolean {
+    const run = this.runs.get(jobId);
+    return Boolean(run && !run.done);
+  }
+
+  subscribe(jobId: string, listener: Listener): () => void {
+    const run = this.runs.get(jobId);
+    if (!run) return () => {};
+    run.listeners.add(listener);
+    listener(run.snapshot);
+    return () => {
+      run.listeners.delete(listener);
+    };
+  }
+
+  cancel(jobId: string): boolean {
+    const run = this.runs.get(jobId);
+    if (!run || run.done) return false;
+    run.controller.abort();
+    return true;
+  }
+
+  private emit(run: ActiveRun, forceDb = false, db?: PlatformDatabase) {
+    run.snapshot = { ...run.snapshot, updatedAt: Date.now() };
+    for (const listener of run.listeners) {
+      try {
+        listener(run.snapshot);
+      } catch {
+        // Ignore closed subscriber errors
+      }
+    }
+    const now = Date.now();
+    if (db && (forceDb || now - run.lastDbSave >= 1500)) {
+      run.lastDbSave = now;
+      const packed = compactSnapshotForDb(run.snapshot);
+      void db
+        .prepare(
+          "UPDATE jobs SET activity_revision = activity_revision + 1, activity_snapshot = ?, preview_url = COALESCE(?, preview_url), updated_at = ? WHERE id = ?",
+        )
+        .bind(packed, run.snapshot.previewUrl, new Date().toISOString(), run.jobId)
+        .run()
+        .catch(() => {});
+    }
+  }
+
+  startJob(params: {
+    jobId: string;
+    projectId: string;
+    threadId: string;
+    messageId: string;
+    prompt: string;
+    provider: Provider;
+    model: string;
+    reasoningEffort?: ReasoningEffort | null;
+  }) {
+    if (this.runs.has(params.jobId) && !this.runs.get(params.jobId)!.done) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const run: ActiveRun = {
+      jobId: params.jobId,
+      projectId: params.projectId,
+      threadId: params.threadId,
+      controller,
+      done: false,
+      lastDbSave: 0,
+      listeners: new Set(),
+      snapshot: {
+        version: 2,
+        jobId: params.jobId,
+        status: "running",
+        phase: "正在启动全栈 Docker 沙箱…",
+        previewUrl: null,
+        steps: [],
+        updatedAt: Date.now(),
+      },
+    };
+    this.runs.set(params.jobId, run);
+
+    void this.executeRun(run, params).finally(() => {
+      run.done = true;
+      // Keep finished run in memory briefly so late SSE reconnects get final state cleanly
+      setTimeout(() => {
+        if (this.runs.get(params.jobId) === run && run.listeners.size === 0) {
+          this.runs.delete(params.jobId);
+        }
+      }, 5 * 60_000);
+    });
+  }
+
+  private async executeRun(
+    run: ActiveRun,
+    params: {
+      jobId: string;
+      projectId: string;
+      threadId: string;
+      messageId: string;
+      prompt: string;
+      provider: Provider;
+      model: string;
+      reasoningEffort?: ReasoningEffort | null;
+    },
+  ) {
+    const db = getDb();
+    const wsKey = workspaceKeyFor(params.projectId, params.threadId);
+    const provider: Provider = isLaunchProvider(params.provider) ? params.provider : "deepseek";
+    const startedIso = new Date().toISOString();
+
+    try {
+      await db
+        .prepare("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ?")
+        .bind(startedIso, startedIso, params.jobId)
+        .run();
+
+      // Load latest saved sandbox files if workspace isn't on disk yet
+      let seedFiles: Record<string, string> | undefined;
+      const latestBundle = await db
+        .prepare(
+          `SELECT vb.bundle_json AS bundleJson
+             FROM project_threads pt
+             JOIN version_bundles vb ON vb.version_id = pt.head_version_id
+            WHERE pt.id = ? AND vb.runtime = 'sandbox-node'`,
+        )
+        .bind(params.threadId)
+        .first<{ bundleJson: string }>();
+      if (latestBundle?.bundleJson) {
+        try {
+          const parsed = JSON.parse(latestBundle.bundleJson) as { files?: Record<string, string> };
+          if (parsed.files && typeof parsed.files === "object") seedFiles = parsed.files;
+        } catch {
+          // ignore
+        }
+      }
+
+      this.emit(run, true, db);
+
+      // 1. Ensure Docker sandbox container is running
+      const info = await sandboxManager.ensure(wsKey, seedFiles);
+      run.snapshot.previewUrl = info.previewUrl;
+      run.snapshot.phase = "全栈沙箱已就绪，正在分析需求…";
+      this.emit(run, true, db);
+
+      // 2. Load recent conversation messages for context
+      const historyRows = await db
+        .prepare(
+          "SELECT id, role, content FROM messages WHERE project_id = ? AND request_thread_id = ? ORDER BY seq DESC LIMIT 12",
+        )
+        .bind(params.projectId, params.threadId)
+        .all<{ id: string; role: "user" | "assistant"; content: string }>();
+
+      const history = [...historyRows.results].reverse();
+      const files = await sandboxManager.listFiles(wsKey);
+      const fileOverview = files.map((f) => `- ${f.path} (${f.lines} 行)`).join("\n");
+
+      const messages: ChatMessageParam[] = [
+        { role: "system", content: buildSandboxSystemPrompt() },
+        {
+          role: "system",
+          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n实时预览地址：${info.previewUrl ?? "启动中"}`,
+        },
+      ];
+
+      for (const msg of history) {
+        if (msg.id === params.messageId) continue;
+        messages.push({ role: msg.role, content: msg.content });
+      }
+      messages.push({ role: "user", content: params.prompt });
+
+      let finalAssistantText = "";
+      let stepCounter = 0;
+      const nextStepId = () => `${params.jobId}-s${++stepCounter}`;
+
+      // 3. Streaming multi-turn Agent tool loop
+      for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
+        if (run.controller.signal.aborted) {
+          throw new Error("任务已由用户取消。");
+        }
+
+        run.snapshot.phase = iter === 0 ? "正在思考并规划实现…" : `第 ${iter + 1} 轮：继续编写与验证…`;
+        this.emit(run, false, db);
+
+        const liveSteps: {
+          thinking: Extract<AgentStep, { kind: "thinking" }> | null;
+          text: Extract<AgentStep, { kind: "text" }> | null;
+        } = { thinking: null, text: null };
+
+        const usageId = crypto.randomUUID();
+        const callStarted = new Date().toISOString();
+        const rates = readRateCard(provider, params.model);
+        await db
+          .prepare(
+            `INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
+             VALUES(?,?,?,?,?,?,'platform','pending',?,'pending',?)`,
+          )
+          .bind(
+            usageId,
+            params.projectId,
+            params.threadId,
+            params.jobId,
+            provider,
+            params.model,
+            callStarted,
+            rates ? JSON.stringify(rates) : null,
+          )
+          .run()
+          .catch(() => {});
+
+        let turnResult;
+        try {
+          turnResult = await streamChatCompletion({
+            provider,
+            model: params.model,
+            reasoningEffort: params.reasoningEffort,
+            messages,
+            tools: AGENT_TOOLS,
+            signal: run.controller.signal,
+            onReasoningDelta: (chunk) => {
+              if (!liveSteps.thinking) {
+                liveSteps.thinking = {
+                  id: nextStepId(),
+                  kind: "thinking",
+                  status: "running",
+                  text: "",
+                  startedAt: Date.now(),
+                };
+                run.snapshot.steps = [...run.snapshot.steps, liveSteps.thinking];
+              }
+              liveSteps.thinking.text += chunk;
+              this.emit(run, false, db);
+            },
+            onContentDelta: (chunk) => {
+              if (liveSteps.thinking && liveSteps.thinking.status === "running") {
+                liveSteps.thinking.status = "done";
+                liveSteps.thinking.endedAt = Date.now();
+              }
+              if (!liveSteps.text) {
+                liveSteps.text = {
+                  id: nextStepId(),
+                  kind: "text",
+                  status: "running",
+                  text: "",
+                  startedAt: Date.now(),
+                };
+                run.snapshot.steps = [...run.snapshot.steps, liveSteps.text];
+              }
+              liveSteps.text.text += chunk;
+              this.emit(run, false, db);
+            },
+          });
+        } catch (err) {
+          await db
+            .prepare("UPDATE model_usage SET status='failure', failure_kind=?, pricing_state='incomplete' WHERE id=?")
+            .bind(run.controller.signal.aborted ? "cancelled" : "provider", usageId)
+            .run()
+            .catch(() => {});
+          throw err;
+        }
+
+        if (liveSteps.thinking) {
+          liveSteps.thinking.status = "done";
+          liveSteps.thinking.endedAt = Date.now();
+        }
+        if (liveSteps.text) {
+          liveSteps.text.status = "done";
+          liveSteps.text.endedAt = Date.now();
+        }
+
+        // Record LLM call usage
+        const measured = {
+          inputTokens: turnResult.usage.inputTokens,
+          outputTokens: turnResult.usage.outputTokens,
+          cacheReadTokens: turnResult.usage.cacheReadTokens,
+          cacheWriteTokens: null,
+        };
+        const quote = priceUsage(rates, measured, true);
+        await db
+          .prepare(
+            `UPDATE model_usage
+                SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
+                    upstream_status=?, pricing_state=?, cost_cny=?
+              WHERE id=?`,
+          )
+          .bind(
+            measured.inputTokens,
+            measured.outputTokens,
+            measured.cacheReadTokens,
+            turnResult.upstreamStatus,
+            quote.state,
+            quote.costCny,
+            usageId,
+          )
+          .run()
+          .catch(() => {});
+
+        if (turnResult.content.trim()) {
+          finalAssistantText = turnResult.content.trim();
+        }
+
+        messages.push({
+          role: "assistant",
+          content: turnResult.content || null,
+          ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}),
+          ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
+        });
+
+        // If no tool calls, agent is finished!
+        if (turnResult.toolCalls.length === 0) {
+          break;
+        }
+
+        // 4. Execute each tool call transparently
+        for (const call of turnResult.toolCalls) {
+          if (run.controller.signal.aborted) {
+            throw new Error("任务已由用户取消。");
+          }
+
+          let args: Record<string, unknown> = {};
+          try {
+            args = call.function.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
+          } catch {
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: "工具参数 JSON 解析失败，请检查参数格式后重试。",
+            });
+            continue;
+          }
+
+          const toolName = call.function.name;
+          let toolOutput = "";
+
+          if (toolName === "list_files") {
+            const step: Extract<AgentStep, { kind: "file" }> = {
+              id: nextStepId(),
+              kind: "file",
+              action: "list",
+              path: "/workspace",
+              status: "running",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = "正在扫描工作区文件…";
+            this.emit(run, false, db);
+            try {
+              const list = await sandboxManager.listFiles(wsKey);
+              step.status = "done";
+              step.summary = `共 ${list.length} 个文件`;
+              step.endedAt = Date.now();
+              toolOutput = list.map((f) => `${f.path} (${f.lines} 行, ${f.size} B)`).join("\n") || "(空目录)";
+            } catch (err) {
+              step.status = "error";
+              step.error = err instanceof Error ? err.message : String(err);
+              step.endedAt = Date.now();
+              toolOutput = `错误：${step.error}`;
+            }
+            this.emit(run, false, db);
+          } else if (toolName === "read_file") {
+            const path = String(args.path ?? "");
+            const step: Extract<AgentStep, { kind: "file" }> = {
+              id: nextStepId(),
+              kind: "file",
+              action: "read",
+              path,
+              status: "running",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在读取 ${path}…`;
+            this.emit(run, false, db);
+            try {
+              const res = await sandboxManager.readFile(
+                wsKey,
+                path,
+                typeof args.start_line === "number" ? args.start_line : undefined,
+                typeof args.end_line === "number" ? args.end_line : undefined,
+              );
+              step.status = "done";
+              step.summary = `第 ${res.startLine}-${res.endLine} 行（共 ${res.totalLines} 行）`;
+              step.endedAt = Date.now();
+              toolOutput = `文件 ${res.path}（第 ${res.startLine}-${res.endLine} / ${res.totalLines} 行）：\n${res.content}`;
+            } catch (err) {
+              step.status = "error";
+              step.error = err instanceof Error ? err.message : String(err);
+              step.endedAt = Date.now();
+              toolOutput = `错误：${step.error}`;
+            }
+            this.emit(run, false, db);
+          } else if (toolName === "write_file") {
+            const path = String(args.path ?? "");
+            const content = String(args.content ?? "");
+            const step: Extract<AgentStep, { kind: "file" }> = {
+              id: nextStepId(),
+              kind: "file",
+              action: "update",
+              path,
+              status: "running",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在写入 ${path}…`;
+            this.emit(run, false, db);
+            try {
+              const mut = await sandboxManager.writeFile(wsKey, path, content);
+              step.action = mut.action;
+              step.status = "done";
+              step.addedLines = mut.addedLines;
+              step.removedLines = mut.removedLines;
+              step.diff = mut.diff;
+              step.summary = `${mut.action === "create" ? "已创建" : "已更新"} (+${mut.addedLines} / -${mut.removedLines})`;
+              step.endedAt = Date.now();
+              toolOutput = `已写入 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行，${mut.bytes} 字节）。`;
+            } catch (err) {
+              step.status = "error";
+              step.error = err instanceof Error ? err.message : String(err);
+              step.endedAt = Date.now();
+              toolOutput = `错误：${step.error}`;
+            }
+            this.emit(run, true, db);
+          } else if (toolName === "edit_file") {
+            const path = String(args.path ?? "");
+            const oldText = String(args.old_text ?? "");
+            const newText = String(args.new_text ?? "");
+            const step: Extract<AgentStep, { kind: "file" }> = {
+              id: nextStepId(),
+              kind: "file",
+              action: "edit",
+              path,
+              status: "running",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在修改 ${path}…`;
+            this.emit(run, false, db);
+            try {
+              const mut = await sandboxManager.editFile(wsKey, path, oldText, newText);
+              step.status = "done";
+              step.addedLines = mut.addedLines;
+              step.removedLines = mut.removedLines;
+              step.diff = mut.diff;
+              step.summary = `已修改 (+${mut.addedLines} / -${mut.removedLines})`;
+              step.endedAt = Date.now();
+              toolOutput = `已修改 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行）。`;
+            } catch (err) {
+              step.status = "error";
+              step.error = err instanceof Error ? err.message : String(err);
+              step.endedAt = Date.now();
+              toolOutput = `错误：${step.error}`;
+            }
+            this.emit(run, true, db);
+          } else if (toolName === "delete_file") {
+            const path = String(args.path ?? "");
+            const step: Extract<AgentStep, { kind: "file" }> = {
+              id: nextStepId(),
+              kind: "file",
+              action: "delete",
+              path,
+              status: "running",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在删除 ${path}…`;
+            this.emit(run, false, db);
+            try {
+              const mut = await sandboxManager.deleteFile(wsKey, path);
+              step.status = "done";
+              step.removedLines = mut.removedLines;
+              step.summary = `已删除 (-${mut.removedLines} 行)`;
+              step.endedAt = Date.now();
+              toolOutput = `已删除 ${mut.path}。`;
+            } catch (err) {
+              step.status = "error";
+              step.error = err instanceof Error ? err.message : String(err);
+              step.endedAt = Date.now();
+              toolOutput = `错误：${step.error}`;
+            }
+            this.emit(run, false, db);
+          } else if (toolName === "run_command") {
+            const command = String(args.command ?? "").trim();
+            const timeoutMs = typeof args.timeout_ms === "number" ? args.timeout_ms : 60_000;
+            const step: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command,
+              status: "running",
+              output: "",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在执行命令：${command.slice(0, 48)}`;
+            this.emit(run, true, db);
+
+            const res = await sandboxManager.execCommand(wsKey, command, {
+              timeoutMs,
+              signal: run.controller.signal,
+              onChunk: (chunk) => {
+                step.output = (step.output + chunk).slice(-16_000);
+                this.emit(run, false, db);
+              },
+            });
+
+            step.exitCode = res.exitCode;
+            step.durationMs = res.durationMs;
+            step.output = res.output;
+            step.status = res.exitCode === 0 ? "done" : "error";
+            step.endedAt = Date.now();
+            this.emit(run, true, db);
+            toolOutput = `命令退出码：${res.exitCode}（耗时 ${res.durationMs}ms）\n输出：\n${res.output.slice(-6000) || "(无输出)"}`;
+          } else if (toolName === "get_preview_logs") {
+            const tailLines = typeof args.tail_lines === "number" ? args.tail_lines : 80;
+            const step: Extract<AgentStep, { kind: "logs" }> = {
+              id: nextStepId(),
+              kind: "logs",
+              status: "running",
+              output: "",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = "正在读取开发服务器日志…";
+            this.emit(run, false, db);
+            const logs = await sandboxManager.getPreviewLogs(wsKey, tailLines);
+            step.output = logs || "(暂无日志输出)";
+            step.status = "done";
+            step.endedAt = Date.now();
+            this.emit(run, false, db);
+            toolOutput = logs ? logs.slice(-6000) : "(暂无日志输出)";
+          } else {
+            toolOutput = `未知工具：${toolName}`;
+          }
+
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: toolOutput,
+          });
+        }
+      }
+
+      // 5. Snapshot workspace files into MySQL versions + version_bundles & save assistant reply
+      const snapshotFiles = await sandboxManager.snapshotFiles(wsKey);
+      const bundleJson = JSON.stringify({
+        format: "lengchuang.sandbox.v2",
+        runtime: "sandbox-node",
+        files: snapshotFiles,
+      });
+      const editHash = createHash("sha256").update(bundleJson).digest("hex");
+      const nowIso = new Date().toISOString();
+
+      const projectRow = await db
+        .prepare("SELECT title FROM projects WHERE id = ?")
+        .bind(params.projectId)
+        .first<{ title: string }>();
+      const threadRow = await db
+        .prepare("SELECT head_version_id AS headVersionId, published_base_version_id AS publishedBaseVersionId FROM project_threads WHERE id = ?")
+        .bind(params.threadId)
+        .first<{ headVersionId: string | null; publishedBaseVersionId: string | null }>();
+
+      const fallbackHtml = buildFallbackHtml(projectRow?.title || "棱创AI 全栈应用", run.snapshot.previewUrl);
+      const replyContent = finalAssistantText || "已完成代码编写与构建检查，右侧可实时预览并体验前后端功能。";
+
+      await db.transaction(async (tx) => {
+        await tx
+          .prepare(
+            `INSERT INTO messages(id, project_id, thread_id, role, content, created_at)
+             VALUES(?, ?, ?, 'assistant', ?, ?)
+             ON DUPLICATE KEY UPDATE content = VALUES(content)`,
+          )
+          .bind(params.jobId, params.projectId, params.threadId, replyContent, nowIso)
+          .run();
+
+        const existingEdit = await tx
+          .prepare("SELECT id FROM versions WHERE thread_id = ? AND edit_hash = ?")
+          .bind(params.threadId, editHash)
+          .first<{ id: string }>();
+
+        let versionId = existingEdit?.id;
+        if (!versionId) {
+          versionId = params.jobId;
+          const label = params.prompt.trim().slice(0, 60) || "全栈更新";
+          await tx
+            .prepare(
+              `INSERT INTO versions(id, project_id, thread_id, published_base_version_id, parent_version_id, parent_known, edit_hash, detached, label, html, created_at)
+               VALUES(?, ?, ?, ?, ?, 1, ?, 0, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE html = VALUES(html), label = VALUES(label)`,
+            )
+            .bind(
+              versionId,
+              params.projectId,
+              params.threadId,
+              threadRow?.publishedBaseVersionId ?? null,
+              threadRow?.headVersionId ?? null,
+              editHash,
+              label,
+              fallbackHtml,
+              nowIso,
+            )
+            .run();
+
+          await tx
+            .prepare(
+              `INSERT INTO version_bundles(version_id, project_id, runtime, bundle_json)
+               VALUES(?, ?, 'sandbox-node', ?)
+               ON DUPLICATE KEY UPDATE runtime = VALUES(runtime), bundle_json = VALUES(bundle_json)`,
+            )
+            .bind(versionId, params.projectId, bundleJson)
+            .run();
+        }
+
+        await tx
+          .prepare("UPDATE project_threads SET head_version_id = ?, updated_at = ? WHERE id = ?")
+          .bind(versionId, nowIso, params.threadId)
+          .run();
+
+        await tx
+          .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+          .bind(nowIso, params.projectId)
+          .run();
+
+        run.snapshot.status = "ready";
+        run.snapshot.phase = "已完成构建，预览已实时更新";
+        const packed = compactSnapshotForDb(run.snapshot);
+
+        await tx
+          .prepare(
+            `UPDATE jobs
+                SET status = 'ready', detail = ?, preview_url = ?, activity_revision = activity_revision + 1,
+                    activity_snapshot = ?, updated_at = ?
+              WHERE id = ?`,
+          )
+          .bind(replyContent.slice(0, 2000), run.snapshot.previewUrl, packed, nowIso, params.jobId)
+          .run();
+      });
+
+      this.emit(run, false);
+    } catch (err) {
+      const cancelled = run.controller.signal.aborted;
+      const errMsg = cancelled ? "已取消本轮生成。" : err instanceof Error ? err.message : "生成过程中发生未知错误。";
+      run.snapshot.status = cancelled ? "cancelled" : "failed";
+      run.snapshot.phase = cancelled ? "已取消" : "构建或执行遇到问题";
+      run.snapshot.error = errMsg;
+      const nowIso = new Date().toISOString();
+      const packed = compactSnapshotForDb(run.snapshot);
+
+      await db
+        .prepare(
+          `UPDATE jobs
+              SET status = ?, detail = ?, preview_url = COALESCE(?, preview_url),
+                  activity_revision = activity_revision + 1, activity_snapshot = ?, updated_at = ?
+            WHERE id = ?`,
+        )
+        .bind(run.snapshot.status, errMsg.slice(0, 2000), run.snapshot.previewUrl, packed, nowIso, params.jobId)
+        .run()
+        .catch(() => {});
+
+      this.emit(run, false);
+    }
+  }
+}
+
+const globalRunManager = globalThis as unknown as { __lcAgentRunManager?: AgentRunManager };
+export const agentRunManager = (globalRunManager.__lcAgentRunManager ??= new AgentRunManager());

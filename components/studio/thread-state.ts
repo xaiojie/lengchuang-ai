@@ -3,6 +3,7 @@ import type { ModelSelection } from "@/lib/models";
 import type { TurnUsageSummary } from "@/lib/platform/usage-cost";
 import type { ProjectSummary } from "./Sidebar";
 import type { WebBundle } from "@/shared/web-bundle.mjs";
+import type { AgentRunSnapshot } from "@/lib/agent/types";
 import type { JobActivity } from "@/shared/job-activity.mjs";
 import type { ThreadGoal } from "@/shared/thread-goal.mjs";
 
@@ -11,18 +12,18 @@ export type Thread = ModelSelection & {
   baseVersionId: string | null; headVersionId: string | null; publishedBaseVersionId: string | null;
 };
 export type Task = Partial<ModelSelection> & {
-  id: string; messageId?: string; prompt?: string; detail?: string; queuePosition?: number | null;
+  id: string; messageId?: string; prompt?: string; detail?: string; previewUrl?: string; queuePosition?: number | null;
   status: "queued" | "running" | "ready" | "failed" | "waiting_key" | "cancelling" | "cancelled";
 };
 export type Detail = {
   project: ProjectSummary; thread: Thread;
   messages: { id: string; role: string; content: string; createdAt: string }[];
   task: Task | null; tasks: Task[];
-  activities?: {jobId: string; messageId: string; status: Task["status"]; activity: JobActivity}[];
+  activities?: {jobId: string; messageId: string; status: Task["status"]; activity?: JobActivity; v2Activity?: AgentRunSnapshot}[];
   usage?: Record<string, TurnUsageSummary>;
   goal?: ThreadGoal;
 };
-export type TurnTask = Task & {activity?: JobActivity};
+export type TurnTask = Task & {activity?: JobActivity; v2Activity?: AgentRunSnapshot};
 export type ChatMessage = Detail["messages"][number];
 export type Version = { id: string; label: string; createdAt: string; detached?: boolean; threadId?: string };
 export type Versions = {
@@ -67,7 +68,7 @@ export function conversationTurns(detail: Detail, tasks: Task[]) {
       byJob.set(id, {id, messageId:usage.messageId, status:usage.jobStatus as Task["status"]});
   }
   for (const entry of detail.activities ?? []) {
-    byJob.set(entry.jobId, {id: entry.jobId, messageId: entry.messageId, status: entry.status, activity: entry.activity});
+    byJob.set(entry.jobId, {id: entry.jobId, messageId: entry.messageId, status: entry.status, activity: entry.activity, v2Activity: entry.v2Activity});
   }
   for (const task of tasks) {
     const recorded = byJob.get(task.id);

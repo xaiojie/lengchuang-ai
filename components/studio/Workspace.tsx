@@ -31,8 +31,9 @@ import { Sidebar, type Appearance, type ProjectSummary, type ThreadSummary } fro
 import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
 import { ConversationTurn } from "./ConversationTurn";
-import { ThreadGoal } from "./ThreadGoal";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
+import { useSandboxStream } from "./useSandboxStream";
+import type { SandboxInfo } from "@/lib/sandbox/types";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
 import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
 import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
@@ -105,9 +106,10 @@ export function Workspace({
     [sendErrorState, setSendErrorState] = useState<{ scope: string; text: string }>({ scope: "", text: "" }),
     [retry, setRetry] = useState(0);
   const [sending, setSending] = useState(false),
-    [savingGoal, setSavingGoal] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
+  const [sandboxUrlState, setSandboxUrlState] = useState<{ scope: string; url: string | null }>({ scope: "", url: null });
+  const [focusFileState, setFocusFileState] = useState<{ scope: string; path: string | null }>({ scope: "", path: null });
   const [tool, setTool] = useState<Tool | null>(null),
     [previewState, setPreviewState] = useState<{ scope: string; version: string | null }>({ scope: "", version: null }),
     [toolsOpen, setToolsOpen] = useState(false),
@@ -142,6 +144,10 @@ export function Workspace({
   const setTaskNotice = useCallback((text: string) => setTaskNoticeState({ scope, text }), [scope]);
   const previewVersion = previewState.scope === scope ? previewState.version : null;
   const setPreviewVersion = useCallback((version: string | null) => setPreviewState({ scope, version }), [scope]);
+  const sandboxPreviewUrl = sandboxUrlState.scope === scope ? sandboxUrlState.url : null;
+  const setSandboxPreviewUrl = useCallback((url: string | null) => setSandboxUrlState({ scope, url }), [scope]);
+  const focusFile = focusFileState.scope === scope ? focusFileState.path : null;
+  const setFocusFile = useCallback((path: string | null) => setFocusFileState({ scope, path }), [scope]);
   const newThread = newThreadState?.scope === scope ? { base: newThreadState.base } : null;
   const setNewThread = useCallback((next: { base: string | null } | null) => setNewThreadState(next ? { scope, base: next.base } : null), [scope]);
 
@@ -329,16 +335,66 @@ export function Workspace({
   const versionNumbers = useMemo(() => new Map(versions?.versions.map((item, i) => [item.id, versions.versions.length - i])), [versions]);
   const pending = tasks.some(working);
   const foreground = tasks.find(task => task.status === "running") ?? tasks.find(working);
+  const handleStreamDone = useCallback(() => {
+    void refreshDetail();
+    void loadVersions();
+  }, [refreshDetail, loadVersions]);
+  const handleStreamPreview = useCallback((url: string) => {
+    setSandboxPreviewUrl(url);
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 960px)").matches) {
+      setTool((currentTool) => currentTool ?? "preview");
+      setToolsOpen(true);
+    }
+  }, [setSandboxPreviewUrl]);
+  const liveSnapshots = useSandboxStream({
+    projectId,
+    threadId: selected,
+    activeJobId: foreground?.id,
+    onDone: handleStreamDone,
+    onPreviewUrl: handleStreamPreview,
+  });
+  const activeV2Snapshot = foreground?.id ? liveSnapshots[foreground.id] : undefined;
+  const latestV2Preview = useMemo(() => {
+    if (activeV2Snapshot?.previewUrl) return activeV2Snapshot.previewUrl;
+    for (let i = (detail?.activities?.length ?? 0) - 1; i >= 0; i--) {
+      const url = detail?.activities?.[i]?.v2Activity?.previewUrl;
+      if (url) return url;
+    }
+    return detail?.task?.previewUrl ?? null;
+  }, [activeV2Snapshot, detail]);
+  const effectiveSandboxUrl = sandboxPreviewUrl ?? latestV2Preview;
+  const isSandboxProject = Boolean(
+    effectiveSandboxUrl ||
+    activeV2Snapshot ||
+    detail?.activities?.some((a) => Boolean(a.v2Activity)) ||
+    !versions?.source,
+  );
+  useEffect(() => {
+    if (!projectId || !selected) return;
+    let cancelled = false;
+    api<{ sandbox: SandboxInfo }>(
+      `/api/sandbox/${encodeURIComponent(projectId)}/status?thread=${encodeURIComponent(selected)}`,
+    )
+      .then((res) => {
+        if (!cancelled && res.sandbox.previewUrl) {
+          setSandboxPreviewUrl(res.sandbox.previewUrl);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, selected, setSandboxPreviewUrl]);
   const progress = foreground && conversation?.byJob.get(foreground.id);
   const focusJob = foreground?.id ?? detail?.task?.id;
   const [disclosure, setDisclosure] = useState<{scope: string; focusJob?: string; open: string | null} | null>(null);
   const expandedActivity = disclosure && disclosure.scope === scope && disclosure.focusJob === focusJob ? disclosure.open : foreground?.id;
-  const status = tasks.length ? taskLabel(foreground ?? tasks[0])
-    : versions?.thread.headVersionId ? "当前草稿已就绪" : "等待项目需求";
+  const status = activeV2Snapshot?.phase ?? (tasks.length ? taskLabel(foreground ?? tasks[0])
+    : versions?.thread.headVersionId ? "当前草稿已就绪" : "等待项目需求");
   const chatReady = Boolean(!loading && detail && versions && !error && !threadError);
   useLayoutEffect(() => {
     if (log.current && followLog.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [scope, chatReady, detail?.messages.length, progress?.activity?.revision]);
+  }, [scope, chatReady, detail?.messages.length, progress?.activity?.revision, activeV2Snapshot?.updatedAt]);
   function toggleActivity(id: string) {
     followLog.current = false;
     setDisclosure({scope, focusJob, open: expandedActivity === id ? null : id});
@@ -396,7 +452,7 @@ export function Workspace({
   }, [model, router, setSendError]);
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!prompt.trim() || lock.current || savingGoal) return;
+    if (!prompt.trim() || lock.current) return;
     lock.current = true;
     setSending(true);
     setSendError("");
@@ -498,7 +554,7 @@ export function Workspace({
         <button
           className="ws-submit"
           type="submit"
-          disabled={!prompt.trim() || sending || savingGoal}
+          disabled={!prompt.trim() || sending}
           aria-label={projectId ? "发送" : "开始创作"}
           title={projectId ? "发送" : "开始创作"}
         >
@@ -729,7 +785,6 @@ export function Workspace({
                   onOpenSettings={() => selectTool("settings")}
                 />
               </div>
-              {detail.goal && <ThreadGoal goal={detail.goal} endpoint={root + "/goal" + query} onSaving={setSavingGoal}/>}
               <div className="ws-mobile-tools">
                 <button ref={mobileToolsButton} aria-controls="ws-tool-panel" aria-expanded={toolsOpen} onClick={() => selectTool(tool ?? "preview")}>
                   <Monitor size={14} />
@@ -741,11 +796,15 @@ export function Workspace({
                 followLog.current = element.scrollHeight - element.scrollTop - element.clientHeight < 36;
               }}>
                 {conversation.turns.map(({message, task, reply}) => <ConversationTurn key={message.id}
-                  message={message} task={task} reply={reply}
+                  message={message} task={task}
+                  liveSnapshot={task ? liveSnapshots[task.id] : undefined}
+                  reply={reply}
                   usage={detail.usage?.[task?.id ?? (message.role === "assistant" ? message.id : "")]}
                   versionNumber={versionNumbers.get(task?.id ?? (message.role === "assistant" ? message.id : ""))}
                   open={Boolean(task && expandedActivity === task.id)} toggle={() => task && toggleActivity(task.id)}
-                  act={taskAction} busy={Boolean(task && taskBusy.includes(task.id))} preview={previewTurn}/>)}
+                  act={taskAction} busy={Boolean(task && taskBusy.includes(task.id))} preview={previewTurn}
+                  onOpenSandboxPreview={() => { setPreviewVersion(null); selectTool("preview"); }}
+                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}/>)}
                 {!detail.messages.length && (
                   <p className="ws-log-empty">
                     <MessageCircle size={19} />
@@ -753,16 +812,19 @@ export function Workspace({
                   </p>
                 )}
                 {conversation.unlinked.map(task => <ConversationTurn key={task.id} task={task}
+                  liveSnapshot={liveSnapshots[task.id]}
                   usage={detail.usage?.[task.id]}
                   versionNumber={detail.messages.some(message => message.id === task.id) ? undefined : versionNumbers.get(task.id)}
                   open={expandedActivity === task.id} toggle={() => toggleActivity(task.id)}
-                  act={taskAction} busy={taskBusy.includes(task.id)} preview={previewTurn}/>)}
+                  act={taskAction} busy={taskBusy.includes(task.id)} preview={previewTurn}
+                  onOpenSandboxPreview={() => { setPreviewVersion(null); selectTool("preview"); }}
+                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}/>)}
                 {!tasks.length && !detail.messages.length && <p className="ws-status"><i/>{status}</p>}
                 {taskNotice && <p role="status" className="ws-task-detail">{taskNotice}</p>}
                 {versions.versions.some(v => v.detached && v.id === detail.task?.id) &&
                   <button className="ws-link" onClick={() => selectTool("history")}>查看冲突保留稿</button>}
                 {warning && <p role="status" className="ws-task-detail">{warning}</p>}
-                {pending && (runner?.state === "unavailable" || runner?.state === "unconfigured") && (
+                {pending && !activeV2Snapshot && !isSandboxProject && (runner?.state === "unavailable" || runner?.state === "unconfigured") && (
                   <div className="ws-task-actions"><small>{runner.state === "unconfigured" ? "等待配置生成服务" : "暂时无法连接生成服务"}</small>
                     <button className="ws-link" onClick={() => setRetry(v => v + 1)}>重新连接</button></div>
                 )}
@@ -774,7 +836,7 @@ export function Workspace({
                     保存到账号
                   </AccountLink>
                 )}
-                {progress && <CurrentProgress task={progress} reveal={() => revealProgress(progress.id)}/>}
+                {progress && !activeV2Snapshot && !progress.v2Activity && <CurrentProgress task={progress} reveal={() => revealProgress(progress.id)}/>}
                 {composer}
               </div>
             </section>
@@ -802,6 +864,10 @@ export function Workspace({
               size={inputSize}
               setSize={setInputSize}
               model={model} signedIn={Boolean(user)}
+              sandboxMode={isSandboxProject}
+              sandboxPreviewUrl={effectiveSandboxUrl}
+              onSandboxPreviewUrl={setSandboxPreviewUrl}
+              focusFile={focusFile}
             />
           </div>
         )}

@@ -1,3 +1,5 @@
+import { agentRunManager } from "@/lib/agent/run-manager";
+import { isV2Snapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
 import { defaultEffort, defaultSelection, effortOptions, isProvider, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
@@ -65,13 +67,14 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
   const goal = await readThreadGoal(tx, projectId, threadId, true);
   await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,provider,model,reasoning_effort,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?,?)")
     .bind(jobId, projectId, threadId, id, selected.provider, selected.model, selected.reasoningEffort ?? null, JSON.stringify(goal), at, at).run();
-  return jobId;
+  return { jobId, messageId: id };
 }
 
 export async function createProject(db: PlatformDatabase, request: Request) {
   const turn = await readTurn(request);
   const visitor = await ensureVisitor(db, request);
   let autoTitleSeed: { id: string; title: string; selected: ModelSelection } | null = null;
+  let sandboxStart: { jobId: string; projectId: string; threadId: string; messageId: string; selected: ModelSelection } | null = null;
   const project = await db.transaction(async tx => {
     const now = Date.now();
     const owner = await tx.prepare("SELECT o.id FROM owners o JOIN sessions s ON s.owner_id=o.id WHERE s.token_hash=? AND s.expires_at>? FOR UPDATE")
@@ -97,11 +100,26 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     await tx.prepare("INSERT INTO projects(id,owner_id,creation_request_id,title,provider,model,reasoning_effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
       .bind(id, owner.id, turn.requestId, title, selected.provider, selected.model, selected.reasoningEffort ?? null, at, at).run();
     await ensureDefaultThread(tx, id);
-    await saveTurn(tx, id, id, turn, selected, at);
+    const saved = await saveTurn(tx, id, id, turn, selected, at);
+    sandboxStart = { jobId: saved.jobId, projectId: id, threadId: id, messageId: saved.messageId, selected };
     if (!turn.title) autoTitleSeed = { id, title, selected };
     return { id, title, updatedAt: at, ...selected };
   });
-  wakeQueue(db);
+  if (process.env.LC_SANDBOX_AGENT === "1" && sandboxStart) {
+    const start = sandboxStart as { jobId: string; projectId: string; threadId: string; messageId: string; selected: ModelSelection };
+    agentRunManager.startJob({
+      jobId: start.jobId,
+      projectId: start.projectId,
+      threadId: start.threadId,
+      messageId: start.messageId,
+      prompt: turn.prompt,
+      provider: start.selected.provider,
+      model: start.selected.model,
+      reasoningEffort: start.selected.reasoningEffort,
+    });
+  } else {
+    wakeQueue(db);
+  }
   if (autoTitleSeed) {
     const seed = autoTitleSeed as { id: string; title: string; selected: ModelSelection };
     scheduleAiProjectTitle(db, seed.id, seed.title, turn.prompt, seed.selected);
@@ -156,7 +174,7 @@ function viewTask(row: TaskRow, since: string, positions: Map<string, number>) {
     result.status = "failed";
     result.detail = "这是旧环境中未完成的请求，需求已保留。需要继续时请重新发送。";
   } else if (row.status === "failed" && row.startedAt === null && row.createdAt >= since &&
-      row.detail === `请在个人中心配置 ${PROVIDER_LABELS[row.provider]} 密钥，或请管理员配置同一供应商后重新发送。`) {
+      row.detail === `请在个人中心配置 ${PROVIDER_LABELS[row.provider] ?? row.provider} 密钥，或请管理员配置同一供应商后重新发送。`) {
     result.status = "waiting_key";
     result.detail = "需求已保存，配置所选供应商的密钥后可继续本轮。";
   }
@@ -170,12 +188,30 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
   const messages = await tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
     WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all();
   const saved = await tx.prepare(`SELECT id AS jobId,message_id AS messageId,status,activity_snapshot AS snapshot
-    FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=? AND activity_snapshot IS NOT NULL
-    ORDER BY seq`).bind(projectId,id).all<{ jobId: string; messageId: string; status: string; snapshot: string }>();
-  const activities = saved.results.flatMap(({ snapshot, ...job }) => {
-    const activity = sanitizeActivity(JSON.parse(snapshot));
-    return activity && (activity.plan.length || activity.events.length || activity.checks?.length) ? [{ ...job, activity }] : [];
-  });
+    FROM jobs WHERE project_id=? AND COALESCE(thread_id,project_id)=? AND (activity_snapshot IS NOT NULL OR status IN ('queued','running'))
+    ORDER BY seq`).bind(projectId,id).all<{ jobId: string; messageId: string; status: string; snapshot: string | null }>();
+  const activities: Array<{ jobId: string; messageId: string; status: string; activity?: ReturnType<typeof sanitizeActivity>; v2Activity?: AgentRunSnapshot }> = [];
+  for (const { snapshot, ...job } of saved.results) {
+    const live = agentRunManager.getSnapshot(job.jobId);
+    if (live) {
+      activities.push({ ...job, v2Activity: live });
+      continue;
+    }
+    if (!snapshot) continue;
+    try {
+      const parsed = JSON.parse(snapshot);
+      if (isV2Snapshot(parsed)) {
+        activities.push({ ...job, v2Activity: parsed });
+        continue;
+      }
+      const activity = sanitizeActivity(parsed);
+      if (activity && (activity.plan.length || activity.events.length || activity.checks?.length)) {
+        activities.push({ ...job, activity });
+      }
+    } catch {
+      // Ignore malformed snapshots
+    }
+  }
   const latest = await tx.prepare(taskFields + " ORDER BY j.seq DESC LIMIT 1").bind(projectId,id).first<TaskRow>();
   const active = await tx.prepare(taskFields + ` AND j.created_at>=? AND (
     j.status IN ('queued','running','waiting_key','cancelling') OR
@@ -191,6 +227,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
   return db.transaction(async tx => {
     const {project,thread} = await requireThread(tx, request, id, undefined, !!turn);
     let submittedTaskId: string | undefined;
+    let startParams: { jobId: string; projectId: string; threadId: string; messageId: string; prompt: string; selected: ModelSelection } | null = null;
     if (turn) {
       const saved = await tx.prepare(`SELECT m.content,j.id AS jobId,j.provider,j.model,j.reasoning_effort AS reasoningEffort FROM messages m JOIN jobs j
         ON j.message_id=m.id AND j.project_id=m.project_id AND COALESCE(j.thread_id,j.project_id)=m.request_thread_id
@@ -204,7 +241,9 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
       else {
         const selected = resolveTurnSelection(turn, thread);
         const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
-        submittedTaskId = await saveTurn(tx, id, thread.id, turn, selected, at);
+        const created = await saveTurn(tx, id, thread.id, turn, selected, at);
+        submittedTaskId = created.jobId;
+        startParams = { jobId: created.jobId, projectId: id, threadId: thread.id, messageId: created.messageId, prompt: turn.prompt, selected };
         await tx.prepare("UPDATE project_threads SET provider=?,model=?,reasoning_effort=?,updated_at=? WHERE id=? AND project_id=?")
           .bind(selected.provider, selected.model, selected.reasoningEffort ?? null, at, thread.id, id).run();
         if (thread.id === id) {
@@ -217,19 +256,36 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         project.updatedAt = at;
       }
     }
-    return {project: {...summary(project), provider: thread.provider, model: thread.model, reasoningEffort: thread.reasoningEffort}, thread, submittedTaskId,
-      goal: await readThreadGoal(tx, id, thread.id), ...await turnHistory(tx,thread)};
+    return {
+      payload: {project: {...summary(project), provider: thread.provider, model: thread.model, reasoningEffort: thread.reasoningEffort}, thread, submittedTaskId,
+        goal: await readThreadGoal(tx, id, thread.id), ...await turnHistory(tx,thread)},
+      startParams,
+    };
   });
 }
 
 export async function getProject(db: PlatformDatabase, request: Request, id: string) {
-  return reply(await detail(db, request, id));
+  const { payload } = await detail(db, request, id);
+  return reply(payload);
 }
 
 export async function addMessage(db: PlatformDatabase, request: Request, id: string) {
-  const result = await detail(db, request, id, await readTurn(request));
-  wakeQueue(db);
-  return reply(result);
+  const { payload, startParams } = await detail(db, request, id, await readTurn(request));
+  if (process.env.LC_SANDBOX_AGENT === "1" && startParams) {
+    agentRunManager.startJob({
+      jobId: startParams.jobId,
+      projectId: startParams.projectId,
+      threadId: startParams.threadId,
+      messageId: startParams.messageId,
+      prompt: startParams.prompt,
+      provider: startParams.selected.provider,
+      model: startParams.selected.model,
+      reasoningEffort: startParams.selected.reasoningEffort,
+    });
+  } else {
+    wakeQueue(db);
+  }
+  return reply(payload);
 }
 
 export async function renameProject(db: PlatformDatabase, request: Request, id: string) {

@@ -4,7 +4,7 @@ import { MembershipBadge, type MembershipTier } from "@/components/MembershipBad
 import Link from "next/link";
 import {
   ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, CircleAlert,
-  CircleUserRound, HardDrive, KeyRound, LockKeyhole, Pencil, Trash2, Wallet,
+  CircleUserRound, HardDrive, KeyRound, Pencil, Wallet,
 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, errorText } from "@/lib/browser-api";
@@ -88,7 +88,6 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
-  const [key, setKey] = useState("");
   const [provider, setProvider] = useState<Provider>(isLaunchProvider(initialProvider) ? initialProvider : defaultSelection.provider);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<"identity" | "verify" | "remove" | null>(null);
@@ -97,9 +96,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const account = info?.account;
   const displayName = account?.displayName || account?.email.split("@")[0] || "";
   const registrationTime = Date.parse(account?.createdAt ?? "");
-  const providers: Provider[] = (account?.keyProviders ?? []).filter(isLaunchProvider);
-  const group = launchGroups.find(item => item.provider === provider)!;
-  const hasKey = providers.includes(provider);
+  const group = launchGroups.find(item => item.provider === provider) ?? launchGroups[0];
   const accountReturn = hash === "#usage" ? "/workspace?view=profile#usage"
     : initialProvider || hash === "#keys" ? keySettingsLink(initialProvider) : "/workspace?view=profile";
   const accountState = !info ? "loading" : account ? "member" : "guest";
@@ -141,7 +138,6 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
           if (!removing) updated.push(changedProvider);
           return { ...previous, account: { ...previous.account, keyProviders: updated } };
         });
-        setKey("");
         setMessage({ area, kind: "success", text: group.name + (removing ? " 个人密钥已移除。" : " 个人密钥已保存。") });
       }
       // A confirmed change stays visible if refreshing the remaining account settings fails.
@@ -157,7 +153,6 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   function selectProvider(next: Provider) {
     if (provider === next) return;
     setProvider(next);
-    setKey("");
     if (message?.area === "keys") setMessage(null);
   }
 
@@ -225,41 +220,22 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
 
           <div className="profile-settings">
             <details className="profile-panel profile-keys" id="keys" open={hash === "#keys" || Boolean(initialProvider)}>
-              <summary>高级设置 · 模型服务</summary>
+              <summary>平台内置模型服务</summary>
               <header className="profile-section-head">
-                <h2 id="profile-keys-heading"><span className="profile-icon"><KeyRound size={18} aria-hidden="true" /></span>模型密钥</h2>
-                <span className="profile-key-count">已配置 <b>{providers.length}</b> / {launchGroups.length}</span>
+                <h2 id="profile-keys-heading"><span className="profile-icon"><KeyRound size={18} aria-hidden="true" /></span>合规国产模型引擎</h2>
+                <span className="profile-key-count">已托管 <b>{launchGroups.length}</b> 家平台引擎</span>
               </header>
-              <p className="profile-description">默认使用棱创AI平台模型。保存个人密钥后，此供应商改由你的账户结算；移除后恢复平台模型。</p>
-              <div className="profile-providers" role="group" aria-label="密钥供应商">
-                {launchGroups.map(item => {
-                  const configured = providers.includes(item.provider);
-                  return (
-                    <button type="button" key={item.provider} aria-pressed={provider === item.provider} disabled={Boolean(busy)}
-                      onClick={() => selectProvider(item.provider)}>
-                      <strong>{item.name}</strong>
-                      <small data-configured={configured}><i aria-hidden="true" />{configured ? "已配置" : "未设置"}</small>
-                    </button>
-                  );
-                })}
+              <p className="profile-description">DeepSeek 与 Kimi 已由棱创AI平台统一接入并托管密钥，面向国内用户合规直连，无需填写个人 API Key 即可开箱使用。</p>
+              <div className="profile-providers" role="group" aria-label="平台内置模型供应商">
+                {launchGroups.map(item => (
+                  <button type="button" key={item.provider} aria-pressed={provider === item.provider}
+                    onClick={() => selectProvider(item.provider)}>
+                    <strong>{item.name}</strong>
+                    <small data-configured={true}><i aria-hidden="true" />棱创AI平台内置</small>
+                  </button>
+                ))}
               </div>
-              <form className="profile-key-form" onSubmit={event => { event.preventDefault(); void save({ provider, key: key.trim() }); }}>
-                <div className="profile-key-label">
-                  <label htmlFor="profile-key">{group.name} API Key</label>
-                  {hasKey && <button className="profile-text-action profile-remove" type="button" disabled={Boolean(busy)} onClick={() => void save({ remove: provider })}>
-                    <Trash2 size={13} aria-hidden="true" />{busy === "remove" ? "正在移除…" : "移除个人密钥"}
-                  </button>}
-                </div>
-                <div className="profile-key-entry">
-                  <div className="profile-secret">
-                    <LockKeyhole size={15} aria-hidden="true" />
-                    <input id="profile-key" type="password" required autoComplete="off" spellCheck={false} disabled={Boolean(busy)}
-                      value={key} placeholder={hasKey ? "输入新的密钥以替换" : "输入此供应商的 API Key"} onChange={event => setKey(event.target.value)} />
-                  </div>
-                  <button className="ws-primary" disabled={!key.trim() || Boolean(busy)}>{busy === "verify" ? "验证中…" : "验证并保存"}</button>
-                </div>
-              </form>
-              {message?.area === "keys" && <Feedback message={message} />}
+              <p className="profile-description">当前选中的 {group.name} 包含：{group.models.map(m => m.name).join("、")}。</p>
             </details>
             <ProfilePreferences />
           </div>

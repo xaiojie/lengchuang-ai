@@ -5,19 +5,15 @@ import { requestTokenHash } from "./sessions";
 
 const bytes = new TextEncoder();
 
-// Upstream endpoints used to verify a personal key. Each returns 401 for a rejected key.
+// Upstream endpoints used to verify a key. Domestic compliant providers only.
 const VERIFY: Record<Provider, string> = {
   deepseek: "https://api.deepseek.com/models",
-  openai: "https://api.openai.com/v1/models",
   moonshotai: "https://api.moonshot.cn/v1/models",
-  zai: "https://open.bigmodel.cn/api/paas/v4/models",
 };
 
 export const PROVIDER_LABELS: Record<Provider, string> = {
   deepseek: "DeepSeek",
-  openai: "GPT（OpenAI）",
-  moonshotai: "Kimi（Moonshot）",
-  zai: "GLM（智谱）",
+  moonshotai: "Kimi（月之暗面）",
 };
 
 function encode(value: Uint8Array) {
@@ -37,7 +33,10 @@ async function encryptionKey() {
 }
 
 export function platformKey(provider: Provider): string | undefined {
-  const names = { deepseek: "DEEPSEEK_API_KEY", openai: "OPENAI_API_KEY", moonshotai: "MOONSHOT_API_KEY", zai: "ZHIPU_API_KEY" };
+  const names: Record<Provider, string> = {
+    deepseek: "DEEPSEEK_API_KEY",
+    moonshotai: "MOONSHOT_API_KEY",
+  };
   return process.env[names[provider]]?.trim() || undefined;
 }
 

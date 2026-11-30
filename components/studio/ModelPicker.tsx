@@ -4,7 +4,7 @@ import { Check, ChevronDown, RotateCcw, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
 import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
-import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
+import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
 import { defaultEffort, defaultSelection, effortOptions, isLaunchProvider, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
 type CatalogGroup = {
@@ -55,15 +55,14 @@ export function encodeModelChoice(selection: ModelSelection) {
 }
 
 function ModelIcon({ provider }: { provider: Provider }) {
-  const Icon = provider === "openai" ? OpenAIIcon : DeepSeekIcon;
+  const Icon = provider === "moonshotai" ? KimiIcon : DeepSeekIcon;
   return <Icon className="model-icon" size={17} aria-hidden="true" />;
 }
 
 function sourceLabel(source: CatalogGroup["keySource"]) {
-  if (source === "personal") return "个人密钥";
   if (source === "platform") return "棱创AI平台";
   if (source === null) return "平台暂不可用";
-  return "配置待查";
+  return "棱创AI平台";
 }
 
 // The server-rendered select also serves browsers without top-layer popovers.
@@ -141,10 +140,9 @@ function useAnchoredMenu(open: boolean, trigger: RefObject<HTMLButtonElement | n
 
 const isClient = () => true;
 
-function effortLabel(provider: Provider, effort: ReasoningEffort) {
+function effortLabel(_provider: Provider, effort: ReasoningEffort) {
   if (effort === "none") return "关闭";
   if (effort === "xhigh") return "Extra High";
-  if (provider === "openai" && effort === "max") return "Ultra";
   return effort[0].toUpperCase() + effort.slice(1);
 }
 

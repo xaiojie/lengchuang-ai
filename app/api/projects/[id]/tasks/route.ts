@@ -1,3 +1,4 @@
+import { agentRunManager } from "@/lib/agent/run-manager";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { platformKey, projectHasKey, PROVIDER_LABELS } from "@/lib/platform/model-key";
@@ -41,17 +42,18 @@ export function POST(request: Request, { params }: Context) {
       if (!job) throw new ApiError(404, "没有找到这条对话中的任务。");
       if (job.createdAt < queueStart()) throw new ApiError(409, "旧环境的历史任务已归档。");
       const now = new Date().toISOString();
+      const label = PROVIDER_LABELS[job.provider] ?? job.provider;
       const legacy =
         job.status === "failed" &&
         job.startedAt === null &&
         job.detail ===
-          `请在个人中心配置 ${PROVIDER_LABELS[job.provider]} 密钥，或请管理员配置同一供应商后重新发送。`;
+          `请在个人中心配置 ${label} 密钥，或请管理员配置同一供应商后重新发送。`;
       if (action === "resume") {
         if (["queued", "running", "ready"].includes(job.status)) return;
         if (job.status !== "waiting_key" && !legacy)
           throw new ApiError(409, "这项任务不能从等待密钥状态继续。");
         if (!(await projectHasKey(tx, id, job.provider)) && !platformKey(job.provider))
-          throw new ApiError(409, `请先配置 ${PROVIDER_LABELS[job.provider]} 的密钥。`);
+          throw new ApiError(409, `请先配置 ${label} 的密钥。`);
         await tx
           .prepare("UPDATE jobs SET status='queued',detail=NULL,updated_at=? WHERE id=?")
           .bind(now, jobId)
@@ -71,7 +73,12 @@ export function POST(request: Request, { params }: Context) {
         )
         .run();
     });
-    wakeQueue(db);
+    if (action === "cancel") {
+      agentRunManager.cancel(jobId);
+    }
+    if (process.env.LC_SANDBOX_AGENT !== "1") {
+      wakeQueue(db);
+    }
     return reply({ ok: true });
   });
 }

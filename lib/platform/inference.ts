@@ -1,20 +1,18 @@
 import type { PlatformDatabase } from "@/db";
 import { setTimeout as delay } from "node:timers/promises";
-import { isProvider, validLaunchSelection, validSelection, type Provider, type ReasoningEffort } from "@/lib/models";
+import { isProvider, validSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 import { allowsInference } from "@/lib/runner/project-token";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { UpstreamInferenceCode } from "@/shared/inference-failure.mjs";
 import { ApiError, readObject, reply, withApi } from "./http";
 import { emptyUsage, measureJson, meteredStream, type MeasuredUsage } from "./inference-meter";
-import { applyModelEffort, responsesBody } from "./model-effort";
-import { platformKey, projectModelKey } from "./model-key";
+import { applyModelEffort } from "./model-effort";
+import { platformKey } from "./model-key";
 import { priceUsage, readRateCard } from "./usage-cost";
 
 const upstreams: Record<Provider, string> = {
   deepseek: "https://api.deepseek.com/anthropic/v1/messages",
-  openai: "https://api.openai.com/v1/chat/completions",
   moonshotai: "https://api.moonshot.cn/v1/chat/completions",
-  zai: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
 };
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const responseHeaders = {
@@ -98,9 +96,9 @@ export function inference(request: Request, runtimeId: string, provider: string,
       throw new ApiError(403, "项目生成服务凭据无效。");
     if (!isProvider(provider)) throw new ApiError(404, "未找到此模型供应商。");
 
-    let body = await readObject(request, 4 * 1024 * 1024);
-    if (apiMode === "responses" && provider !== "openai") throw new ApiError(404, "未找到此模型接口。");
-    const protocol = apiMode ?? (provider === "deepseek" ? "messages" : "chat");
+    const body = await readObject(request, 4 * 1024 * 1024);
+    if (apiMode === "responses") throw new ApiError(404, "未找到此模型接口。");
+    const protocol = provider === "deepseek" ? "messages" : "chat";
     const turn = protocol === "messages" ? body.lingchuang_turn : request.headers.get("x-lingchuang-turn");
     delete body.lingchuang_turn;
     if (turn != null && turn !== "native" && (typeof turn !== "string" || !uuid.test(turn)))
@@ -131,15 +129,11 @@ export function inference(request: Request, runtimeId: string, provider: string,
     if (!matches(choice)) throw new ApiError(409, "模型与当前生成任务的选择不一致。");
     if (turn && turn !== "native" && (choice.status !== "running" || choice.messageId !== turn))
       throw new ApiError(409, "此生成任务已结束或发生变化。");
-    if (protocol === "chat" && provider === "openai" && validLaunchSelection(provider, choice.model))
-      throw new ApiError(400, "此模型的生成任务需要使用 Responses 接口。");
-    if (protocol === "responses") body = responsesBody(body);
     body.model = choice.model;
     applyModelEffort(body, provider, choice.model, choice.reasoningEffort, protocol);
     const projectId = choice.projectId;
-    const personal = await projectModelKey(db, projectId, provider);
-    const key = personal?.key ?? platformKey(provider);
-    if (!key) throw new ApiError(503, "请先配置所选模型的密钥。");
+    const key = platformKey(provider);
+    if (!key) throw new ApiError(503, "平台尚未配置所选模型的密钥。");
     if (body.stream === true && protocol === "chat") {
       const opts = body.stream_options;
       if (opts != null && (typeof opts !== "object" || Array.isArray(opts)))
@@ -163,7 +157,7 @@ export function inference(request: Request, runtimeId: string, provider: string,
     const rates = readRateCard(provider, choice.model);
     await db.prepare(`INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
       VALUES(?,?,?,?,?,?,?,'pending',?,'pending',?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
-      personal ? "personal" : "platform", started, rates ? JSON.stringify(rates) : null).run();
+      "platform", started, rates ? JSON.stringify(rates) : null).run();
     let upstreamStatus: number | null = null;
     const record = async (success: boolean, usage: MeasuredUsage, finalUsage = success, code?: UpstreamInferenceCode) => {
       const failure = success ? null : request.signal.aborted ? "cancelled" : usageKind(code ?? "upstream_response", upstreamStatus);
@@ -178,7 +172,7 @@ export function inference(request: Request, runtimeId: string, provider: string,
     };
     let upstream: Response;
     try {
-      upstream = await fetch(protocol === "responses" ? "https://api.openai.com/v1/responses" : upstreams[provider], {
+      upstream = await fetch(upstreams[provider], {
         method: "POST", body: JSON.stringify(body), headers, redirect: "manual", signal: request.signal,
       });
     } catch {

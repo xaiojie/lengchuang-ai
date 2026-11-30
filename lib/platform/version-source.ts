@@ -5,9 +5,10 @@ import { normalizeBundle, type WebBundle } from "@/shared/web-bundle.mjs";
 import { ApiError } from "./http";
 
 export async function readBundle(db: PlatformDatabase, projectId: string, versionId: string): Promise<WebBundle | null> {
-  const json = await db.prepare("SELECT bundle_json FROM version_bundles WHERE project_id=? AND version_id=?")
-    .bind(projectId, versionId).first<string>("bundle_json");
-  return json === null ? null : normalizeBundle(JSON.parse(json));
+  const row = await db.prepare("SELECT runtime, bundle_json AS bundleJson FROM version_bundles WHERE project_id=? AND version_id=?")
+    .bind(projectId, versionId).first<{ runtime: string; bundleJson: string }>();
+  if (!row || row.runtime === "sandbox-node") return null;
+  return normalizeBundle(JSON.parse(row.bundleJson));
 }
 
 export function submittedBundle(input: unknown, html?: unknown): WebBundle {
