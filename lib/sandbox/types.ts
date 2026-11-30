@@ -26,7 +26,24 @@ export interface SandboxInfo {
   status: "starting" | "running" | "stopped" | "error";
   previewUrl: string | null;
   port: number | null;
+  lastActiveAt?: number;
   error?: string;
+}
+
+export interface PublishedRuntimeInfo {
+  projectId: string;
+  containerName: string;
+  status: "running" | "stopped";
+  port: number | null;
+  internalUrl: string | null;
+}
+
+export interface SandboxStats {
+  activeDevContainers: number;
+  activePublishedContainers: number;
+  maxContainers: number;
+  idleTimeoutMs: number;
+  networkName: string;
 }
 
 export interface SandboxFileEntry {

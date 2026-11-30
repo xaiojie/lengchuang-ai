@@ -5,12 +5,29 @@ import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { computeDiff } from "./diff";
-import type { ExecCommandResult, FileMutationResult, SandboxFileEntry, SandboxInfo, SandboxProvider } from "./types";
+import type {
+  ExecCommandResult,
+  FileMutationResult,
+  PublishedRuntimeInfo,
+  SandboxFileEntry,
+  SandboxInfo,
+  SandboxProvider,
+  SandboxStats,
+} from "./types";
 
 const execFileAsync = promisify(execFile);
 
 const IMAGE_NAME = process.env.LC_SANDBOX_IMAGE || "lengchuang-sandbox-base:v1";
+const NETWORK_NAME = process.env.LC_SANDBOX_NETWORK || "lc-sandbox-isolated";
+const INTERNAL_NETWORK = process.env.LC_SANDBOX_INTERNAL_NET === "1";
+const DEV_MEMORY = process.env.LC_SANDBOX_MEM || "768m";
+const PUB_MEMORY = process.env.LC_PUBLISHED_MEM || "256m";
+const MAX_CONTAINERS = Math.max(2, Number(process.env.LC_SANDBOX_MAX_CONTAINERS || 10));
+const IDLE_TIMEOUT_MS = Math.max(60_000, Number(process.env.LC_SANDBOX_IDLE_MS || 15 * 60_000));
+const PUB_IDLE_TIMEOUT_MS = Math.max(120_000, Number(process.env.LC_PUBLISHED_IDLE_MS || 30 * 60_000));
+
 const WORKSPACE_ROOT = resolve(process.cwd(), ".sandbox-workspaces");
+const PUBLISHED_ROOT = resolve(process.cwd(), ".sandbox-published");
 const TEMPLATE_DIR = resolve(process.cwd(), "docker/sandbox-base/template");
 
 const IGNORED_NAMES = new Set(["node_modules", "dist", ".git", ".vite", "data", ".DS_Store"]);
@@ -23,9 +40,19 @@ function safeWorkspaceDir(workspaceKey: string): string {
   return join(WORKSPACE_ROOT, `ws-${hash}`);
 }
 
+function safePublishedDir(projectId: string): string {
+  const hash = createHash("sha256").update(projectId).digest("hex").slice(0, 20);
+  return join(PUBLISHED_ROOT, `pub-${hash}`);
+}
+
 function containerNameFor(workspaceKey: string): string {
   const hash = createHash("sha256").update(workspaceKey).digest("hex").slice(0, 14);
   return `lc-sbx-${hash}`;
+}
+
+function publishedContainerNameFor(projectId: string): string {
+  const hash = createHash("sha256").update(projectId).digest("hex").slice(0, 14);
+  return `lc-pub-${hash}`;
 }
 
 function resolveSafePath(rootDir: string, relPath: string): { absPath: string; cleanRel: string } {
@@ -61,7 +88,6 @@ function copyTemplateDir(srcDir: string, dstDir: string) {
 function seedWorkspace(dir: string, seedFiles?: Record<string, string>) {
   mkdirSync(dir, { recursive: true });
   if (seedFiles && Object.keys(seedFiles).length > 0 && !existsSync(join(dir, "package.json"))) {
-    // Only seed from stored snapshot if it looks like a standard Node sandbox project.
     if (typeof seedFiles["package.json"] === "string") {
       for (const [rel, content] of Object.entries(seedFiles)) {
         try {
@@ -79,13 +105,38 @@ function seedWorkspace(dir: string, seedFiles?: Record<string, string>) {
   }
 }
 
+/**
+ * Syncs source files into the published directory while preserving `/data` (SQLite DB) and `node_modules`.
+ */
+function syncPublishedFiles(dir: string, files: Record<string, string>) {
+  mkdirSync(join(dir, "data"), { recursive: true });
+  // Remove stale source files except data/ and dist/
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "data" || entry.name === "node_modules" || entry.name === "dist") continue;
+    rmSync(join(dir, entry.name), { recursive: true, force: true });
+  }
+  for (const [rel, content] of Object.entries(files)) {
+    if (rel === "data" || rel.startsWith("data/")) continue;
+    try {
+      const { absPath } = resolveSafePath(dir, rel);
+      mkdirSync(dirname(absPath), { recursive: true });
+      writeFileSync(absPath, content, "utf8");
+    } catch {
+      // Skip invalid paths
+    }
+  }
+  if (!existsSync(join(dir, "package.json")) && existsSync(TEMPLATE_DIR)) {
+    copyTemplateDir(TEMPLATE_DIR, dir);
+  }
+}
+
 async function dockerRun(args: string[], timeout = 30_000): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync("docker", args, { timeout, maxBuffer: 4 * 1024 * 1024 });
 }
 
-async function getMappedPort(containerName: string): Promise<number | null> {
+async function getMappedPort(containerName: string, internalPort: number): Promise<number | null> {
   try {
-    const { stdout } = await dockerRun(["port", containerName, "5173/tcp"], 5000);
+    const { stdout } = await dockerRun(["port", containerName, `${internalPort}/tcp`], 5000);
     const match = stdout.trim().match(/:(\d+)\s*$/m);
     return match ? Number(match[1]) : null;
   } catch {
@@ -93,22 +144,143 @@ async function getMappedPort(containerName: string): Promise<number | null> {
   }
 }
 
-async function waitForPreview(port: number, maxWaitMs = 20_000): Promise<boolean> {
+async function waitForHttp(url: string, maxWaitMs = 20_000): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
       if (res.status >= 200 && res.status < 500) return true;
     } catch {
       // keep waiting
     }
-    await delay(400);
+    await delay(350);
   }
   return false;
 }
 
 class DockerSandboxManager implements SandboxProvider {
   private inflightEnsures = new Map<string, Promise<SandboxInfo>>();
+  private inflightPublished = new Map<string, Promise<PublishedRuntimeInfo>>();
+  private lastActivity = new Map<string, number>();
+  private networkReady = false;
+  private reaperStarted = false;
+
+  constructor() {
+    this.startReaper();
+  }
+
+  touch(containerName: string) {
+    this.lastActivity.set(containerName, Date.now());
+  }
+
+  private startReaper() {
+    if (this.reaperStarted) return;
+    this.reaperStarted = true;
+    const timer = setInterval(() => {
+      void this.reapIdleContainers().catch(() => {});
+    }, 60_000);
+    if (typeof timer.unref === "function") timer.unref();
+  }
+
+  private async ensureIsolatedNetwork() {
+    if (this.networkReady) return;
+    try {
+      await dockerRun(["network", "inspect", NETWORK_NAME], 5000);
+      this.networkReady = true;
+      return;
+    } catch {
+      // Create dedicated bridge network with inter-container communication disabled (ICC=false)
+      // so one tenant's sandbox can never talk to another tenant's sandbox!
+      const args = [
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "-o",
+        "com.docker.network.bridge.enable_icc=false",
+        ...(INTERNAL_NETWORK ? ["--internal"] : []),
+        NETWORK_NAME,
+      ];
+      try {
+        await dockerRun(args, 10_000);
+      } catch {
+        // Race condition if another worker created it concurrently
+      }
+      this.networkReady = true;
+    }
+  }
+
+  private async listManagedRunningContainers(): Promise<Array<{ name: string; kind: "dev" | "pub" }>> {
+    try {
+      const { stdout } = await dockerRun(
+        ["ps", "--filter", "label=lengchuang.sandbox=1", "--format", "{{.Names}}\t{{.Label \"lengchuang.kind\"}}"],
+        5000,
+      );
+      return stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const [name, kind] = line.split("\t");
+          return { name, kind: kind === "pub" ? "pub" : "dev" };
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Stops containers that have been idle longer than their timeout to free host RAM.
+   */
+  async reapIdleContainers(): Promise<number> {
+    const running = await this.listManagedRunningContainers();
+    const now = Date.now();
+    let stopped = 0;
+
+    for (const item of running) {
+      const last = this.lastActivity.get(item.name);
+      if (last === undefined) {
+        // Container existed before server restart — seed timestamp so it gets one full grace window.
+        this.lastActivity.set(item.name, now);
+        continue;
+      }
+      const ttl = item.kind === "pub" ? PUB_IDLE_TIMEOUT_MS : IDLE_TIMEOUT_MS;
+      if (now - last > ttl) {
+        await dockerRun(["stop", "-t", "3", item.name], 10_000).catch(() => {});
+        this.lastActivity.delete(item.name);
+        stopped++;
+      }
+    }
+    return stopped;
+  }
+
+  /**
+   * Enforces the global active container cap using LRU eviction before launching a new container.
+   */
+  private async enforceContainerCap(exemptContainer: string) {
+    const running = await this.listManagedRunningContainers();
+    const others = running.filter((c) => c.name !== exemptContainer);
+    if (others.length < MAX_CONTAINERS) return;
+
+    // Sort oldest-activity first (LRU)
+    others.sort((a, b) => (this.lastActivity.get(a.name) ?? 0) - (this.lastActivity.get(b.name) ?? 0));
+    const toEvict = others.slice(0, others.length - MAX_CONTAINERS + 1);
+    for (const victim of toEvict) {
+      await dockerRun(["stop", "-t", "3", victim.name], 10_000).catch(() => {});
+      this.lastActivity.delete(victim.name);
+    }
+  }
+
+  async stats(): Promise<SandboxStats> {
+    const running = await this.listManagedRunningContainers();
+    return {
+      activeDevContainers: running.filter((c) => c.kind === "dev").length,
+      activePublishedContainers: running.filter((c) => c.kind === "pub").length,
+      maxContainers: MAX_CONTAINERS,
+      idleTimeoutMs: IDLE_TIMEOUT_MS,
+      networkName: NETWORK_NAME,
+    };
+  }
 
   async ensure(workspaceKey: string, seedFiles?: Record<string, string>): Promise<SandboxInfo> {
     const existing = this.inflightEnsures.get(workspaceKey);
@@ -125,8 +297,8 @@ class DockerSandboxManager implements SandboxProvider {
     const dir = safeWorkspaceDir(workspaceKey);
     const containerName = containerNameFor(workspaceKey);
     seedWorkspace(dir, seedFiles);
+    this.touch(containerName);
 
-    // Check if container already exists
     let state = "";
     try {
       const { stdout } = await dockerRun(["inspect", "-f", "{{.State.Status}}", containerName], 5000);
@@ -136,7 +308,7 @@ class DockerSandboxManager implements SandboxProvider {
     }
 
     if (state === "running") {
-      const port = await getMappedPort(containerName);
+      const port = await getMappedPort(containerName, 5173);
       if (port) {
         return {
           workspaceKey,
@@ -144,24 +316,30 @@ class DockerSandboxManager implements SandboxProvider {
           status: "running",
           port,
           previewUrl: `http://127.0.0.1:${port}`,
+          lastActiveAt: this.lastActivity.get(containerName),
         };
       }
       await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
       state = "";
     }
 
+    await this.ensureIsolatedNetwork();
+    await this.enforceContainerCap(containerName);
+
     if (state && state !== "running") {
       try {
         await dockerRun(["start", containerName], 10_000);
-        const port = await getMappedPort(containerName);
+        const port = await getMappedPort(containerName, 5173);
         if (port) {
-          await waitForPreview(port, 12_000);
+          await waitForHttp(`http://127.0.0.1:${port}/`, 12_000);
+          this.touch(containerName);
           return {
             workspaceKey,
             containerName,
             status: "running",
             port,
             previewUrl: `http://127.0.0.1:${port}`,
+            lastActiveAt: this.lastActivity.get(containerName),
           };
         }
       } catch {
@@ -169,15 +347,20 @@ class DockerSandboxManager implements SandboxProvider {
       }
     }
 
-    // Launch fresh isolated Docker container bound to host workspace dir
     await dockerRun(
       [
         "run",
         "-d",
         "--name",
         containerName,
+        "--network",
+        NETWORK_NAME,
+        "--add-host",
+        "host.docker.internal:127.0.0.1",
+        "--security-opt",
+        "no-new-privileges:true",
         "--memory",
-        "1024m",
+        DEV_MEMORY,
         "--cpus",
         "1.5",
         "--pids-limit",
@@ -189,24 +372,242 @@ class DockerSandboxManager implements SandboxProvider {
         "--label",
         "lengchuang.sandbox=1",
         "--label",
+        "lengchuang.kind=dev",
+        "--label",
         `lengchuang.workspace=${workspaceKey}`,
         IMAGE_NAME,
       ],
       20_000,
     );
 
-    const port = await getMappedPort(containerName);
+    const port = await getMappedPort(containerName, 5173);
     if (!port) {
       throw new Error("沙箱容器已启动，但未能获取预览端口映射。");
     }
 
-    await waitForPreview(port, 20_000);
+    await waitForHttp(`http://127.0.0.1:${port}/`, 20_000);
+    this.touch(containerName);
     return {
       workspaceKey,
       containerName,
       status: "running",
       port,
       previewUrl: `http://127.0.0.1:${port}`,
+      lastActiveAt: this.lastActivity.get(containerName),
+    };
+  }
+
+  /**
+   * Builds and starts a lightweight production container (`NODE_ENV=production` Express + SQLite)
+   * for a published app at `/p/<projectId>/`, preserving its persistent SQLite database across re-publishes.
+   */
+  async deployPublished(
+    projectId: string,
+    files: Record<string, string>,
+  ): Promise<{ runtime: PublishedRuntimeInfo; buildOutput: string }> {
+    const dir = safePublishedDir(projectId);
+    const containerName = publishedContainerNameFor(projectId);
+    syncPublishedFiles(dir, files);
+
+    await this.ensureIsolatedNetwork();
+
+    // 1. Run production TypeScript check + Vite build rooted at /p/<projectId>/ inside a one-shot isolated container
+    const basePath = `/p/${encodeURIComponent(projectId)}/`;
+    const buildCmd = [
+      "set -e",
+      "mkdir -p /workspace/data",
+      "if [ ! -e /workspace/node_modules ]; then ln -s /opt/sandbox-template/node_modules /workspace/node_modules; fi",
+      "export PATH=/opt/sandbox-template/node_modules/.bin:$PATH",
+      "npx tsc --noEmit",
+      `npx vite build --base=${JSON.stringify(basePath)}`,
+    ].join(" && ");
+
+    const buildRes = await new Promise<ExecCommandResult>((resolvePromise) => {
+      const started = Date.now();
+      const child = spawn(
+        "docker",
+        [
+          "run",
+          "--rm",
+          "--network",
+          "none",
+          "--security-opt",
+          "no-new-privileges:true",
+          "--memory",
+          "1024m",
+          "--cpus",
+          "2",
+          "-v",
+          `${dir}:/workspace`,
+          "--entrypoint",
+          "bash",
+          IMAGE_NAME,
+          "-lc",
+          buildCmd,
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let output = "";
+      const collect = (buf: Buffer) => {
+        if (output.length < MAX_EXEC_OUTPUT) output += buf.toString("utf8");
+      };
+      child.stdout.on("data", collect);
+      child.stderr.on("data", collect);
+      const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolvePromise({ command: "vite build", exitCode: code ?? 1, output, durationMs: Date.now() - started });
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolvePromise({ command: "vite build", exitCode: 1, output: err.message, durationMs: Date.now() - started });
+      });
+    });
+
+    if (buildRes.exitCode !== 0) {
+      throw new Error(`发布构建失败（退出码 ${buildRes.exitCode}）：\n${buildRes.output.slice(-1500)}`);
+    }
+
+    // 2. Replace production container with fresh lightweight Express + SQLite process
+    await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
+    const runtime = await this.ensurePublished(projectId);
+    return { runtime, buildOutput: buildRes.output };
+  }
+
+  /**
+   * Ensures a published project's lightweight production container is running (auto-wakes if asleep).
+   */
+  async ensurePublished(projectId: string, seedFiles?: Record<string, string>): Promise<PublishedRuntimeInfo> {
+    const existing = this.inflightPublished.get(projectId);
+    if (existing) return existing;
+
+    const promise = this.doEnsurePublished(projectId, seedFiles).finally(() => {
+      this.inflightPublished.delete(projectId);
+    });
+    this.inflightPublished.set(projectId, promise);
+    return promise;
+  }
+
+  private async doEnsurePublished(projectId: string, seedFiles?: Record<string, string>): Promise<PublishedRuntimeInfo> {
+    const dir = safePublishedDir(projectId);
+    const containerName = publishedContainerNameFor(projectId);
+    this.touch(containerName);
+
+    let state = "";
+    try {
+      const { stdout } = await dockerRun(["inspect", "-f", "{{.State.Status}}", containerName], 5000);
+      state = stdout.trim();
+    } catch {
+      state = "";
+    }
+
+    if (state === "running") {
+      const port = await getMappedPort(containerName, 3001);
+      if (port) {
+        return {
+          projectId,
+          containerName,
+          status: "running",
+          port,
+          internalUrl: `http://127.0.0.1:${port}`,
+        };
+      }
+      await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
+      state = "";
+    }
+
+    // If published dist/ doesn't exist yet on disk (e.g. cold server restore from MySQL), build from seedFiles
+    if (!existsSync(join(dir, "dist", "index.html"))) {
+      if (seedFiles && Object.keys(seedFiles).length > 0) {
+        const { runtime } = await this.deployPublished(projectId, seedFiles);
+        return runtime;
+      }
+      return { projectId, containerName, status: "stopped", port: null, internalUrl: null };
+    }
+
+    await this.ensureIsolatedNetwork();
+    await this.enforceContainerCap(containerName);
+
+    if (state && state !== "running") {
+      try {
+        await dockerRun(["start", containerName], 10_000);
+        const port = await getMappedPort(containerName, 3001);
+        if (port) {
+          await waitForHttp(`http://127.0.0.1:${port}/`, 10_000);
+          this.touch(containerName);
+          return {
+            projectId,
+            containerName,
+            status: "running",
+            port,
+            internalUrl: `http://127.0.0.1:${port}`,
+          };
+        }
+      } catch {
+        await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
+      }
+    }
+
+    const startScript = [
+      "mkdir -p /workspace/data",
+      "if [ ! -e /workspace/node_modules ]; then ln -s /opt/sandbox-template/node_modules /workspace/node_modules; fi",
+      "export PATH=/opt/sandbox-template/node_modules/.bin:$PATH",
+      "export NODE_ENV=production",
+      "export API_PORT=3001",
+      "cd /workspace",
+      "exec npx tsx server/index.ts",
+    ].join(" && ");
+
+    await dockerRun(
+      [
+        "run",
+        "-d",
+        "--name",
+        containerName,
+        "--network",
+        NETWORK_NAME,
+        "--add-host",
+        "host.docker.internal:127.0.0.1",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--memory",
+        PUB_MEMORY,
+        "--cpus",
+        "0.75",
+        "--pids-limit",
+        "128",
+        "-p",
+        "127.0.0.1:0:3001",
+        "-v",
+        `${dir}:/workspace`,
+        "--label",
+        "lengchuang.sandbox=1",
+        "--label",
+        "lengchuang.kind=pub",
+        "--label",
+        `lengchuang.project=${projectId}`,
+        "--entrypoint",
+        "bash",
+        IMAGE_NAME,
+        "-lc",
+        startScript,
+      ],
+      20_000,
+    );
+
+    const port = await getMappedPort(containerName, 3001);
+    if (!port) {
+      throw new Error("生产容器已启动，但未能获取端口映射。");
+    }
+
+    await waitForHttp(`http://127.0.0.1:${port}/`, 12_000);
+    this.touch(containerName);
+    return {
+      projectId,
+      containerName,
+      status: "running",
+      port,
+      internalUrl: `http://127.0.0.1:${port}`,
     };
   }
 
@@ -216,13 +617,15 @@ class DockerSandboxManager implements SandboxProvider {
       const { stdout } = await dockerRun(["inspect", "-f", "{{.State.Status}}", containerName], 4000);
       const st = stdout.trim();
       if (st === "running") {
-        const port = await getMappedPort(containerName);
+        const port = await getMappedPort(containerName, 5173);
+        if (port) this.touch(containerName);
         return {
           workspaceKey,
           containerName,
           status: port ? "running" : "starting",
           port,
           previewUrl: port ? `http://127.0.0.1:${port}` : null,
+          lastActiveAt: this.lastActivity.get(containerName),
         };
       }
       return { workspaceKey, containerName, status: "stopped", port: null, previewUrl: null };
@@ -295,6 +698,7 @@ class DockerSandboxManager implements SandboxProvider {
   async writeFile(workspaceKey: string, relPath: string, content: string): Promise<FileMutationResult> {
     const dir = safeWorkspaceDir(workspaceKey);
     const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    this.touch(containerNameFor(workspaceKey));
     const existed = existsSync(absPath);
     const before = existed ? readFileSync(absPath, "utf8") : "";
     mkdirSync(dirname(absPath), { recursive: true });
@@ -313,6 +717,7 @@ class DockerSandboxManager implements SandboxProvider {
   async editFile(workspaceKey: string, relPath: string, oldText: string, newText: string): Promise<FileMutationResult> {
     const dir = safeWorkspaceDir(workspaceKey);
     const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    this.touch(containerNameFor(workspaceKey));
     if (!existsSync(absPath)) {
       throw new Error(`无法编辑，文件不存在：${cleanRel}`);
     }
@@ -340,6 +745,7 @@ class DockerSandboxManager implements SandboxProvider {
   async deleteFile(workspaceKey: string, relPath: string): Promise<FileMutationResult> {
     const dir = safeWorkspaceDir(workspaceKey);
     const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    this.touch(containerNameFor(workspaceKey));
     if (!existsSync(absPath)) {
       throw new Error(`文件不存在：${cleanRel}`);
     }
@@ -362,6 +768,7 @@ class DockerSandboxManager implements SandboxProvider {
     options?: { timeoutMs?: number; onChunk?: (chunk: string) => void; signal?: AbortSignal },
   ): Promise<ExecCommandResult> {
     const containerName = containerNameFor(workspaceKey);
+    this.touch(containerName);
     const timeoutMs = Math.min(options?.timeoutMs ?? 60_000, 120_000);
     const started = Date.now();
 

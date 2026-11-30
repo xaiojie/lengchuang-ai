@@ -26,7 +26,7 @@ import { keySettingsLink } from "@/lib/destination";
 import { UsageRecords } from "./UsageRecords";
 import { bundleDataAccess, normalizeBundle, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
 import { AppFrame, TrialFrame, type TrialFailure } from "./AppFrame";
-import { SandboxCodePane, SandboxPreviewPane, SandboxTerminalPane } from "./SandboxTools";
+import { SandboxCodePane, SandboxPreviewPane, SandboxPublishPane, SandboxTerminalPane } from "./SandboxTools";
 import { threadQuery, useTabDraft, type Versions } from "./thread-state";
 import { useVersionPreview } from "./useVersionPreview";
 
@@ -429,6 +429,14 @@ export function ProjectTools({
           </>
         )}
         {tool === "publish" && !comparing && (
+          sandboxMode || sandboxPreviewUrl ? (
+            <SandboxPublishPane
+              projectId={id}
+              threadId={threadId}
+              publication={data.publication}
+              onPublished={load}
+            />
+          ) : (
           <div className="ws-pane">
             <h2>发布</h2>
             <p>{data.bundle ? runtimeLabel(data.bundle) : "先在浏览器中试跑这一版，满意后发布到作品链接。"}</p>
@@ -492,6 +500,7 @@ export function ProjectTools({
               </div>
             ))}
           </div>
+          )
         )}
         {tool === "history" && !comparing && (
           <div className="ws-pane">

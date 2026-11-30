@@ -1,0 +1,136 @@
+const STRIP_REQUEST_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "content-length",
+  "upgrade",
+  "accept-encoding",
+]);
+
+const STRIP_RESPONSE_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "content-length",
+  "content-encoding",
+]);
+
+/**
+ * Tiny client-side shim injected into proxied HTML documents so root-relative
+ * `/api/...` calls seamlessly route through the mounted base path (e.g. `/p/<id>` or `/api/sandbox/<id>/proxy`).
+ */
+export function buildApiShimScript(basePath: string): string {
+  const cleanBase = basePath.replace(/\/+$/, "");
+  return `<script data-lc-proxy-shim="1">(function(){var B=${JSON.stringify(cleanBase)};function rw(u){if(typeof u!=="string")return u;if(u==="/api"||u.indexOf("/api/")===0||u.indexOf("/api?")===0)return B+u;return u;}var of=window.fetch;if(of){window.fetch=function(i,n){if(typeof i==="string")return of.call(this,rw(i),n);if(i&&typeof URL!=="undefined"&&i instanceof URL&&i.origin===location.origin){var p=rw(i.pathname+i.search);if(p!==i.pathname+i.search)return of.call(this,p,n);}if(i&&typeof Request!=="undefined"&&i instanceof Request){try{var u=new URL(i.url);if(u.origin===location.origin){var np=rw(u.pathname+u.search);if(np!==u.pathname+u.search)return of.call(this,new Request(np,i),n);}}catch(e){}}return of.call(this,i,n);};}var ox=window.XMLHttpRequest&&XMLHttpRequest.prototype.open;if(ox){XMLHttpRequest.prototype.open=function(m,u){var a=Array.prototype.slice.call(arguments);if(typeof u==="string")a[1]=rw(u);return ox.apply(this,a);};}})();</script>`;
+}
+
+function rewriteHtml(html: string, basePath: string, rewriteDevAssets: boolean): string {
+  const cleanBase = basePath.replace(/\/+$/, "");
+  let out = html;
+  if (rewriteDevAssets) {
+    out = out.replace(
+      /(<(?:script|link|img|source|a)\b[^>]*?\s(?:src|href)=["'])\/(?!\/)/gi,
+      `$1${cleanBase}/`,
+    );
+  }
+  const shim = buildApiShimScript(cleanBase);
+  if (/<head\b[^>]*>/i.test(out)) {
+    out = out.replace(/<head\b[^>]*>/i, (match) => match + shim);
+  } else {
+    out = shim + out;
+  }
+  return out;
+}
+
+function rewriteDevJs(code: string, basePath: string): string {
+  const cleanBase = basePath.replace(/\/+$/, "");
+  // Rewrite Vite dev-server root-relative module specifiers (`from "/src/..."`, `import "/@vite/client"`, etc.)
+  return code
+    .replace(
+      /(\b(?:from|import)\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
+      `$1${cleanBase}/`,
+    )
+    .replace(
+      /(\bimport\s*\(\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
+      `$1${cleanBase}/`,
+    );
+}
+
+export async function proxyToContainer(params: {
+  request: Request;
+  targetOrigin: string;
+  subPath: string;
+  basePath: string;
+  rewriteDevAssets?: boolean;
+}): Promise<Response> {
+  const { request, targetOrigin, subPath, basePath, rewriteDevAssets = false } = params;
+  const incomingUrl = new URL(request.url);
+  const normalizedSub = subPath.startsWith("/") ? subPath : "/" + subPath;
+
+  // Strip internal `thread` query param used only by our proxy route when forwarding root page
+  const forwardSearch = new URLSearchParams(incomingUrl.searchParams);
+  if (rewriteDevAssets) forwardSearch.delete("__lc_thread");
+  const qs = forwardSearch.toString();
+  const targetUrl = `${targetOrigin}${normalizedSub}${qs ? "?" + qs : ""}`;
+
+  const forwardHeaders = new Headers();
+  request.headers.forEach((value, key) => {
+    if (!STRIP_REQUEST_HEADERS.has(key.toLowerCase())) {
+      forwardHeaders.set(key, value);
+    }
+  });
+
+  const hasBody = !["GET", "HEAD"].includes(request.method.toUpperCase());
+  const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(targetUrl, {
+      method: request.method,
+      headers: forwardHeaders,
+      body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    return new Response("应用容器正在唤醒或暂不可用，请稍后刷新重试。", {
+      status: 502,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
+  const respHeaders = new Headers();
+  upstream.headers.forEach((value, key) => {
+    if (!STRIP_RESPONSE_HEADERS.has(key.toLowerCase())) {
+      respHeaders.set(key, value);
+    }
+  });
+
+  const location = upstream.headers.get("location");
+  if (location && location.startsWith("/") && !location.startsWith(basePath)) {
+    respHeaders.set("location", basePath.replace(/\/+$/, "") + location);
+  }
+
+  const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+
+  if (contentType.includes("text/html")) {
+    const html = await upstream.text();
+    const rewritten = rewriteHtml(html, basePath, rewriteDevAssets);
+    respHeaders.set("Cache-Control", "no-store");
+    return new Response(rewritten, { status: upstream.status, headers: respHeaders });
+  }
+
+  if (
+    rewriteDevAssets &&
+    (contentType.includes("javascript") || contentType.includes("ecmascript") || normalizedSub.endsWith(".tsx") || normalizedSub.endsWith(".ts"))
+  ) {
+    const js = await upstream.text();
+    const rewritten = rewriteDevJs(js, basePath);
+    respHeaders.set("Cache-Control", "no-store");
+    return new Response(rewritten, { status: upstream.status, headers: respHeaders });
+  }
+
+  const raw = await upstream.arrayBuffer();
+  return new Response(raw, { status: upstream.status, headers: respHeaders });
+}

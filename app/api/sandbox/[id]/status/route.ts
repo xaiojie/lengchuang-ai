@@ -15,7 +15,8 @@ export function GET(request: Request, { params }: Context) {
     const wsKey = workspaceKeyFor(id, thread.id);
     const info = await sandboxManager.status(wsKey);
     const logs = info.status === "running" ? await sandboxManager.getPreviewLogs(wsKey, 100) : "";
-    return reply({ sandbox: info, logs });
+    const stats = await sandboxManager.stats();
+    return reply({ sandbox: info, logs, stats });
   });
 }
 

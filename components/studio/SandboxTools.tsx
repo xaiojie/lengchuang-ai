@@ -5,15 +5,18 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   ExternalLink,
   FileCode2,
   Folder,
   FolderOpen,
+  Globe,
   Monitor,
   Pencil,
   Play,
   RefreshCw,
+  Rocket,
   Save,
   Search,
   Smartphone,
@@ -36,9 +39,16 @@ export function SandboxPreviewPane({
   onUrlChange: (url: string | null) => void;
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [useProxy, setUseProxy] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return !["localhost", "127.0.0.1"].includes(window.location.hostname);
+  });
   const [nonce, setNonce] = useState(0);
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState("");
+
+  const proxyUrl = `/api/sandbox/${encodeURIComponent(projectId)}/proxy/?__lc_thread=${encodeURIComponent(threadId)}`;
+  const activeUrl = previewUrl ? (useProxy ? proxyUrl : previewUrl) : null;
 
   const wakeSandbox = useCallback(async () => {
     if (starting) return;
@@ -61,9 +71,24 @@ export function SandboxPreviewPane({
   return (
     <div className="sbx-preview-wrap">
       <div className="sbx-preview-bar">
-        <span className="sbx-preview-url" title={previewUrl || "沙箱未启动"}>
-          {previewUrl || "等待全栈容器启动…"}
+        <span className="sbx-preview-url" title={activeUrl || "沙箱未启动"}>
+          {activeUrl || "等待全栈容器启动…"}
         </span>
+        {previewUrl && (
+          <button
+            type="button"
+            className="sbx-icon-btn"
+            aria-pressed={useProxy}
+            onClick={() => {
+              setUseProxy((v) => !v);
+              setNonce((n) => n + 1);
+            }}
+            title={useProxy ? "当前使用同源公网代理，点击切回直连" : "切换为同源公网代理预览"}
+          >
+            <Globe size={13} />
+            {useProxy ? "公网代理" : "本地直连"}
+          </button>
+        )}
         <button
           type="button"
           className="sbx-icon-btn"
@@ -85,16 +110,16 @@ export function SandboxPreviewPane({
         <button
           type="button"
           className="sbx-icon-btn"
-          onClick={() => (previewUrl ? setNonce((n) => n + 1) : void wakeSandbox())}
+          onClick={() => (activeUrl ? setNonce((n) => n + 1) : void wakeSandbox())}
           disabled={starting}
           title="刷新预览"
         >
           <RefreshCw size={14} />
         </button>
-        {previewUrl && (
+        {activeUrl && (
           <a
             className="sbx-icon-btn"
-            href={previewUrl}
+            href={activeUrl}
             target="_blank"
             rel="noreferrer"
             title="新窗口打开"
@@ -106,11 +131,11 @@ export function SandboxPreviewPane({
 
       {err && <p className="ws-error">{err}</p>}
 
-      {previewUrl ? (
+      {activeUrl ? (
         <div className="sbx-iframe-stage" data-viewport={viewport}>
           <iframe
-            key={`${previewUrl}-${nonce}`}
-            src={previewUrl}
+            key={`${activeUrl}-${nonce}`}
+            src={activeUrl}
             title="全栈应用实时预览"
             allow="clipboard-read; clipboard-write"
           />
@@ -380,6 +405,14 @@ export function SandboxCodePane({
       <div className="ws-panel-title">
         <FileCode2 size={16} />
         <h2>沙箱源码（{files.length} 个文件）</h2>
+        <a
+          className="sbx-icon-btn"
+          href={`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`}
+          download
+          title="下载完整 React + Express + SQLite 标准源码 ZIP"
+        >
+          <Download size={13} /> 下载 ZIP
+        </a>
         <button type="button" className="sbx-icon-btn" onClick={refreshFiles} disabled={loading}>
           <RefreshCw size={13} /> 刷新
         </button>
@@ -570,6 +603,115 @@ export function SandboxTerminalPane({
           {running ? "执行中…" : "执行"}
         </button>
       </form>
+    </div>
+  );
+}
+
+export function SandboxPublishPane({
+  projectId,
+  threadId,
+  publication,
+  onPublished,
+}: {
+  projectId: string;
+  threadId: string;
+  publication: { versionId: string; publishedAt: string } | null;
+  onPublished: () => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+  const [buildLog, setBuildLog] = useState("");
+
+  const publicPath = `/p/${encodeURIComponent(projectId)}/`;
+  const exportUrl = `/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`;
+
+  async function handlePublish() {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    setOkMsg("");
+    setBuildLog("");
+    try {
+      const res = await api<{ url: string; publishedAt: string; buildOutput?: string }>(
+        `/api/sandbox/${encodeURIComponent(projectId)}/publish?thread=${encodeURIComponent(threadId)}`,
+        {},
+      );
+      if (res.buildOutput) setBuildLog(res.buildOutput);
+      await onPublished();
+      setOkMsg("全栈生产构建完成，应用已发布上线！");
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(location.origin + publicPath);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setErr("请从链接地址手动复制。");
+    }
+  }
+
+  return (
+    <div className="ws-pane">
+      <h2>全栈一键发布</h2>
+      <p>
+        标准 React + Express + SQLite 全栈托管。发布时自动执行 <code>tsc + vite build</code> 生产构建并启动独立轻量生产容器，重新发布会自动保留线上 SQLite 业务数据。
+      </p>
+
+      {err && <p className="ws-error" role="alert">{err}</p>}
+      {okMsg && <p className="ws-success" role="status">{okMsg}</p>}
+
+      <h4>线上状态</h4>
+      <div className="ws-inset">
+        <h3>{publication ? "全栈应用已上线" : "尚未发布"}</h3>
+        {publication ? (
+          <>
+            <p>最近发布：{new Date(publication.publishedAt).toLocaleString("zh-CN")}</p>
+            <p style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
+              {publicPath}
+            </p>
+            <div className="ws-buttons">
+              <a className="ws-primary" href={publicPath} target="_blank" rel="noreferrer">
+                <ExternalLink size={13} />
+                打开线上作品
+              </a>
+              <button type="button" className="ws-outlined" onClick={() => void copyLink()}>
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                {copied ? "已复制链接" : "复制链接"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <p>点击下方按钮构建并发布，将获得一个固定可访问的全栈公网地址。</p>
+        )}
+      </div>
+
+      <h4>发布与导出</h4>
+      <div className="ws-inset">
+        <div className="ws-buttons">
+          <button type="button" className="ws-primary" disabled={busy} onClick={() => void handlePublish()}>
+            <Rocket size={14} />
+            {busy ? "正在构建并部署生产容器…" : publication ? "重新构建并更新线上版" : "一键构建并发布上线"}
+          </button>
+          <a className="ws-outlined" href={exportUrl} download>
+            <Download size={14} />
+            下载完整源码 (.zip)
+          </a>
+        </div>
+        {buildLog && (
+          <details style={{ marginTop: 10 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--w-muted)" }}>查看本次构建日志</summary>
+            <pre className="sbx-terminal-pre" style={{ marginTop: 6 }}>{buildLog}</pre>
+          </details>
+        )}
+      </div>
     </div>
   );
 }
