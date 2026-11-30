@@ -108,7 +108,7 @@ async def exchange(proc, raw):
     return validate_result(packet["result"])
 
 
-async def read_request(reader, path=b"/execute", limit=FRAME_LIMIT):
+async def read_request(reader, path=b"/execute", limit=FRAME_LIMIT, *, with_headers=False):
     try:
         async with asyncio.timeout(2):
             head = await reader.readuntil(b"\r\n\r\n")
@@ -130,7 +130,8 @@ async def read_request(reader, path=b"/execute", limit=FRAME_LIMIT):
                 raise Fault(413)
             if fields.get(b"content-type", b"").split(b";")[0].lower() != b"application/json":
                 raise Fault(400)
-            return await reader.readexactly(size)
+            body = await reader.readexactly(size)
+            return (body, fields) if with_headers else body
     except (TimeoutError, asyncio.LimitOverrunError, asyncio.IncompleteReadError):
         raise Fault(400) from None
 

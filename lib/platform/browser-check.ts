@@ -11,7 +11,6 @@ const unavailable = () => new ApiError(503, "浏览器检查服务未能提供�
 const timedOut = () => new ApiError(504, "浏览器检查等待超时，本次结果未知。");
 const stopped = () => new ApiError(409, "这个生成任务已经停止。");
 const deadlineMs = 130_000;
-const maxReplyBytes = 2048;
 
 // These slots are independent of published app traffic. Projects belonging to
 // the same account share one slot even if they were created by different visitors.
@@ -37,11 +36,15 @@ async function withBrowserSlot<T>(tenant: string, run: () => Promise<T>) {
   finally { activeTenants.delete(tenant); }
 }
 
-function submit(socketPath: string, input: Buffer, scenario: BrowserScenario, signal: AbortSignal): Promise<BrowserResult> {
+function submit(socketPath: string, input: Buffer, scenario: BrowserScenario, signal: AbortSignal, diagnostics: boolean): Promise<BrowserResult> {
+  const maxReplyBytes = diagnostics ? 4096 : 2048;
   // A lost reply is ambiguous. Each admitted scenario gets exactly one request.
   return new Promise((resolve, reject) => {
     const request = socketRequest({ socketPath, path: "/check", method: "POST", agent: false, signal,
-      maxHeaderSize: 4096, headers: { "Content-Type": "application/json", "Content-Length": input.length } }, response => {
+      maxHeaderSize: 4096, headers: {
+        "Content-Type": "application/json", "Content-Length": input.length,
+        ...(diagnostics && { "X-LC-Diagnostics": "1" }),
+      } }, response => {
       const status = response.statusCode;
       response.on("error", () => reject(signal.aborted ? signal.reason : unavailable()));
       if (status !== 200 || Number(response.headers["content-length"]) > maxReplyBytes) {
@@ -62,7 +65,7 @@ function submit(socketPath: string, input: Buffer, scenario: BrowserScenario, si
         let result: BrowserResult | null = null;
         try {
           const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-          result = parseBrowserResult(JSON.parse(json), scenario);
+          result = parseBrowserResult(JSON.parse(json), scenario, { allowDiagnostic: diagnostics });
         } catch { /* A malformed or truncated receipt cannot attest to a browser run. */ }
         if (response.complete && result) resolve(result); else reject(unavailable());
       });
@@ -111,7 +114,7 @@ async function whileJobRuns<T>(requestSignal: AbortSignal, isRunning: () => Prom
   }
 }
 
-export async function checkBrowser(raw: Record<string, unknown>, tenant: string, signal: AbortSignal, isRunning: () => Promise<boolean>) {
+export async function checkBrowser(raw: Record<string, unknown>, tenant: string, signal: AbortSignal, isRunning: () => Promise<boolean>, diagnostics = false) {
   const scenario = parseBrowserScenario(raw);
   if (!scenario || Object.keys(raw).some(key => !["mode", "viewport", "steps", "html", "bundle"].includes(key)))
     throw new ApiError(400, "请指定桌面或手机和一至二十个浏览器步骤，至少包含一项页面断言。");
@@ -127,7 +130,7 @@ export async function checkBrowser(raw: Record<string, unknown>, tenant: string,
   const result = await withBrowserSlot(tenant, () => whileJobRuns(signal, isRunning, jobSignal => {
     const document = publishedDocument("browser-check", html, bundle ? "candidate" : undefined);
     const input = Buffer.from(JSON.stringify({ document, bundle, ...scenario }));
-    return submit(socketPath, input, scenario, jobSignal);
+    return submit(socketPath, input, scenario, jobSignal, diagnostics);
   }));
   const status = result.code === "unavailable" ? (result.reason === "timeout" ? 504 : 503) : 200;
   return reply(result, status);

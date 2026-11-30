@@ -6,8 +6,16 @@ import { parse as javascript } from "acorn";
 import { parse as html } from "parse5";
 import { parser as python } from "@lezer/python";
 
-function failure(code, detail, path, line) {
-  return { status: "failed", code, detail, path, ...(line && { line }) };
+function lineSnippet(text, line) {
+  if (!text || !line || line < 1) return "";
+  const raw = text.split(/\r\n?|\n/)[line - 1] ?? "";
+  const trimmed = raw.trim().replace(/[\u0000-\u001f\u007f-\u009f]+/gu, " ");
+  return trimmed.length > 140 ? trimmed.slice(0, 139) + "…" : trimmed;
+}
+
+function failure(code, detail, path, line, hint) {
+  const cleaned = typeof hint === "string" ? hint.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, " ").trim().slice(0, 240) : "";
+  return { status: "failed", code, detail, path, ...(line && { line }), ...(cleaned && { hint: cleaned }) };
 }
 
 function checkJavaScript(text, path, sourceType, offset = 0, handler = false, files) {
@@ -17,7 +25,10 @@ function checkJavaScript(text, path, sourceType, offset = 0, handler = false, fi
       allowReturnOutsideFunction: handler || path.endsWith(".cjs") });
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    return failure("syntax", "javascript", path, offset + error.loc.line);
+    const localLine = error.loc?.line || 1;
+    const snippet = lineSnippet(text, localLine);
+    const hint = `${error.message}${snippet ? ` | 代码: ${snippet}` : ""}`;
+    return failure("syntax", "javascript", path, offset + localLine, hint);
   }
   if (!files) return;
   for (const declaration of program.body) {
@@ -25,11 +36,11 @@ function checkJavaScript(text, path, sourceType, offset = 0, handler = false, fi
     if (typeof imported !== "string" || isBuiltin(imported)) continue;
     const relative = imported.startsWith("./") || imported.startsWith("../");
     if (!relative || !Object.hasOwn(files, posix.join(posix.dirname(path), imported)))
-      return failure("structure", "import", path, declaration.loc.start.line);
+      return failure("structure", "import", path, declaration.loc.start.line, `无法解析模块引用 "${imported}"`);
   }
   if (path === "server.mjs" && !program.body.some(item => item.type === "ExportDefaultDeclaration" ||
       item.specifiers?.some(specifier => specifier.exported?.name === "default" || specifier.exported?.value === "default")))
-    return failure("structure", "entry", path);
+    return failure("structure", "entry", path, undefined, "server.mjs 必须包含 export default function handle(request, state)");
 }
 
 function checkHtml(text, path) {
@@ -50,7 +61,8 @@ function checkHtml(text, path) {
     const type = attributes.find(attr => attr.name === "type")?.value.trim().split(";")[0] || "";
     if (!runnableScript.test(type)) continue;
     const line = node.sourceCodeLocation?.startTag?.endLine || 1;
-    if (attributes.some(attr => attr.name === "src")) return failure("structure", "external", path, line);
+    const srcAttr = attributes.find(attr => attr.name === "src");
+    if (srcAttr) return failure("structure", "external", path, line, `发现外部脚本 <script src="${srcAttr.value}">，请将前端脚本内联至 index.html`);
     const script = (node.childNodes ?? []).map(child => child.value || "").join("");
     const problem = checkJavaScript(script, path, type.toLowerCase() === "module" ? "module" : "script", line - 1);
     if (problem) return problem;
@@ -60,7 +72,11 @@ function checkHtml(text, path) {
 function checkPython(text, path) {
   const cursor = python.parse(text).cursor();
   do {
-    if (cursor.type.isError) return failure("syntax", "python", path, text.slice(0, cursor.from).split(/\r\n?|\n/).length);
+    if (cursor.type.isError) {
+      const line = text.slice(0, cursor.from).split(/\r\n?|\n/).length;
+      const snippet = lineSnippet(text, line);
+      return failure("syntax", "python", path, line, snippet ? `语法错误附近代码: ${snippet}` : undefined);
+    }
   } while (cursor.next());
 }
 

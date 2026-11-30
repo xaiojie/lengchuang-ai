@@ -85,6 +85,7 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
     const headers = { Host: site.host, "X-Forwarded-Host": site.host, "X-Forwarded-Proto": site.protocol.slice(0, -1) };
     for (const name of ["content-type","content-length","authorization","x-api-key","anthropic-version","anthropic-beta","x-lingchuang-turn"])
       if (typeof req.headers[name] === "string") headers[name] = req.headers[name];
+    if (suffix === "/check" && req.headers["x-lingchuang-diagnostics"] === "1") headers["x-lingchuang-diagnostics"] = "1";
     const send = target.protocol === "https:" ? requestHttps : request;
     const next = send(target, { path: prefix + suffix, method: "POST", headers }, upstream => {
       const safe = { "Cache-Control": "no-store" };

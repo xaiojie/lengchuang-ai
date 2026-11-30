@@ -31,19 +31,38 @@ function parseCase(value: unknown) {
   return { method, path, body, status, expect };
 }
 
-function matches(body: unknown, assertion: Assertion) {
+function readAt(body: unknown, at: (string | number)[]): { found: boolean; value: unknown } {
   let value = body;
-  for (const key of assertion.at) {
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return false;
+  for (const key of at) {
+    if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return { found: false, value: undefined };
     value = (value as Record<string | number, unknown>)[key];
   }
-  return value === assertion.equals;
+  return { found: true, value };
+}
+
+function boundedDiagnostic(text: string) {
+  return text.replace(/\p{Cc}+/gu, " ").slice(0, 600).toWellFormed();
+}
+
+function previewJson(value: unknown, limit = 300) {
+  try {
+    const text = JSON.stringify(value);
+    if (typeof text !== "string") return "undefined";
+    const clean = text.replace(/\p{Cc}+/gu, " ");
+    return clean.length > limit ? clean.slice(0, limit - 1) + "…" : clean;
+  } catch { return "<unserializable>"; }
+}
+
+function matches(body: unknown, assertion: Assertion) {
+  const actual = readAt(body, assertion.at);
+  return actual.found && actual.value === assertion.equals;
 }
 
 export async function checkApp(db: PlatformDatabase, req: Request, thread: string) {
   const secret = process.env.DSH_PROJECT_SECRET;
   const token = req.headers.get("Authorization")?.replace(/^Bearer /i, "") || req.headers.get("x-api-key") || "";
   const turn = req.headers.get("x-lingchuang-turn");
+  const diagnostics = req.headers.get("x-lingchuang-diagnostics") === "1";
   if (!secret || secret.length < 32 || !uuid.test(thread) || !turn || !uuid.test(turn) ||
       !await allowsInference(secret, thread, token)) throw new ApiError(403, "生成任务凭据无效。");
   const activeJob = () => db.prepare(`SELECT j.id,j.project_id AS project,COALESCE(o.account_id,o.id) AS tenant
@@ -56,7 +75,7 @@ export async function checkApp(db: PlatformDatabase, req: Request, thread: strin
   if (raw.mode === "browser") return checkBrowser(raw, job.tenant, req.signal, async () => {
     const current = await activeJob();
     return current?.id === job.id && current.tenant === job.tenant && current.project === job.project;
-  });
+  }, diagnostics);
   if (raw.mode !== undefined && raw.mode !== "api") throw new ApiError(400, "检查模式无效。");
   const bundle = submittedBundle(raw.bundle);
   if (!Array.isArray(raw.cases) || !raw.cases.length || raw.cases.length > 4) throw new ApiError(400, "一次可验收一至四个接口步骤。");
@@ -74,10 +93,26 @@ export async function checkApp(db: PlatformDatabase, req: Request, thread: strin
       result = await withRuntimeSlot(job.project, viewer, () => executeApp(bundle, { method, path, body, viewer }, state));
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 502) throw error;
-      return reply({ ok:false, code:"execution", passed, total:cases.length });
+      return reply({
+        ok: false, code: "execution", passed, total: cases.length,
+        ...(diagnostics && { diagnostic: boundedDiagnostic(`${method} ${path} 执行失败：后端可能抛出未捕获异常或未返回合法的 {status, body} 对象。`) }),
+      });
     }
-    if (result.status !== step.status) return reply({ ok:false, code:"status", passed, total:cases.length, actualStatus:result.status });
-    if (step.expect && !matches(result.body, step.expect)) return reply({ ok:false, code:"assertion", passed, total:cases.length });
+    if (result.status !== step.status) {
+      return reply({
+        ok: false, code: "status", passed, total: cases.length, actualStatus: result.status,
+        ...(diagnostics && { diagnostic: boundedDiagnostic(`${method} ${path} 预期状态 ${step.status}，实际返回 ${result.status}，响应体: ${previewJson(result.body)}`) }),
+      });
+    }
+    if (step.expect && !matches(result.body, step.expect)) {
+      const actual = readAt(result.body, step.expect.at);
+      return reply({
+        ok: false, code: "assertion", passed, total: cases.length,
+        ...(diagnostics && {
+          diagnostic: boundedDiagnostic(`${method} ${path} 断言字段 ${previewJson(step.expect.at, 100)} 预期 ${previewJson(step.expect.equals, 80)}，实际 ${actual.found ? previewJson(actual.value, 120) : "<字段缺失>"}；响应体: ${previewJson(result.body, 260)}`),
+        }),
+      });
+    }
     if (result.status < 300 && result.state !== undefined && method !== "GET" && method !== "HEAD") state = result.state;
   }
   return reply({ ok:true, code:"ok", passed:cases.length, total:cases.length });

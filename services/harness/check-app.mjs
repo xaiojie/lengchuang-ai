@@ -60,7 +60,7 @@ async function readReceipt(response) {
   return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
 }
 
-export async function runAppCheck(args, { workspace, endpoint, token, messageId, signal, onSnapshot }) {
+export async function runAppCheck(args, { workspace, endpoint, token, messageId, signal, onSnapshot, diagnostics = false }) {
   const { mode, cases } = args;
   const browser = mode === "browser";
   const device = browser && BROWSER_VIEWPORTS.includes(args.viewport) ? { viewport: args.viewport } : {};
@@ -69,7 +69,11 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   if (source.state !== "ready") return browser ? unavailable("bundle") : failed("structure", "bundle");
   if (!source.html?.trim()) return browser ? unavailable("html") : failed("structure", "html", { path: "index.html" });
   if (onSnapshot) onSnapshot(sourceDigest(source.html, source.bundle));
-  if (mode === "source") return parseSources(source.bundle?.files ?? { "index.html": source.html }, signal);
+  if (mode === "source") {
+    const result = await parseSources(source.bundle?.files ?? { "index.html": source.html }, signal);
+    if (!diagnostics) { delete result.hint; delete result.diagnostic; }
+    return result;
+  }
   let body, scenario;
   if (browser) {
     scenario = parseBrowserScenario(args);
@@ -86,7 +90,10 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
     // Only the unit configuration supplies the transport destination and credentials.
     const response = await fetch(endpoint, {
       method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(browser ? 150_000 : 80_000)]),
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "x-lingchuang-turn": messageId },
+      headers: {
+        Authorization: "Bearer " + token, "Content-Type": "application/json", "x-lingchuang-turn": messageId,
+        ...(diagnostics && { "x-lingchuang-diagnostics": "1" }),
+      },
       body: JSON.stringify(body),
     });
     const unavailableReceipt = browser && (response.status === 503 || response.status === 504);
@@ -97,7 +104,7 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
     }
     const result = await readReceipt(response);
     if (browser) {
-      const receipt = parseBrowserResult(result, scenario);
+      const receipt = parseBrowserResult(result, scenario, { allowDiagnostic: diagnostics });
       if (!receipt || (!response.ok && receipt.code !== "unavailable")) return unavailable();
       const { ok, code, ...evidence } = receipt;
       return ok ? { status: "done", code, ...evidence } : failed(code, code, evidence);
@@ -108,13 +115,18 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
     if (result.ok !== false || passed === total || !["status", "assertion", "execution"].includes(result.code))
       return failed("unavailable", "unavailable");
     const actual = result.actualStatus;
+    const diagnostic = diagnostics && typeof result.diagnostic === "string" && result.diagnostic.trim()
+      ? result.diagnostic.trim().slice(0, 600) : undefined;
     return failed("cases", result.code, { passed, total,
-      ...(Number.isInteger(actual) && actual >= 200 && actual <= 599 && { actualStatus: actual }) });
+      ...(Number.isInteger(actual) && actual >= 200 && actual <= 599 && { actualStatus: actual }),
+      ...(diagnostic && { diagnostic }) });
   } catch { return unavailable(); }
 }
 
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
-function describe(kind, result) {
+export function describeCheck(kind, result) {
+  const note = result.diagnostic || result.hint;
+  const suffix = note ? `\n诊断详情：${note}` : "";
   if (kind === "browser") {
     const label = result.viewport === "mobile" ? "手机浏览器" : result.viewport === "desktop" ? "桌面浏览器" : "浏览器";
     if (result.status === "done") return `${label}实测通过，共 ${result.total} 步。`;
@@ -124,14 +136,14 @@ function describe(kind, result) {
       return label + " · " + completed + cause + "，稍后用同一份源码重新检查。";
     }
     const progress = result.code === "browser" && result.total ? `第 ${result.passed + 1}/${result.total} 步。` : "";
-    return label + " · " + progress + (browserDetails[result.reason] ?? modelDetails[result.detail] ?? modelDetails.unavailable);
+    return label + " · " + progress + (browserDetails[result.reason] ?? modelDetails[result.detail] ?? modelDetails.unavailable) + suffix;
   }
   if (result.status === "done") return kind === "source" ? "源码结构与语法检查通过。本次未执行页面交互或业务用例。" :
     `隔离接口验收通过，共 ${result.total} 步。测试数据已丢弃。`;
   const location = result.path ? result.path + (result.line ? " 第 " + result.line + " 行。" : "。") : "";
   const step = result.total ? `第 ${result.passed + 1}/${result.total} 步。` : "";
   const actual = result.actualStatus ? `实际状态 ${result.actualStatus}。` : "";
-  return step + location + (modelDetails[result.detail] ?? modelDetails.unavailable) + actual;
+  return step + location + (modelDetails[result.detail] ?? modelDetails.unavailable) + actual + suffix;
 }
 
 export async function registerAppChecks(ctx, inbox) {
@@ -160,7 +172,7 @@ export async function registerAppChecks(ctx, inbox) {
         } } },
     },
     timeoutMs: 155_000,
-    output: { schema: { type: "object", additionalProperties: true }, render: (args, result) => [{ type: "text", text: describe(args.mode, result) }] },
+    output: { schema: { type: "object", additionalProperties: true }, render: (args, result) => [{ type: "text", text: describeCheck(args.mode, result) }] },
     async execute(args, execution) {
       const turn = inbox.current;
       if (execution.agent?.id !== inbox.sessionId || !turn?.id || turn.closed) throw Error("请在工作台的当前生成任务中检查作品。");

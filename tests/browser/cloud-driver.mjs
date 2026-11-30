@@ -187,3 +187,22 @@ test("startup failure is distinguished from a failed project check", async () =>
   assert.deepEqual(await runBrowserCheck(job, null, { executablePath: "/missing-browser-for-lc-fixture" }),
     result(job, 0, "runtime", "unavailable"));
 });
+
+test("opt-in diagnostics name the overflowing element, runtime error or missing control on the actual page", async () => {
+  const samples = [
+    [work('<style>body{margin:0}.wide{width:700px}</style><section id="summary" class="wide">摘要</section>', [layout], { viewport: "mobile" }),
+      "overflow", [/390px/, /700px/, /section#summary\.wide/]],
+    [work('<p>就绪</p><script>throw Error("未定义的示例函数")</script>', [text("就绪")]),
+      "runtime", [/未定义的示例函数/]],
+    [work('<button>提交申请</button><label>主题<input></label>', [click("不存在的按钮"), layout]),
+      "missing", [/click/, /不存在的按钮/, /提交申请/, /主题/]],
+    [work('<label>库存<input value="37"></label>', [value("库存", "42")]),
+      "assertion", [/库存/, /37/, /42/]],
+  ];
+  for (const [job, reason, expected] of samples) {
+    const { diagnostic, ...receipt } = await runBrowserCheck(job, null, { ...options, diagnostics: true });
+    assert.deepEqual(receipt, result(job, 0, reason));
+    assert.ok(diagnostic.length <= 600);
+    for (const match of expected) assert.match(diagnostic, match);
+  }
+});

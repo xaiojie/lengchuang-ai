@@ -69,7 +69,10 @@ const callBackend = request => {
 
 let result;
 try {
-  result = await runBrowserCheck(work, callBackend, {executablePath: "/usr/bin/chromium-headless-shell"});
+  result = await runBrowserCheck(work, callBackend, {
+    executablePath: "/usr/bin/chromium-headless-shell",
+    diagnostics: work.diagnostics === true,
+  });
 } catch {
   result = {ok: false, code: "unavailable", reason: "runtime", passed: 0, total: work.steps.length, viewport: work.viewport};
 }

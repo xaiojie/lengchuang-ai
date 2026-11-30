@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseBrowserScenario } from "../../shared/browser-check.mjs";
+import { MAX_BROWSER_DIAGNOSTIC, parseBrowserScenario } from "../../shared/browser-check.mjs";
 
 // This origin never has a listening HTTP server. Only the three routes below can respond.
 const rootURL = "http://127.0.0.1:19421/";
@@ -12,11 +12,18 @@ const uiTimeout = 3500;
 const runTimeout = 95_000;
 const isAppDocument = url => url === "about:srcdoc" || url.startsWith("about:srcdoc#");
 
+function cleanDiagnostic(text, max = MAX_BROWSER_DIAGNOSTIC) {
+  if (typeof text !== "string") return "";
+  const cleaned = text.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim();
+  return (cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned).toWellFormed();
+}
+
 class CheckFailure extends Error {
-  constructor(reason, code = "browser") {
+  constructor(reason, code = "browser", diagnostic = "") {
     super(reason);
     this.reason = reason;
     this.code = code;
+    this.diagnostic = cleanDiagnostic(diagnostic);
   }
 }
 
@@ -79,7 +86,7 @@ async function selectVisibleLabel(field, label, state) {
   finally { await option.dispose(); }
 }
 
-async function checkLayout(page, frame, width) {
+async function checkLayout(page, frame, width, diagnostics = false) {
   // An isolated Chromium world reads native layout metrics even if the app redefines JS properties.
   const main = await page.context().newCDPSession(page);
   let child;
@@ -101,16 +108,81 @@ async function checkLayout(page, frame, width) {
     if (exceptionDetails || !Array.isArray(metrics) || metrics.length !== 4 || !metrics.every(Number.isFinite) || metrics[1] <= 0)
       throw new CheckFailure("runtime");
     const [viewport, available, documentWidth, bodyWidth] = metrics;
-    if (viewport > width || available > width || Math.max(documentWidth, bodyWidth) > available) throw new CheckFailure("overflow");
+    if (viewport > width || available > width || Math.max(documentWidth, bodyWidth) > available) {
+      let detail = "";
+      if (diagnostics) {
+        const overflow = await session.send("Runtime.evaluate", {
+          contextId: executionContextId, returnByValue: true,
+          expression: `(() => {
+            const avail = document.documentElement.clientWidth;
+            const found = [];
+            for (const el of document.querySelectorAll("*")) {
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0 && r.right > avail + 1) {
+                const tag = el.tagName.toLowerCase();
+                const id = el.id ? "#" + el.id : "";
+                const cls = typeof el.className === "string" && el.className.trim()
+                  ? "." + el.className.trim().split(/\\s+/).slice(0, 2).join(".") : "";
+                found.push(tag + id + cls + "(right=" + Math.round(r.right) + ",w=" + Math.round(r.width) + ")");
+                if (found.length >= 5) break;
+              }
+            }
+            return found;
+          })()`,
+        }).catch(() => null);
+        const culprits = Array.isArray(overflow?.result?.value) && overflow.result.value.length
+          ? " 溢出元素: " + overflow.result.value.join(", ") : "";
+        detail = `可用宽度 ${available}px，实际内容宽度 ${Math.max(documentWidth, bodyWidth)}px。${culprits}`;
+      }
+      throw new CheckFailure("overflow", "browser", detail);
+    }
   } finally {
     if (child) await child.detach().catch(() => {});
     await main.detach().catch(() => {});
   }
 }
 
-async function interact(page, frame, step, viewport, state) {
+async function inspectFrame(frame, step, reason) {
+  if (!frame) return "";
+  try {
+    const info = await Promise.race([
+      frame.evaluate(() => {
+        const visible = el => {
+          if (!el || el.hidden) return false;
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        const controls = [];
+        for (const el of document.querySelectorAll("button,a,[role='button'],[role='tab'],[role='link'],input,select,textarea,label")) {
+          if (!visible(el)) continue;
+          const label = el.getAttribute("aria-label") || (el.labels?.[0]?.innerText) || el.innerText || el.getAttribute("placeholder") || "";
+          const name = label.replace(/\s+/g, " ").trim().slice(0, 32);
+          if (name && !controls.includes(name)) controls.push(name);
+          if (controls.length >= 14) break;
+        }
+        const text = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 220);
+        return { controls, text };
+      }),
+      delay(600, null),
+    ]);
+    const parts = [];
+    if (step) {
+      const target = step.target ? ` "${step.target}"` : "";
+      parts.push(`失败动作: ${step.action}${target}`);
+    }
+    if (info?.controls?.length && ["missing", "ambiguous", "interaction"].includes(reason))
+      parts.push(`当前可见控件: [${info.controls.join(" | ")}]`);
+    if (info?.text && ["assertion", "missing"].includes(reason))
+      parts.push(`页面可见文本摘录: ${info.text}`);
+    return cleanDiagnostic(parts.join("；"));
+  } catch { return ""; }
+}
+
+async function interact(page, frame, step, viewport, state, diagnostics) {
   const { action, target, value } = step;
-  if (action === "layout") return checkLayout(page, frame, dimensions[viewport].width);
+  if (action === "layout") return checkLayout(page, frame, dimensions[viewport].width, diagnostics);
   const text = frame.getByText(target, { exact: true });
   if (action === "expectText")
     return poll(() => text.filter({ visible: true }).count(), "assertion", state);
@@ -139,17 +211,28 @@ async function interact(page, frame, step, viewport, state) {
   const control = await oneVisible([field], state);
   if (action === "fill") return control.fill(value);
   if (action === "select") return selectVisibleLabel(control, value, state);
-  return poll(async () => (await control.inputValue()) === value, "assertion", state);
+  let lastActual;
+  try {
+    return await poll(async () => {
+      lastActual = await control.inputValue();
+      return lastActual === value;
+    }, "assertion", state);
+  } catch (error) {
+    if (diagnostics && error instanceof CheckFailure && !error.diagnostic) {
+      error.diagnostic = cleanDiagnostic(`字段 "${target}" 实际值为 "${lastActual ?? ""}"，预期为 "${value}"`);
+    }
+    throw error;
+  }
 }
 
-async function verifyPage(page, work, scenario, moduleText, callBackend, state, fail, advance) {
+async function verifyPage(page, work, scenario, moduleText, callBackend, state, fail, advance, diagnostics) {
   const context = page.context();
   let loading = false, rootRequestAllowed = false;
   context.on("page", popup => {
     fail("navigation");
     void popup.close().catch(() => {});
   });
-  page.on("pageerror", () => fail("runtime"));
+  page.on("pageerror", err => fail("runtime", "browser", diagnostics ? `页面未捕获 JS 异常: ${err?.message || err}` : ""));
   page.on("crash", () => fail("runtime"));
   page.on("worker", () => fail("navigation"));
   page.on("frameattached", frame => { if (frame.parentFrame() !== page.mainFrame()) fail("navigation"); });
@@ -157,9 +240,9 @@ async function verifyPage(page, work, scenario, moduleText, callBackend, state, 
   page.on("console", message => {
     if (message.type() !== "error") return;
     const content = message.text();
-    if (/Blocked form submission.*allow-forms/i.test(content)) fail("interaction");
-    else if (/frame-src|form-action|allow-popups|unsafe attempt to initiate navigation/i.test(content)) fail("navigation");
-    else if (/^(about:srcdoc|blob:null\/)/.test(message.location().url) && !/Content Security Policy/i.test(content)) fail("runtime");
+    if (/Blocked form submission.*allow-forms/i.test(content)) fail("interaction", "browser", diagnostics ? `表单提交被拦截: ${content}` : "");
+    else if (/frame-src|form-action|allow-popups|unsafe attempt to initiate navigation/i.test(content)) fail("navigation", "browser", diagnostics ? `非法跳转或策略拦截: ${content}` : "");
+    else if (/^(about:srcdoc|blob:null\/)/.test(message.location().url) && !/Content Security Policy/i.test(content)) fail("runtime", "browser", diagnostics ? `控制台报错: ${content}` : "");
   });
   page.on("framenavigated", frame => {
     const url = frame.url();
@@ -239,10 +322,14 @@ async function verifyPage(page, work, scenario, moduleText, callBackend, state, 
     if (state.error) throw state.error;
   }
   let frame = await load(false);
+  state.frame = frame;
   await settle();
   for (const step of scenario.steps) {
-    if (step.action === "reload") frame = await load(true);
-    else await interact(page, frame, step, scenario.viewport, state);
+    state.step = step;
+    if (step.action === "reload") {
+      frame = await load(true);
+      state.frame = frame;
+    } else await interact(page, frame, step, scenario.viewport, state, diagnostics);
     await settle();
     advance();
   }
@@ -253,20 +340,23 @@ async function verifyPage(page, work, scenario, moduleText, callBackend, state, 
  * callBackend resolves generated HTTP responses ({status, body}) and rejects execution/transport failures.
  * Only trusted callers may supply a Chromium binary or the public frame module text.
  */
-export async function runBrowserCheck(work, callBackend, { chromium, executablePath, channel, frameModule } = {}) {
+export async function runBrowserCheck(work, callBackend, { chromium, executablePath, channel, frameModule, diagnostics = false } = {}) {
   const scenario = parseBrowserScenario(work);
   const total = Array.isArray(work?.steps) ? work.steps.length : 0;
   const viewport = work?.viewport === "mobile" ? "mobile" : "desktop";
   let passed = 0;
-  const receipt = (code, reason) => ({ ok: code === "ok", code, passed, total, viewport, ...(reason && { reason }) });
+  const receipt = (code, reason, diagnostic) => {
+    const note = diagnostics && code === "browser" ? cleanDiagnostic(diagnostic) : "";
+    return { ok: code === "ok", code, passed, total, viewport, ...(reason && { reason }), ...(note && { diagnostic: note }) };
+  };
   if (!scenario || typeof work.document !== "string" || typeof work.backend !== "boolean") return receipt("browser", "interaction");
-  const state = { pending: 0, activity: 0, error: null, stopped: false };
+  const state = { pending: 0, activity: 0, error: null, stopped: false, frame: null, step: null };
   const deadline = Date.now() + runTimeout;
   let browser, context, timer, running = false, notify;
   const failed = new Promise(resolve => { notify = resolve; });
-  function fail(reason, code = "browser") {
+  function fail(reason, code = "browser", diagnostic = "") {
     if (state.stopped || state.error) return;
-    state.error = new CheckFailure(reason, code);
+    state.error = new CheckFailure(reason, code, diagnostic);
     notify(state.error);
   }
   try {
@@ -286,7 +376,7 @@ export async function runBrowserCheck(work, callBackend, { chromium, executableP
       context.setDefaultNavigationTimeout(10_000);
       const page = await context.newPage();
       running = true;
-      await verifyPage(page, work, scenario, moduleText, callBackend, state, fail, () => { passed++; });
+      await verifyPage(page, work, scenario, moduleText, callBackend, state, fail, () => { passed++; }, diagnostics);
     };
     const outcome = await Promise.race([run(), failed]);
     if (outcome instanceof CheckFailure) throw outcome;
@@ -294,10 +384,20 @@ export async function runBrowserCheck(work, callBackend, { chromium, executableP
   } catch (error) {
     passed = Math.min(passed, total - 1);
     const failure = state.error || error;
-    if (failure instanceof CheckFailure) return receipt(failure.code, failure.reason);
+    if (failure instanceof CheckFailure) {
+      let diagnostic = failure.diagnostic;
+      if (diagnostics && failure.code === "browser" && !diagnostic && state.frame) {
+        diagnostic = await inspectFrame(state.frame, state.step, failure.reason);
+      }
+      return receipt(failure.code, failure.reason, diagnostic);
+    }
     if (!running) return receipt("unavailable", "runtime");
-    if (/strict mode violation/.test(failure?.message)) return receipt("browser", "ambiguous");
-    return receipt("browser", "interaction");
+    if (/strict mode violation/.test(failure?.message)) {
+      const diagnostic = diagnostics ? await inspectFrame(state.frame, state.step, "ambiguous") : "";
+      return receipt("browser", "ambiguous", diagnostic);
+    }
+    const diagnostic = diagnostics ? await inspectFrame(state.frame, state.step, "interaction") : "";
+    return receipt("browser", "interaction", diagnostic);
   } finally {
     clearTimeout(timer);
     state.stopped = true;

@@ -31,3 +31,15 @@ test("public browser evidence separates widths and revisions and keeps only boun
   ] });
   assert.deepEqual(activity.checks, [older, failure, unavailable]);
 });
+
+test("source hints, browser and API diagnostics, model reasoning and tool text never enter public checks", async () => {
+  const { sanitizeActivity } = await import("../../shared/job-activity.mjs");
+  const privateData = { hint: "private-source-line", diagnostic: "private-test-body", reasoning_content: "private-thought", toolOutput: "private-call" };
+  const checks = [
+    { id: 1, kind: "source", status: "failed", code: "syntax", path: "index.html", line: 4 },
+    { id: 2, kind: "api", status: "failed", code: "cases", passed: 0, total: 1 },
+    { id: 3, kind: "browser", status: "failed", code: "browser", viewport: "mobile", reason: "overflow", passed: 0, total: 1 },
+  ];
+  const clean = { revision: 1, plan: [], events: [], checks };
+  assert.deepEqual(sanitizeActivity({ ...clean, ...privateData, checks: checks.map(c => ({ ...c, ...privateData })) }), clean);
+});

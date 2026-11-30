@@ -58,7 +58,12 @@ test("the source check locates real syntax and entry errors without running proj
   assert.equal((await check()).code, "structure");
   await writeFile(join(workspace, "index.html"), "<!doctype html><h1>页面</h1>\n<script>\nconst list = ;\n</script>");
   const html = await check();
-  assert.deepEqual([html.status, html.code, html.path, html.line], ["failed", "syntax", "index.html", 3]);
+  assert.deepEqual(html, { status: "failed", code: "syntax", detail: "javascript", path: "index.html", line: 3 });
+  const privateResult = await runAppCheck({ mode: "source" }, { workspace, signal: AbortSignal.timeout(5000), diagnostics: true });
+  const { hint, ...common } = privateResult;
+  assert.deepEqual(common, html);
+  assert.match(hint, /const list = ;/);
+  assert.ok(hint.length <= 240);
   await writeFile(join(workspace, "index.html"), '<script type="application/json">{"template":"const = "}</script><p>页面</p>');
   await writeFile(join(workspace, "lengchuang.json"), '{"format":"lengchuang.web.v1","runtime":"node"}');
   const node = join(workspace, "server.mjs");

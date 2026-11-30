@@ -15,6 +15,7 @@ APP_SOCKET = "/run/app/executor.sock"
 READY = b"LC-BROWSER-1\n"
 MAX_ENVELOPE = 8 * 1024 * 1024
 MAX_CALLBACKS = 40
+MAX_DIAGNOSTIC = 600
 DEADLINE = 123
 REASONS = {"missing", "ambiguous", "interaction", "assertion", "overflow", "navigation", "runtime", "timeout"}
 
@@ -32,7 +33,7 @@ def scenario(raw):
     return work
 
 
-def receipt(raw, work):
+def receipt(raw, work, diagnostics=False):
     total = len(work["steps"])
     if not isinstance(raw, dict) or raw.get("viewport") != work["viewport"] or type(raw.get("ok")) is not bool:
         raise Fault(502)
@@ -50,6 +51,10 @@ def receipt(raw, work):
             if raw["reason"] not in REASONS:
                 raise Fault(502)
             fixed["reason"] = raw["reason"]
+        if diagnostics and fixed["code"] == "browser" and isinstance(raw.get("diagnostic"), str):
+            text = raw["diagnostic"].strip()
+            if text and len(text) <= MAX_DIAGNOSTIC and not any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in text):
+                fixed["diagnostic"] = text
     return fixed
 
 
@@ -94,7 +99,7 @@ async def app_request(work, state, request):
         await asyncio.sleep(.3 * (attempt + 1))
 
 
-async def verify(work):
+async def verify(work, diagnostics=False):
     # No mutable disk, network device, persistent profile or guest-facing host filesystem.
     args = qemu_args("448M") + [
         "-drive", f"if=none,id=os,format=raw,readonly=on,file={ASSETS / 'browser.squashfs'}",
@@ -112,7 +117,8 @@ async def verify(work):
             if await proc.stdout.readexactly(len(READY)) != READY:
                 raise Fault(503)
         await send_packet(proc, {"document": work["document"], "backend": work["bundle"] is not None,
-                                 "viewport": work["viewport"], "steps": work["steps"]})
+                                 "viewport": work["viewport"], "steps": work["steps"],
+                                 **({"diagnostics": True} if diagnostics else {})})
         state, infra_error = {}, False
         for count in range(MAX_CALLBACKS + 1):
             size, = struct.unpack("!I", await proc.stdout.readexactly(4))
@@ -120,7 +126,7 @@ async def verify(work):
                 raise Fault(502)
             packet = parse(await proc.stdout.readexactly(size))
             if isinstance(packet, dict) and set(packet) == {"result"}:
-                result = receipt(packet["result"], work)
+                result = receipt(packet["result"], work, diagnostics)
                 if infra_error and result["code"] != "unavailable":
                     raise Fault(503)
                 return result
@@ -146,10 +152,10 @@ class Verifier:
         self.running = False
         self.connections = 0
 
-    async def run(self, work):
+    async def run(self, work, diagnostics=False):
         try:
             async with asyncio.timeout(DEADLINE):
-                return await verify(work)
+                return await verify(work, diagnostics)
         except TimeoutError:
             raise Fault(504) from None
 
@@ -159,12 +165,14 @@ class Verifier:
         try:
             if self.connections > 2:
                 raise Fault(429)
-            work = scenario(await read_request(reader, path=b"/check", limit=MAX_ENVELOPE))
+            raw_body, headers = await read_request(reader, path=b"/check", limit=MAX_ENVELOPE, with_headers=True)
+            diagnostics = headers.get(b"x-lc-diagnostics") == b"1"
+            work = scenario(raw_body)
             if self.running:
                 raise Fault(429)
             # Reserve before scheduling so two completed request bodies cannot both enter.
             self.running = True
-            job = asyncio.create_task(self.run(work))
+            job = asyncio.create_task(self.run(work, diagnostics))
             watch = asyncio.create_task(reader.read(1))
             done, _ = await asyncio.wait([watch, job], return_when=asyncio.FIRST_COMPLETED)
             if watch not in done:

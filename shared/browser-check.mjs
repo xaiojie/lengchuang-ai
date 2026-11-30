@@ -2,6 +2,7 @@ export const BROWSER_VIEWPORTS = Object.freeze(["desktop", "mobile"]);
 export const BROWSER_ACTIONS = Object.freeze(["click", "fill", "select", "expectText", "expectValue", "reload", "layout"]);
 export const BROWSER_REASONS = Object.freeze(["missing", "ambiguous", "interaction", "assertion", "overflow", "navigation", "runtime", "timeout"]);
 export const MAX_BROWSER_STEPS = 20;
+export const MAX_BROWSER_DIAGNOSTIC = 600;
 
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -38,7 +39,7 @@ export function parseBrowserScenario(raw) {
 
 // Receipts may also come from older stored jobs. Rebuild only the public fields;
 // a failure, interrupted transport, or incomplete run can never become a pass.
-export function parseBrowserReceipt(raw, viewport, total) {
+export function parseBrowserReceipt(raw, viewport, total, options = {}) {
   if (!record(raw) || !BROWSER_VIEWPORTS.includes(viewport) || !Number.isInteger(total) ||
       total < 1 || total > MAX_BROWSER_STEPS || raw.viewport !== viewport || raw.total !== total ||
       !Number.isInteger(raw.passed) || raw.passed < 0 || raw.passed > total) return null;
@@ -47,9 +48,13 @@ export function parseBrowserReceipt(raw, viewport, total) {
     return { ok, code, passed, total, viewport };
   if (ok !== false || (code !== "browser" && code !== "unavailable") || passed === total) return null;
   if (Object.hasOwn(raw, "reason") && !BROWSER_REASONS.includes(raw.reason)) return null;
-  return { ok, code, passed, total, viewport, ...(Object.hasOwn(raw, "reason") && { reason: raw.reason }) };
+  const diagnostic = options?.allowDiagnostic === true && code === "browser" && Object.hasOwn(raw, "diagnostic") &&
+    boundedText(raw.diagnostic, MAX_BROWSER_DIAGNOSTIC) && raw.diagnostic.trim()
+    ? raw.diagnostic.trim() : undefined;
+  return { ok, code, passed, total, viewport, ...(Object.hasOwn(raw, "reason") && { reason: raw.reason }),
+    ...(diagnostic && { diagnostic }) };
 }
 
-export function parseBrowserResult(raw, scenario) {
-  return parseBrowserReceipt(raw, scenario?.viewport, scenario?.steps?.length);
+export function parseBrowserResult(raw, scenario, options = {}) {
+  return parseBrowserReceipt(raw, scenario?.viewport, scenario?.steps?.length, options);
 }

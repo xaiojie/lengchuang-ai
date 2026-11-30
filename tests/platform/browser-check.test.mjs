@@ -276,3 +276,54 @@ test("browser admission bounds attempts per account and globally for each minute
   assert.equal((await f.send(fresh)).status, 200);
   assert.equal(f.calls.length, 49);
 });
+
+test("private diagnostics need an active turn and explicit header; the old wire envelope stays valid", async t => {
+  const f = await fixture(t), actor = f.job();
+  const failure = { ...happy, ok: false, code: "browser", passed: 0, reason: "overflow" };
+  const diagnostic = "画布边界".repeat(150);
+  f.serve((_call, res) => res.end(JSON.stringify({ ...failure, diagnostic })));
+  assert.deepEqual(await (await f.send(actor)).json(), failure);
+  const req = f.request(actor);
+  req.headers.set("x-lingchuang-diagnostics", "1");
+  assert.deepEqual(await (await f.route(actor, req)).json(), { ...failure, diagnostic });
+  assert.deepEqual(f.calls[0].body, f.calls[1].body);
+  assert.equal(f.calls[0].headers["x-lc-diagnostics"], undefined);
+  assert.equal(f.calls[1].headers["x-lc-diagnostics"], "1");
+  const unauthorized = f.request(actor, scenario, { token: "invalid" });
+  unauthorized.headers.set("x-lingchuang-diagnostics", "1");
+  assert.equal((await f.route(actor, unauthorized)).status, 403);
+  assert.equal(f.calls.length, 2);
+});
+
+test("private API diagnostics report the actual response and failed JSON field; legacy receipts stay exact", async t => {
+  const f = await fixture(t), actor = f.job(), socket = join(f.dir, "app.sock");
+  const previous = process.env.LC_APP_EXECUTOR_SOCKET;
+  const server = createServer((req, res) => {
+    req.resume();
+    res.end(JSON.stringify({ status: 200, body: { items: [{ count: 7 }], note: "example".repeat(100) } }));
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+  process.env.LC_APP_EXECUTOR_SOCKET = socket;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.LC_APP_EXECUTOR_SOCKET; else process.env.LC_APP_EXECUTOR_SOCKET = previous;
+    await new Promise(resolve => server.close(resolve));
+  });
+  for (const [expectStatus, at, code, expected] of [
+    [201, [], "status", /预期状态 201，实际返回 200/],
+    [200, ["items", 0, "count"], "assertion", /预期 8，实际 7/],
+    [200, ["missing"], "assertion", /实际 <字段缺失>/],
+  ]) {
+    const input = { mode: "api", bundle: bundle("node"), cases: [
+      { method: "GET", path: "/api/count", expectStatus, expect: { at, equals: 8 } },
+    ] };
+    const legacy = { ok: false, code, passed: 0, total: 1, ...(code === "status" && { actualStatus: 200 }) };
+    assert.deepEqual(await (await f.send(actor, input)).json(), legacy);
+    const req = f.request(actor, input);
+    req.headers.set("x-lingchuang-diagnostics", "1");
+    const { diagnostic, ...receipt } = await (await f.route(actor, req)).json();
+    assert.deepEqual(receipt, legacy);
+    assert.match(diagnostic, expected);
+    assert.match(diagnostic, /响应体.*"count":7/);
+    assert.ok(diagnostic.length <= 600);
+  }
+});
