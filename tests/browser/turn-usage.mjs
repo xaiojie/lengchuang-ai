@@ -62,7 +62,7 @@ test("turn and account usage distinguish pending, failed, unpriced and personal 
   assert.match(await turns.nth(1).innerText(), /供应商未报告 token.*用量不完整/);
   assert.match(await turns.nth(2).innerText(), /等待用量/);
   assert.match(await turns.nth(3).innerText(), /102 token.*未定价/);
-  const rows = page.locator(".usage-list li");
+  const rows = page.locator(".usage-table tbody tr");
   await rows.first().waitFor();
   assert.ok((await rows.first().innerText()).includes("个人密钥参考成本 ¥" + exactCost));
   assert.match(await rows.first().innerText(), /900,719,925,474,099,300/);

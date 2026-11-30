@@ -298,37 +298,6 @@
   cursor: pointer;
 }
 .profile-project-filter svg { position: absolute; right: 8px; pointer-events: none; color: var(--w-muted); }
-.account-center .usage-list { margin: 12px 0 0; }
-.account-center .usage-list li {
-  display: grid;
-  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr) minmax(115px, .59fr);
-  gap: 12px 22px;
-  align-items: center;
-  padding: 13px 0;
-}
-.account-center .usage-list li:last-child { padding-bottom: 1px; }
-.account-center .usage-record-model, .account-center .usage-record-context { display: grid; gap: 3px; min-width: 0; }
-.account-center .usage-item-head { justify-content: start; flex-wrap: wrap; gap: 7px; }
-.account-center .usage-item-head strong { font-size: 14px; overflow-wrap: anywhere; }
-.account-center .usage-item-head span {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--w-soft);
-  color: var(--w-muted);
-  font-size: 11px;
-}
-.account-center .usage-item-head [data-status="成功"] { color: var(--brand-success); background: var(--brand-success-bg); }
-.account-center .usage-item-head [data-status="失败"] { color: light-dark(#a22b3e, #ffafbb); background: light-dark(#fff0f3, #442a37); }
-.account-center .usage-tokens {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-  align-self: center;
-  color: var(--w-muted);
-}
-.account-center .usage-tokens b { display: block; color: var(--w-ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.account-center .usage-tokens > :last-child { grid-column: 1 / -1; }
 .account-center .usage-empty { margin: 12px 0 0; padding: 15px; border-radius: 8px; background: var(--w-bg); text-align: center; font-size: 13px; }
 .account-center .usage-panel > .ws-outlined { margin-top: 14px; }
 .account-center .usage-panel :is(.ws-error, [role="status"]) { margin-inline: 0; }

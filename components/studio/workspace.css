@@ -206,9 +206,49 @@
   font-weight: 600;
 }
 .ws-recent {
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
   padding-top: 18px;
+  padding-right: 4px;
+}
+.ws-recent,
+.ws-log,
+.ws-main,
+.ws-tool-body,
+.usage-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: light-dark(rgb(112 122 158 / 30%), rgb(148 163 206 / 22%)) transparent;
+}
+.ws-recent::-webkit-scrollbar,
+.ws-log::-webkit-scrollbar,
+.ws-main::-webkit-scrollbar,
+.ws-tool-body::-webkit-scrollbar,
+.usage-table-wrap::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.ws-recent::-webkit-scrollbar-track,
+.ws-log::-webkit-scrollbar-track,
+.ws-main::-webkit-scrollbar-track,
+.ws-tool-body::-webkit-scrollbar-track,
+.usage-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ws-recent::-webkit-scrollbar-thumb,
+.ws-log::-webkit-scrollbar-thumb,
+.ws-main::-webkit-scrollbar-thumb,
+.ws-tool-body::-webkit-scrollbar-thumb,
+.usage-table-wrap::-webkit-scrollbar-thumb {
+  background: light-dark(rgb(112 122 158 / 24%), rgb(148 163 206 / 18%));
+  border-radius: 999px;
+}
+.ws-recent:hover::-webkit-scrollbar-thumb,
+.ws-log:hover::-webkit-scrollbar-thumb,
+.ws-main:hover::-webkit-scrollbar-thumb,
+.ws-tool-body:hover::-webkit-scrollbar-thumb,
+.usage-table-wrap:hover::-webkit-scrollbar-thumb {
+  background: light-dark(rgb(112 122 158 / 46%), rgb(148 163 206 / 38%));
 }
 .ws-recent > small,
 .ws-recent > p {
