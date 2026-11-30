@@ -49,6 +49,7 @@ const colors = [
 export function Sidebar({
   projects,
   id,
+  activeView,
   activeThreadId,
   threadsByProject,
   loadingThreads,
@@ -70,6 +71,7 @@ export function Sidebar({
 }: {
   projects: ProjectSummary[];
   id?: string;
+  activeView?: "new" | "projects" | "profile" | "cases";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -291,13 +293,13 @@ export function Sidebar({
           </button>
         </div>
         <nav className="ws-nav">
-          <a href="/#cases" title="案例库">
+          <Link href="/workspace?view=cases" prefetch={false} title="案例库" aria-current={activeView === "cases" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Grid2X2 /> <span>案例库</span>
-          </a>
-          <Link href="/workspace" prefetch={false} title="新建应用" onClick={() => onOpen(false)}>
+          </Link>
+          <Link href="/workspace" prefetch={false} title="新建应用" aria-current={activeView === "new" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Plus /> <span>新建应用</span>
           </Link>
-          <Link href="/workspace?view=projects" prefetch={false} title="项目列表" onClick={() => onOpen(false)}>
+          <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
           </Link>
         </nav>

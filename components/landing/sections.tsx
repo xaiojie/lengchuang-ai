@@ -22,11 +22,11 @@ import {
 export const marketingLinks = [
   ["首页", "#top"],
   ["案例", "#cases"],
-  ["服务", "#services"],
   ["工作台演示", "#workbench"],
-  ["关于", "#about"],
+  ["服务", "#services"],
   ["教程", "#tutorials"],
   ["价格", "#pricing"],
+  ["关于", "#about"],
 ] as const;
 
 const steps = [

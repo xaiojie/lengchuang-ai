@@ -6,28 +6,35 @@ import { queuePositions } from "@/lib/runner/scheduler";
 import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
 import { ApiError, readObject, reply } from "./http";
 import { PROVIDER_LABELS } from "./model-key";
+import { deriveInitialTitle, scheduleAiProjectTitle } from "./project-title";
 import { ensureVisitor, requestTokenHash } from "./sessions";
 import { ensureDefaultThread, type ProjectThread } from "./threads";
 import { sanitizeActivity } from "@/shared/job-activity.mjs";
 import { getTurnUsage } from "./usage-cost";
 import { readThreadGoal } from "./thread-goal";
 
-interface Turn { prompt: string; requestId: string; selection?: ModelSelection }
+interface Turn { prompt: string; requestId: string; selection?: ModelSelection; title?: string }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
 async function readTurn(request: Request): Promise<Turn> {
-  const { prompt, requestId, provider, model, reasoningEffort } = await readObject(request);
+  const { prompt, requestId, provider, model, reasoningEffort, title } = await readObject(request);
   if (typeof prompt !== "string" || !prompt.trim()) throw new ApiError(400, "请输入你的想法。");
   if (prompt.length > 8000) throw new ApiError(400, "每条消息最多可输入 8000 个字符。");
   if (typeof requestId !== "string" || !/^[A-Za-z0-9._:~-]{1,128}$/.test(requestId))
     throw new ApiError(400, "请求标识无效，请重新提交。");
-  if (provider === undefined && model === undefined && reasoningEffort === undefined) return { prompt, requestId };
+  let customTitle: string | undefined;
+  if (typeof title === "string" && title.trim()) {
+    const normalized = title.trim().replace(/\s+/g, " ");
+    if (Array.from(normalized).length > 96) throw new ApiError(400, "项目名称最多 96 个字符。");
+    customTitle = normalized;
+  }
+  if (provider === undefined && model === undefined && reasoningEffort === undefined) return { prompt, requestId, title: customTitle };
   if (!isProvider(provider) || typeof model !== "string" || !validSelection(provider, model))
     throw new ApiError(400, "这个模型当前不可选，请重新选择。");
   const effort = effortOptions(provider, model).find(value => value === reasoningEffort);
   if (reasoningEffort !== undefined && !effort)
     throw new ApiError(400, "此模型不支持所选推理强度，请重新选择。");
-  return { prompt, requestId, selection: { provider, model, reasoningEffort: effort } };
+  return { prompt, requestId, title: customTitle, selection: { provider, model, reasoningEffort: effort } };
 }
 
 function summary(project: Project) {
@@ -64,6 +71,7 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
 export async function createProject(db: PlatformDatabase, request: Request) {
   const turn = await readTurn(request);
   const visitor = await ensureVisitor(db, request);
+  let autoTitleSeed: { id: string; title: string; selected: ModelSelection } | null = null;
   const project = await db.transaction(async tx => {
     const now = Date.now();
     const owner = await tx.prepare("SELECT o.id FROM owners o JOIN sessions s ON s.owner_id=o.id WHERE s.token_hash=? AND s.expires_at>? FOR UPDATE")
@@ -85,15 +93,19 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     const selected = resolveTurnSelection(turn);
     const id = crypto.randomUUID();
     const at = new Date(now).toISOString();
-    const parts = Array.from(turn.prompt.trim().replace(/\s+/g, " "));
-    const title = parts.length > 32 ? parts.slice(0,32).join("") + "…" : parts.join("");
+    const title = turn.title ?? deriveInitialTitle(turn.prompt);
     await tx.prepare("INSERT INTO projects(id,owner_id,creation_request_id,title,provider,model,reasoning_effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
       .bind(id, owner.id, turn.requestId, title, selected.provider, selected.model, selected.reasoningEffort ?? null, at, at).run();
     await ensureDefaultThread(tx, id);
     await saveTurn(tx, id, id, turn, selected, at);
+    if (!turn.title) autoTitleSeed = { id, title, selected };
     return { id, title, updatedAt: at, ...selected };
   });
   wakeQueue(db);
+  if (autoTitleSeed) {
+    const seed = autoTitleSeed as { id: string; title: string; selected: ModelSelection };
+    scheduleAiProjectTitle(db, seed.id, seed.title, turn.prompt, seed.selected);
+  }
   return reply({ project }, 201, visitor.cookie);
 }
 

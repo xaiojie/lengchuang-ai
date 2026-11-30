@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import {
+  ArrowRight,
   ArrowUp,
   ChevronDown,
   ChevronLeft,
@@ -12,10 +13,14 @@ import {
   FolderGit2,
   Gamepad2,
   Globe,
+  Grid2X2,
+  Layers3,
   MessageCircle,
   Monitor,
   Pencil,
   Plus,
+  Search,
+  Sparkles,
   Trash2,
   Users,
 } from "lucide-react";
@@ -83,7 +88,7 @@ export function Workspace({
   projectId?: string;
   threadId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile";
+  view?: "new" | "projects" | "profile" | "cases";
 }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
@@ -94,6 +99,7 @@ export function Workspace({
   const [pendingNewThread, setPendingNewThread] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
   const [renameTarget, setRenameTarget] = useState<ProjectSummary | null>(null);
+  const [projectQuery, setProjectQuery] = useState("");
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [sendErrorState, setSendErrorState] = useState<{ scope: string; text: string }>({ scope: "", text: "" }),
@@ -149,6 +155,25 @@ export function Workspace({
       [projectId]: threads.map((t) => ({ id: t.id, projectId: t.projectId, title: t.title, updatedAt: t.updatedAt })),
     };
   }, [threadsByProject, projectId, threads]);
+
+  const displayProjects = useMemo(() => {
+    if (!projectId || !detail?.project.title) return projects;
+    let changed = false;
+    const next = projects.map((p) => {
+      if (p.id === projectId && p.title !== detail.project.title) {
+        changed = true;
+        return { ...p, title: detail.project.title };
+      }
+      return p;
+    });
+    return changed ? next : projects;
+  }, [projects, projectId, detail]);
+
+  const filteredProjects = useMemo(() => {
+    const q = projectQuery.trim().toLowerCase();
+    if (!q) return displayProjects;
+    return displayProjects.filter((p) => p.title.toLowerCase().includes(q));
+  }, [displayProjects, projectQuery]);
 
   const activeNewThread = newThread ?? (pendingNewThread && pendingNewThread === projectId && versions ? { base: null } : null);
 
@@ -457,8 +482,9 @@ export function Workspace({
     >
       <Sidebar
         id={projectId}
+        activeView={!projectId ? view : undefined}
         activeThreadId={detail?.thread.id ?? selected}
-        projects={projects}
+        projects={displayProjects}
         threadsByProject={effectiveThreadsByProject}
         loadingThreads={loadingThreads}
         onExpandProject={loadProjectThreads}
@@ -499,78 +525,179 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={projects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing("plans")} />
+          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing("plans")} />
+        ) : !projectId && view === "cases" ? (
+          <section className="ws-profile ws-cases-page" aria-label="案例库">
+            <div className="ws-projects-head">
+              <div>
+                <span className="ws-kicker"><Sparkles size={13} /> 工作台模板中心</span>
+                <h1>案例库</h1>
+                <p className="ws-sublead">精选可一键复用的 Web 应用模板与灵感范例正在打磨中，很快就会在这里上线。</p>
+              </div>
+              <Link className="ws-primary" href="/workspace" prefetch={false}>
+                <Plus size={15} />
+                新建应用
+              </Link>
+            </div>
+            <div className="ws-cases-placeholder">
+              <div className="ws-cases-placeholder-hero">
+                <span className="ws-cases-placeholder-icon" aria-hidden="true"><Grid2X2 size={24} /></span>
+                <h2>工作台案例库即将上线</h2>
+                <p>届时你可以在工作台内按行业和场景浏览应用模板，一键复制源码和对话起点继续创作。</p>
+                <div className="ws-buttons">
+                  <Link className="ws-primary" href="/workspace" prefetch={false}>
+                    <Plus size={15} />
+                    现在开始新建应用
+                  </Link>
+                  <Link className="ws-outlined" href="/workspace?view=projects" prefetch={false}>
+                    查看我的项目
+                  </Link>
+                </div>
+              </div>
+              <div className="ws-cases-teaser-grid" aria-hidden="true">
+                {[
+                  { title: "门店与品牌官网", desc: "菜单、作品集、预约页与会员小店模板", icon: Globe },
+                  { title: "效率与业务工具", desc: "记账本、CRM 客户管理、排期看板与表单", icon: Layers3 },
+                  { title: "互动与创意应用", desc: "小游戏、图鉴展示、问卷测验与可视化工具", icon: Gamepad2 },
+                ].map(({ title, desc, icon: Icon }) => (
+                  <article key={title} className="ws-cases-teaser-card">
+                    <span className="ws-cases-teaser-icon"><Icon size={18} /></span>
+                    <h3>{title}</h3>
+                    <p>{desc}</p>
+                    <small>即将开放</small>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </section>
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
-            <h1>我的项目</h1>
-            <Link className="ws-primary" href="/workspace" prefetch={false}>
-              <Plus size={15} />
-              新建应用
-            </Link>
+            <div className="ws-projects-head">
+              <div>
+                <div className="ws-projects-title-row">
+                  <h1>我的项目</h1>
+                  {!loading && <span className="ws-projects-count">{displayProjects.length} 个项目</span>}
+                </div>
+                <p className="ws-sublead">管理你的所有 Web 应用草稿、对话分支与线上作品。</p>
+              </div>
+              <div className="ws-projects-toolbar">
+                {displayProjects.length > 0 && (
+                  <label className="ws-project-search">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="搜索项目"
+                      placeholder="搜索项目名称…"
+                      value={projectQuery}
+                      onChange={(e) => setProjectQuery(e.target.value)}
+                    />
+                  </label>
+                )}
+                <Link className="ws-primary" href="/workspace" prefetch={false}>
+                  <Plus size={15} />
+                  新建应用
+                </Link>
+              </div>
+            </div>
             {loading ? (
-              <p>正在读取…</p>
-            ) : !projects.length ? (
-              <div className="ws-box">
+              <div className="ws-projects-loading" role="status">正在读取项目…</div>
+            ) : !displayProjects.length ? (
+              <div className="ws-box ws-projects-empty">
+                <span className="ws-projects-empty-icon" aria-hidden="true"><Folder size={24} /></span>
                 <h2>从一个网页想法开始</h2>
-                <p>新建应用后，可以在这里回来继续。</p>
+                <p>新建应用后，所有项目和历史对话都会整齐收纳在这里。</p>
+                <Link className="ws-primary" href="/workspace" prefetch={false}>
+                  <Plus size={15} />
+                  创建第一个应用
+                </Link>
+              </div>
+            ) : !filteredProjects.length ? (
+              <div className="ws-box ws-projects-empty">
+                <h2>没有匹配的项目</h2>
+                <p>换一个关键词试试，或清空搜索条件查看全部项目。</p>
+                <button type="button" className="ws-outlined" onClick={() => setProjectQuery("")}>
+                  清空搜索
+                </button>
               </div>
             ) : (
               <div className="ws-project-grid">
-                {projects.map((p) => (
-                  <article className="project-card" key={p.id}>
-                    <Link className="project-card-link" href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
-                      <Folder size={23} />
-                      <h2>{p.title}</h2>
-                      <small>更新于 {new Date(p.updatedAt).toLocaleDateString("zh-CN")}</small>
-                    </Link>
-                    <div className="project-card-actions">
-                      <button
-                        type="button"
-                        className="ws-card-action"
-                        title="重命名项目"
-                        aria-label={`重命名 ${p.title}`}
-                        onClick={() => setRenameTarget(p)}
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="ws-card-action is-danger"
-                        title="删除项目"
-                        aria-label={`删除 ${p.title}`}
-                        onClick={() => setDeleteTarget(p)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                {filteredProjects.map((p) => {
+                  const count = (effectiveThreadsByProject[p.id] ?? p.threads)?.length || 1;
+                  return (
+                    <article className="project-card" key={p.id}>
+                      <Link className="project-card-link" href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
+                        <div className="project-card-top">
+                          <span className="project-card-icon" aria-hidden="true">
+                            <Folder size={19} />
+                          </span>
+                          <span className="project-card-threads">
+                            <MessageCircle size={12} aria-hidden="true" />
+                            {count} 个对话
+                          </span>
+                        </div>
+                        <h2 title={p.title}>{p.title}</h2>
+                        <div className="project-card-foot">
+                          <small>更新于 {new Date(p.updatedAt).toLocaleDateString("zh-CN")}</small>
+                          <span className="project-card-enter">
+                            进入 <ArrowRight size={13} aria-hidden="true" />
+                          </span>
+                        </div>
+                      </Link>
+                      <div className="project-card-actions">
+                        <button
+                          type="button"
+                          className="ws-card-action"
+                          title="重命名项目"
+                          aria-label={`重命名 ${p.title}`}
+                          onClick={() => setRenameTarget(p)}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="ws-card-action is-danger"
+                          title="删除项目"
+                          aria-label={`删除 ${p.title}`}
+                          onClick={() => setDeleteTarget(p)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
         ) : !projectId ? (
           <section className="ws-welcome" aria-label="新应用对话">
             <div className="ws-welcome-intro">
-              <BrandMark className="ws-welcome-mark" />
-              <h1>想做什么？说一句话就行</h1>
-              <p>告诉棱创AI，你想做一个怎样的网页。</p>
-              <div className="ws-suggestions">
-                {suggestions.map(({ icon: Icon, title, prompt: text }) => (
-                  <button key={title} onClick={() => choose(text)}>
-                    <Icon size={15} />
-                    {title}
-                  </button>
-                ))}
-              </div>
-              <button className="ws-more" onClick={() => setMore(!more)} aria-expanded={more}>
-                更多选项 <ChevronDown size={14} />
-              </button>
-              {more && (
-                <button className="ws-outlined" onClick={() => setShowImport(true)}>
-                  <FolderGit2 size={15} />
-                  从已有源代码开始
+              <div className="ws-welcome-hero">
+                <span className="ws-welcome-pill">
+                  <Sparkles size={13} aria-hidden="true" />
+                  棱创AI 创作工作台
+                </span>
+                <BrandMark className="ws-welcome-mark" />
+                <h1>想做什么？说一句话就行</h1>
+                <p>描述使用场景与功能，AI 会自动命名项目并生成可交互、可发布的 Web 应用。</p>
+                <div className="ws-suggestions">
+                  {suggestions.map(({ icon: Icon, title, prompt: text }) => (
+                    <button key={title} type="button" onClick={() => choose(text)}>
+                      <span className="ws-suggestion-icon" aria-hidden="true"><Icon size={15} /></span>
+                      <span>{title}</span>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="ws-more" onClick={() => setMore(!more)} aria-expanded={more}>
+                  更多选项 <ChevronDown size={14} />
                 </button>
-              )}
+                {more && (
+                  <button type="button" className="ws-outlined" onClick={() => setShowImport(true)}>
+                    <FolderGit2 size={15} />
+                    从已有源代码开始
+                  </button>
+                )}
+              </div>
             </div>
             <div className="ws-reply">{composer}</div>
           </section>

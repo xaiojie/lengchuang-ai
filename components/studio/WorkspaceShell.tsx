@@ -19,7 +19,7 @@ export function WorkspaceShell() {
   const threadValues = search.getAll("thread");
   const threadId = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
   const rawView = search.get("view");
-  const view = rawView === "profile" || rawView === "projects" ? rawView : "new";
+  const view = rawView === "profile" || rawView === "projects" || rawView === "cases" ? rawView : "new";
   const rawProvider = search.get("provider") ?? undefined;
   const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
   return <Workspace projectId={projectId} threadId={threadId} view={view} keyProvider={keyProvider} />;

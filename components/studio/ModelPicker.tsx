@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, RotateCcw, Zap } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
 import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
 import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
@@ -92,7 +92,7 @@ function placeMenu(trigger: HTMLButtonElement, menu: HTMLDivElement, preferredWi
 }
 
 function useAnchoredMenu(open: boolean, trigger: RefObject<HTMLButtonElement | null>, menu: RefObject<HTMLDivElement | null>,
-  dismiss: () => void, width = 266, focus?: RefObject<HTMLInputElement | null>) {
+  dismiss: () => void, width = 266, focus?: RefObject<HTMLInputElement | null>, observeTriggerSize = true) {
   useLayoutEffect(() => {
     const button = trigger.current;
     const list = menu.current;
@@ -116,8 +116,8 @@ function useAnchoredMenu(open: boolean, trigger: RefObject<HTMLButtonElement | n
     const onScroll = (event: Event) => {
       if (event.target !== list) reposition();
     };
-    const resize = new ResizeObserver(reposition);
-    resize.observe(button);
+    const resize = observeTriggerSize ? new ResizeObserver(reposition) : null;
+    resize?.observe(button);
     const visible = new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) dismiss(); });
     visible.observe(button);
     const events = new AbortController();
@@ -132,11 +132,11 @@ function useAnchoredMenu(open: boolean, trigger: RefObject<HTMLButtonElement | n
     document.addEventListener("focusin", dismissOutside, capture);
     document.addEventListener("keydown", onEscape, listen);
     return () => {
-      resize.disconnect();
+      resize?.disconnect();
       visible.disconnect();
       events.abort();
     };
-  }, [open, trigger, menu, dismiss, width, focus]);
+  }, [open, trigger, menu, dismiss, width, focus, observeTriggerSize]);
 }
 
 const isClient = () => true;
@@ -146,6 +146,17 @@ function effortLabel(provider: Provider, effort: ReasoningEffort) {
   if (effort === "xhigh") return "Extra High";
   if (provider === "openai" && effort === "max") return "Ultra";
   return effort[0].toUpperCase() + effort.slice(1);
+}
+
+function effortHint(effort: ReasoningEffort) {
+  switch (effort) {
+    case "none": return "直接生成 · 最快响应";
+    case "low": return "轻度思考 · 迅速出稿";
+    case "medium": return "均衡思考 · 日常推荐";
+    case "high": return "深度思考 · 复杂架构";
+    case "xhigh": return "超高深度 · 严谨推演";
+    case "max": return "极致推理 · 攻坚难题";
+  }
 }
 
 function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
@@ -163,9 +174,11 @@ function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
   const levels = effortOptions(value.provider, value.model);
   const standard = defaultEffort(value.provider, value.model);
   const effort = levels.find(item => item === value.reasoningEffort) ?? standard;
+  const levelIndex = Math.max(0, levels.indexOf(effort));
+  const effortPct = levels.length > 1 ? Math.round((levelIndex / (levels.length - 1)) * 100) : 100;
 
   const close = useCallback(() => setOpen(false), []);
-  useAnchoredMenu(open && enhanced && !disabled, trigger, panel, close, 256, slider);
+  useAnchoredMenu(open && enhanced && !disabled, trigger, panel, close, 268, slider, false);
 
   const update = (reasoningEffort: ReasoningEffort) => onChange({ ...value, reasoningEffort });
   if (levels.length < 2) return null;
@@ -176,22 +189,43 @@ function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
     }}>
     {levels.map(level => <option key={level} value={level}>{effortLabel(value.provider, level)}</option>)}
   </select>;
+  const effortStyle = { "--effort-pct": `${effortPct}%` } as CSSProperties;
   return <>
-    <button type="button" className="effort-trigger" ref={trigger} disabled={disabled} onClick={() => setOpen(!open)} aria-controls={open ? id : undefined}
+    <button type="button" className="effort-trigger" data-effort={effort} ref={trigger} disabled={disabled}
+      onClick={() => setOpen(!open)} aria-controls={open ? id : undefined}
       aria-haspopup="dialog" aria-expanded={open} aria-label={"推理强度 · " + effortLabel(value.provider, effort)} title="选择推理强度">
-      <Zap size={14} aria-hidden="true" /><span>{effortLabel(value.provider, effort)}</span>
+      <Zap size={13} aria-hidden="true" /><span>{effortLabel(value.provider, effort)}</span>
     </button>
-    {open && !disabled && <div id={id} ref={panel} popover="manual" className="model-menu effort-panel" role="dialog" aria-label="选择推理强度">
+    {open && !disabled && <div id={id} ref={panel} popover="manual" className="model-menu effort-panel" data-effort={effort} style={effortStyle} role="dialog" aria-label="选择推理强度">
       <div className="effort-heading">
-        <Zap size={14} aria-hidden="true" />
-        <div><strong>{effortLabel(value.provider, effort)}</strong><small>{modelName}</small></div>
+        <span className="effort-badge-icon" aria-hidden="true"><Zap size={14} /></span>
+        <div className="effort-heading-copy">
+          <strong>{effortLabel(value.provider, effort)}</strong>
+          <small>{effortHint(effort)} · {modelName}</small>
+        </div>
         <button type="button" aria-label="恢复默认推理强度" title={"恢复默认 · " + effortLabel(value.provider, standard)} onClick={() => update(standard)}>
           <RotateCcw size={14} aria-hidden="true" />
         </button>
       </div>
-      <input ref={slider} className="effort-slider" type="range" aria-label="推理强度" aria-valuetext={effortLabel(value.provider, effort)}
-        min={0} max={levels.length - 1} step={1} value={levels.indexOf(effort)}
-        onChange={event => update(levels[event.currentTarget.valueAsNumber])} />
+      <div className="effort-slider-wrap">
+        <input ref={slider} className="effort-slider" type="range" aria-label="推理强度" aria-valuetext={effortLabel(value.provider, effort)}
+          min={0} max={levels.length - 1} step={1} value={levelIndex}
+          onChange={event => update(levels[event.currentTarget.valueAsNumber])} />
+      </div>
+      <div className="effort-ticks" aria-hidden="true">
+        {levels.map((level, idx) => (
+          <button
+            key={level}
+            type="button"
+            tabIndex={-1}
+            className={"effort-tick" + (idx === levelIndex ? " is-active" : idx < levelIndex ? " is-passed" : "")}
+            onClick={() => update(level)}
+          >
+            <i />
+            <span>{effortLabel(value.provider, level)}</span>
+          </button>
+        ))}
+      </div>
     </div>}
   </>;
 }

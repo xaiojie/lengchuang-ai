@@ -123,18 +123,21 @@
   transform: translateX(3px);
 }
 .mk-navline {
-  height: 56px;
-  padding-inline: clamp(14px, 2.4vw, 28px);
+  height: 68px;
+  padding-inline: clamp(18px, 2.8vw, 34px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
   gap: 16px;
   border-bottom: 1px solid color-mix(in srgb, var(--m-line) 78%, transparent);
-  background: color-mix(in srgb, var(--m-paper) 82%, transparent);
+  background: color-mix(in srgb, var(--m-paper) 84%, transparent);
   backdrop-filter: blur(18px) saturate(1.4);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
 }
 .lc-brand {
   width: max-content;
   gap: 9px;
-  font-size: 19px;
+  font-size: 21px;
   line-height: 1;
   font-weight: 780;
   letter-spacing: -0.045em;
@@ -142,8 +145,8 @@
 }
 .lc-brand-mark {
   display: block;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   flex: none;
   object-fit: contain;
 }
@@ -155,22 +158,27 @@
   color: transparent;
 }
 .mk-navline > .lc-brand {
+  justify-self: start;
   padding-right: 6px;
 }
 .mk-navline nav {
-  gap: clamp(2px, 0.8vw, 8px);
-  padding: 4px;
-  margin-inline: auto;
+  justify-self: center;
+  align-items: center;
+  gap: clamp(4px, 0.9vw, 10px);
+  padding: 5px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--m-card) 68%, transparent);
-  border: 1px solid color-mix(in srgb, var(--m-line) 75%, transparent);
+  background: color-mix(in srgb, var(--m-card) 74%, transparent);
+  border: 1px solid color-mix(in srgb, var(--m-line) 78%, transparent);
+  box-shadow: 0 4px 16px -10px light-dark(rgb(36 42 96 / 16%), rgb(0 0 0 / 45%));
 }
 .mk-navline nav a {
   color: var(--m-muted);
-  padding: 5px 12px;
+  padding: 7px 15px;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 540;
+  font-size: 14.5px;
+  font-weight: 560;
+  line-height: 1.25;
+  white-space: nowrap;
   transition: background 160ms ease, color 160ms ease;
 }
 .mk-navline nav a[aria-current="location"],
@@ -179,13 +187,14 @@
   color: var(--brand-selected);
 }
 .mk-actions {
-  gap: 8px;
-  margin-left: auto;
+  justify-self: end;
+  align-items: center;
+  gap: 10px;
 }
 .mk-icon-button,
 .mk-menu {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   justify-content: center;
   border-radius: 999px;
   border: 1px solid var(--m-line);
@@ -201,12 +210,12 @@
   background: var(--m-soft);
 }
 .mk-actions a {
-  height: 36px;
+  height: 40px;
   justify-content: center;
   gap: 6px;
-  padding-inline: 14px;
+  padding-inline: 18px;
   border-radius: 999px;
-  font-size: 13.5px;
+  font-size: 14.5px;
   font-weight: 580;
   transition: background 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
@@ -222,7 +231,7 @@
 .mk-actions .mk-join {
   background: linear-gradient(135deg, var(--brand-indigo), var(--brand-orchid));
   color: #fff;
-  padding-inline: 16px;
+  padding-inline: 20px;
   box-shadow: 0 8px 20px -10px rgb(73 59 214 / 72%);
 }
 .mk-actions .mk-join:hover {
@@ -1095,14 +1104,14 @@
 }
 
 /* Responsive */
-@media (max-width: 1024px) {
+@media (max-width: 1120px) {
   .mk-navline nav {
     gap: 2px;
-    padding: 3px;
+    padding: 4px;
   }
   .mk-navline nav a {
-    padding: 5px 9px;
-    font-size: 12.5px;
+    padding: 6px 10px;
+    font-size: 13.5px;
   }
   .mk-service-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1111,7 +1120,11 @@
     padding: 22px 20px;
   }
 }
-@media (max-width: 820px) {
+@media (max-width: 900px) {
+  .mk-navline {
+    display: flex;
+    justify-content: space-between;
+  }
   .mk-navline nav {
     display: none;
   }
