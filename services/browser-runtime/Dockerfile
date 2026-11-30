@@ -1,5 +1,5 @@
 FROM node:24-bookworm-slim AS browser-os
-ARG CHROMIUM_VERSION=156.0.8078.108-1~deb12u1
+ARG CHROMIUM_VERSION=156.0.8078.114-1~deb12u1
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     chromium-headless-shell="$CHROMIUM_VERSION" fonts-wqy-zenhei fonts-liberation \
     && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* \
