@@ -17,15 +17,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       status: 404,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
     });
-  const visitorCookie = page.runtime ? appVisitor(request).cookie : undefined;
-  return new Response(publishedDocument(id, page.html, page.runtime ? page.id : undefined), {
+  const backend = page.runtime === "node" || page.runtime === "python";
+  const visitorCookie = backend ? appVisitor(request).cookie : undefined;
+  return new Response(publishedDocument(id, page.html, backend ? page.id : undefined), {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       ...(visitorCookie ? {"Set-Cookie": visitorCookie} : {}),
-      "Content-Security-Policy": publishedPolicy(Boolean(page.runtime)),
+      "Content-Security-Policy": publishedPolicy(backend),
     },
   });
 }

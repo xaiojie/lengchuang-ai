@@ -4,7 +4,7 @@ export const MAX_SOURCE_FILES = 64;
 // A handoff contains the HTML twice, plus the prompt and JSON escaping.
 export const MAX_HANDOFF_BYTES = 4 * 1024 * 1024;
 const encoder = new TextEncoder();
-const extensions = /\.(?:mjs|js|cjs|py|htm|html|css|json|md|txt|svg|csv|tsv|xml|yaml|yml|toml|sql)$/i;
+const extensions = /\.(?:mjs|js|jsx|ts|tsx|cjs|py|htm|html|css|json|md|txt|svg|csv|tsv|xml|yaml|yml|toml|sql)$/i;
 const reservedNames = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(name => name.toLowerCase()), "prototype",
   "node_modules", "vendor", "build", "dist", "out", "target", "coverage", "cache", "tmp",
@@ -46,17 +46,26 @@ export function validateSourcePath(path, directory = false) {
 export function readBundleManifest(source) {
   let manifest;
   try { manifest = JSON.parse(source.replace(/^\uFEFF/, "")); } catch { throw Error("lengchuang.json 需要是有效的 JSON 文件。"); }
-  if (!recordWithKeys(manifest, ["format", "runtime", "dataAccess"]) || !Object.hasOwn(manifest, "format") ||
+  if (!recordWithKeys(manifest, ["format", "runtime", "dataAccess", "frontend"]) || !Object.hasOwn(manifest, "format") ||
       !Object.hasOwn(manifest, "runtime") || manifest.format !== BUNDLE_FORMAT ||
-      !["node", "python"].includes(manifest.runtime) ||
+      !["static", "node", "python"].includes(manifest.runtime) ||
       (Object.hasOwn(manifest, "dataAccess") && !["visitor", "shared"].includes(manifest.dataAccess)))
-    throw Error("请在 lengchuang.json 中指定 lengchuang.web.v1 和 node 或 python，dataAccess 可选 visitor 或 shared。");
+    throw Error("请在 lengchuang.json 中指定 lengchuang.web.v1 和 static、node 或 python，dataAccess 可选 visitor 或 shared。");
+  if (Object.hasOwn(manifest, "frontend")) {
+    const frontend = manifest.frontend;
+    if (!recordWithKeys(frontend, ["entry"]) || typeof frontend.entry !== "string" ||
+        !/^src\/.+\.(?:[jt]sx?|mjs)$/.test(frontend.entry))
+      throw Error("frontend.entry 需要指向 src/ 下的 JS、TS、JSX 或 TSX 文件。");
+    validateSourcePath(frontend.entry);
+  }
+  if (manifest.runtime === "static" && !manifest.frontend)
+    throw Error("静态多文件项目需要指定 frontend.entry。单页作品只需 index.html。");
   return manifest;
 }
 
 export function normalizeBundle(value) {
   if (!recordWithKeys(value, ["format", "runtime", "files"]) || !["format", "runtime", "files"].every(key => Object.hasOwn(value, key)) || value.format !== BUNDLE_FORMAT ||
-      !["node", "python"].includes(value.runtime) || !recordWithKeys(value.files))
+      !["static", "node", "python"].includes(value.runtime) || !recordWithKeys(value.files))
     throw Error("全栈源码包的格式无效。");
   const paths = Object.keys(value.files).sort();
   if (paths.length > MAX_SOURCE_FILES) throw Error("全栈源码包最多可包含 64 个文件。");
@@ -81,11 +90,15 @@ export function normalizeBundle(value) {
     if (bytes > MAX_SOURCE_BYTES) throw Error("全栈项目的源码总量超过 512 KiB。");
     files[path] = source;
   }
-  const entry = value.runtime === "node" ? "server.mjs" : "server.py";
-  for (const required of ["lengchuang.json", "index.html", entry]) {
+  const requiredPaths = ["lengchuang.json", "index.html"];
+  if (value.runtime !== "static") requiredPaths.push(value.runtime === "node" ? "server.mjs" : "server.py");
+  for (const required of requiredPaths) {
     if (!files[required]?.trim()) throw Error("全栈源码缺少有效的 " + required + "。");
   }
-  if (readBundleManifest(files["lengchuang.json"]).runtime !== value.runtime)
+  const manifest = readBundleManifest(files["lengchuang.json"]);
+  if (manifest.frontend && !files[manifest.frontend.entry]?.trim())
+    throw Error("前端源码缺少有效的 " + manifest.frontend.entry + "。");
+  if (manifest.runtime !== value.runtime)
     throw Error("源码包与 lengchuang.json 指定的运行环境不一致。");
   return { format: BUNDLE_FORMAT, runtime: value.runtime, files };
 }

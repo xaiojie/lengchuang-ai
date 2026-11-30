@@ -1,11 +1,11 @@
 import { Worker } from "node:worker_threads";
 import { BROWSER_ACTIONS, BROWSER_VIEWPORTS, parseBrowserResult, parseBrowserScenario } from "../../shared/browser-check.mjs";
-import { completionResult, sourceDigest } from "./source.mjs";
+import { buildCompletionResult, sourceDigest } from "./source.mjs";
 
 const modelDetails = {
   html: "缺少可读且非空的 index.html，请检查页面入口。",
   bundle: "作品源码、清单或运行入口无效，请检查 lengchuang.json 和当前运行环境的入口。",
-  javascript: "JavaScript 语法错误。", python: "Python 语法错误。",
+  javascript: "JavaScript 语法错误。", frontend: "前端源码语法错误。", python: "Python 语法错误。",
   import: "本地模块不存在，或引用了作品环境不支持的依赖。",
   entry: "server.mjs 缺少默认导出。", external: "页面的 JavaScript 需要内联，外部脚本无法随作品离线运行。",
   input: "请提交一至四个本作品 /api/ 路径的测试步骤，每步给出预期 HTTP 状态和可选的 JSON 字段断言。",
@@ -65,8 +65,11 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   const browser = mode === "browser";
   const device = browser && BROWSER_VIEWPORTS.includes(args.viewport) ? { viewport: args.viewport } : {};
   const unavailable = (detail = "unavailable") => failed("unavailable", detail, device);
-  const source = completionResult(workspace, "");
-  if (source.state !== "ready") return browser ? unavailable("bundle") : failed("structure", "bundle");
+  const source = await buildCompletionResult(workspace, "");
+  if (source.state !== "ready") return failed(browser ? "unavailable" : "structure", "bundle", {
+    ...device, ...(source.path && {path: source.path}), ...(source.line && {line: source.line}),
+    ...(diagnostics && {hint: source.text.slice(0, 240)}),
+  });
   if (!source.html?.trim()) return browser ? unavailable("html") : failed("structure", "html", { path: "index.html" });
   if (onSnapshot) onSnapshot(sourceDigest(source.html, source.bundle));
   if (mode === "source") {
@@ -81,7 +84,7 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
     body = { mode, ...scenario, ...(source.bundle ? { bundle: source.bundle } : { html: source.html }) };
   } else {
     if (mode !== "api") return unavailable();
-    if (!source.bundle) return failed("structure", "bundle");
+    if (!source.bundle || source.bundle.runtime === "static") return failed("structure", "bundle");
     if (!Array.isArray(cases) || !cases.length || cases.length > 4) return failed("cases", "input");
     body = { bundle: source.bundle, cases };
   }

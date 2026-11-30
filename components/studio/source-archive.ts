@@ -137,13 +137,24 @@ export function createSourceArchive(html: string, bundle?: WebBundle | null) {
   if (!bundle) return zipSync({"index.html": strToU8(html)});
   const source = normalizeBundle(bundle), files: Record<string, Uint8Array> = Object.create(null);
   for (const [name, content] of Object.entries(source.files)) files["app/" + name] = strToU8(content);
+  const frontend = readBundleManifest(source.files["lengchuang.json"]).frontend;
+  if (frontend) files["index.html"] = strToU8(checked(html));
+  if (source.runtime === "static") {
+    files["README.md"] = strToU8([
+      "# 运行作品", "", "解压整个 ZIP，双击最外层的 index.html 即可离线使用。",
+      "", "app/ 保留所选版本的全部源码，前端入口为 app/" + frontend!.entry + "。JSX 组件通过 `import logo from \"./logo.svg\"` 引入本地图像，再写 `<img src={logo}/>`。将整个 ZIP 重新导入工作台后可以继续修改并生成新版。", "",
+    ].join("\n"));
+    return zipSync(files);
+  }
   const node = source.runtime === "node";
   files[node ? "start.mjs" : "start.py"] = strToU8(node ? nodeLauncher : pythonLauncher);
   files["README.md"] = strToU8([
     "# 在自己电脑上运行作品", "", "1. 解压整个 ZIP，进入包含本说明的目录。",
     "2. 安装 " + (node ? "Node.js 22 或更新版本，在终端运行 `node start.mjs`。" : "Python 3.9 或更新版本，在终端运行 `python3 start.py`（Windows 可用 `py -3 start.py`）。"),
     "3. 在浏览器打开终端打印的地址，默认是 http://127.0.0.1:8000。按 Ctrl+C 停止。", "",
-    "`app/` 内是所选版本的完整源码。重新导入工作台时可选择这个 ZIP。前端入口是 `app/index.html`，样式和脚本内嵌在页面中。后端入口是 `app/" + (node ? "server.mjs" : "server.py") + "`。",
+    "`app/` 内是所选版本的完整源码。重新导入工作台时可选择这个 ZIP。" +
+      (frontend ? "组件入口为 `app/" + frontend.entry + "`，启动器使用最外层已编译的 `index.html`。组件图像通过本地模块 import 引入。" :
+        "前端入口是 `app/index.html`，样式和脚本内嵌在页面中。") + "后端入口是 `app/" + (node ? "server.mjs" : "server.py") + "`。",
     "", "启动器仅监听本机。请求 `/api/...` 会调用后端，成功写入的业务数据保存在同级 `data/` 目录。重启时会继续读取这里的记录。保留此目录即可保留本地数据。",
     "", "`app/lengchuang.json` 的 `dataAccess` 默认为 `visitor`，每个浏览器访客有独立数据。设为 `shared` 时，所有访客读写同一份数据。", "",
   ].join("\n"));

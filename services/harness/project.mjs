@@ -7,7 +7,7 @@ import { parseThreadGoal } from "../../shared/thread-goal.mjs";
 import { accessPolicy, browserRoute, guardTool, managedEditor } from "./access.mjs";
 import { closeActivity, observeActivity, readActivity } from "./activity.mjs";
 import { registerAppChecks } from "./check-app.mjs";
-import { completionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace, sourceDigest } from "./source.mjs";
+import { buildCompletionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace, sourceDigest } from "./source.mjs";
 import catalog from "./models.json" with { type: "json" };
 
 export { previewHtml };
@@ -100,6 +100,7 @@ export class ProjectInbox {
     this.config = config;
     this.sessionId = `session-${config.projectId}`;
     this.tail = Promise.resolve();
+    this.finishing = new Map();
     this.admissions = 0;
     this.db = new DatabaseSync(join(config.data, "lingchuang.sqlite"));
     this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS instance (slot INTEGER PRIMARY KEY CHECK(slot=1), project TEXT NOT NULL); CREATE TABLE IF NOT EXISTS handoffs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, provider TEXT, model TEXT)");
@@ -247,10 +248,14 @@ export class ProjectInbox {
       const { id, text, closed } = this.current;
       this.current = null;
       if (id && !closed) {
-        const outcome = event.data.reason.kind === "completed"
-          ? completionResult(this.config.workspace,text)
-          : { state:"failed", text:"这一轮生成未完成，请检查模型额度或稍后重试。", html:null };
-        this.record(id, outcome.state, outcome.text, outcome.html, outcome.bundle);
+        if (event.data.reason.kind === "completed") {
+          // Capture the source before another handoff can replace it. The captured
+          // React bundle can finish compiling after the SDK turn ends.
+          const finish = buildCompletionResult(this.config.workspace, text).then(outcome =>
+            this.record(id, outcome.state, outcome.text, outcome.html, outcome.bundle))
+            .finally(() => this.finishing.delete(id));
+          this.finishing.set(id, finish);
+        } else this.record(id, "failed", "这一轮生成未完成，请检查模型额度或稍后重试。");
       }
     }
   }
@@ -387,11 +392,12 @@ export class ProjectInbox {
     this.db.prepare("UPDATE handoffs SET accepted=1 WHERE id=?").run(messageId);
     return receipt;
   }
-  async close() { clearTimeout(this.deadline); await this.tail; this.db.close(); }
+  async close() { clearTimeout(this.deadline); await this.tail; await Promise.all(this.finishing.values()); this.db.close(); }
 }
 
 async function progress(ctx, inbox, messageId) {
   if (!uuid.test(messageId || "")) reject(400, "invalid_message");
+  await inbox.finishing.get(messageId);
   const conclusion = inbox.conclusion(messageId);
   if (conclusion) return conclusion;
   const handoff = inbox.db.prepare("SELECT accepted,interrupted,activity FROM handoffs WHERE id=?").get(messageId);
@@ -419,7 +425,7 @@ async function progress(ctx, inbox, messageId) {
   let outcome;
   if (failed) outcome = {state:"failed",text:"这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
   else if (events.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
-  else outcome = completionResult(inbox.config.workspace,text);
+  else outcome = await buildCompletionResult(inbox.config.workspace,text);
   inbox.record(messageId, outcome.state, outcome.text, outcome.html, outcome.bundle);
   return inbox.conclusion(messageId);
 }

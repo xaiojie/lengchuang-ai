@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { buildFrontend } from "../../shared/web-build.mjs";
 import { createHash } from "node:crypto";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readdirSync,
@@ -35,7 +37,11 @@ function readPreview(root) {
   catch (error) { return { html: null, tooLarge: error instanceof RangeError }; }
 }
 
-export function previewHtml(root) { return readPreview(root).html; }
+const compilerDependencies = createRequire(import.meta.url);
+
+export async function previewHtml(root) {
+  return (await buildCompletionResult(root, "")).html;
+}
 
 export function sourceDigest(html, bundle) {
   // normalizeBundle sorts every relative filename before the capture is stored.
@@ -80,6 +86,8 @@ export function completionResult(root, text) {
       const bundle = captureBundle(root);
       return { state: "ready", text, html: bundle.files["index.html"], bundle };
     }
+    if (lstat(join(root, "src")))
+      throw Error("多文件前端缺少 lengchuang.json，请指定运行环境和 frontend.entry。");
     if (lstat(join(root, "server.mjs")) || lstat(join(root, "server.py")))
       throw Error("全栈项目缺少 lengchuang.json，请补全运行环境配置。");
     const snapshot = readPreview(root);
@@ -89,6 +97,18 @@ export function completionResult(root, text) {
     const detail = error.code === "ERR_ENCODING_INVALID_ENCODED_DATA" ? "项目源码需要使用 UTF-8 文本。" :
       error.code ? "项目源码读取失败。" : error.message;
     return { state: "failed", text: detail + "工作副本已保留，可继续修改。", html: null };
+  }
+}
+
+// Capture the entire immutable input before yielding, including at the end of an agent turn.
+export async function buildCompletionResult(root, text) {
+  const snapshot = completionResult(root, text);
+  if (!snapshot.bundle) return snapshot;
+  try {
+    return { ...snapshot, html: await buildFrontend(snapshot.bundle, compilerDependencies) };
+  } catch (error) {
+    return { state: "failed", text: "前端构建失败。" + error.message + " 工作副本已保留，可继续修改。",
+      html: null, ...(error.path && {path: error.path}), ...(error.line && {line: error.line}) };
   }
 }
 

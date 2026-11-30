@@ -21,6 +21,8 @@
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
+    "esbuild": "0.28.0",
+    "parse5": "8.1.1",
     "fflate": "0.8.2",
     "lucide-react": "^1.31.0",
     "mysql2": "3.24.6",
@@ -37,7 +39,6 @@
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
     "drizzle-kit": "0.31.10",
-    "esbuild": "0.28.0",
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.4",
     "miniflare": "4.20260515.0",

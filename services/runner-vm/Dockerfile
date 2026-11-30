@@ -35,7 +35,7 @@ RUN mkdir /out && /opt/lc-squash-tools/lib/ld-musl-x86_64.so.1 \
 
 FROM alpine AS boot-tree
 RUN apk add --no-cache e2fsprogs
-COPY shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs shared/browser-check.mjs /code/shared/
+COPY shared/web-build.mjs shared/web-bundle.mjs shared/job-activity.mjs shared/thread-goal.mjs shared/browser-check.mjs /code/shared/
 COPY services/harness/start.mjs services/harness/profile.mjs services/harness/project.mjs \
      services/harness/source.mjs services/harness/access.mjs services/harness/models.json \
      services/harness/activity.mjs services/harness/check-app.mjs services/harness/source-check.mjs \

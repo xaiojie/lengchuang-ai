@@ -1,5 +1,5 @@
 // This worker only parses supplied text. It never imports or evaluates a project module.
-import { isBuiltin } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { parse as javascript } from "acorn";
@@ -43,7 +43,7 @@ function checkJavaScript(text, path, sourceType, offset = 0, handler = false, fi
     return failure("structure", "entry", path, undefined, "server.mjs 必须包含 export default function handle(request, state)");
 }
 
-function checkHtml(text, path) {
+function checkHtml(text, path, entry) {
   const nodes = [html(text, { sourceCodeLocationInfo: true })];
   const runnableScript = /^(?:|module|(?:text|application)\/(?:java|ecma)script)$/i;
   while (nodes.length) {
@@ -62,6 +62,7 @@ function checkHtml(text, path) {
     if (!runnableScript.test(type)) continue;
     const line = node.sourceCodeLocation?.startTag?.endLine || 1;
     const srcAttr = attributes.find(attr => attr.name === "src");
+    if (entry && srcAttr?.value.replace(/^(?:\.\/|\/)/, "") === entry) continue;
     if (srcAttr) return failure("structure", "external", path, line, `发现外部脚本 <script src="${srcAttr.value}">，请将前端脚本内联至 index.html`);
     const script = (node.childNodes ?? []).map(child => child.value || "").join("");
     const problem = checkJavaScript(script, path, type.toLowerCase() === "module" ? "module" : "script", line - 1);
@@ -80,11 +81,28 @@ function checkPython(text, path) {
   } while (cursor.next());
 }
 
+const frontendLoaders = { ".js": "js", ".mjs": "js", ".ts": "ts", ".tsx": "tsx", ".jsx": "jsx", ".css": "css", ".json": "json" };
+const dependencies = createRequire(import.meta.url);
+function checkFrontendSyntax(text, path, loader) {
+  // A source check also covers components not currently imported by the active entry.
+  try { dependencies("esbuild").transformSync(text, { loader, logOverride: { "css-syntax-error": "error" } }); }
+  catch (error) {
+    const issue = error.errors?.[0];
+    if (!issue) throw error;
+    return failure("syntax", "frontend", path, issue.location?.line, issue.text);
+  }
+}
+
 function inspect(files) {
+  const manifest = files["lengchuang.json"];
+  const front = manifest && JSON.parse(manifest.replace(/^\uFEFF/, "")).frontend;
+
   for (const [path, source] of Object.entries(files)) {
     const text = source.replace(/^\uFEFF/, "");
     let problem;
-    if (/\.html?$/i.test(path)) problem = checkHtml(text, path);
+    if (/\.html?$/i.test(path)) problem = checkHtml(text, path, path === "index.html" && front?.entry);
+    else if (front && path.startsWith("src/") && Object.hasOwn(frontendLoaders, posix.extname(path)))
+      problem = checkFrontendSyntax(text, path, frontendLoaders[posix.extname(path)]);
     else if (/\.(?:mjs|js|cjs)$/i.test(path))
       problem = checkJavaScript(text, path, path.endsWith(".cjs") ? "script" : "module", 0, false, files);
     else if (/\.py$/i.test(path)) problem = checkPython(text, path);

@@ -78,6 +78,7 @@ export async function checkApp(db: PlatformDatabase, req: Request, thread: strin
   }, diagnostics);
   if (raw.mode !== undefined && raw.mode !== "api") throw new ApiError(400, "检查模式无效。");
   const bundle = submittedBundle(raw.bundle);
+  if (bundle.runtime === "static") throw new ApiError(400, "静态作品没有后端接口。");
   if (!Array.isArray(raw.cases) || !raw.cases.length || raw.cases.length > 4) throw new ApiError(400, "一次可验收一至四个接口步骤。");
   const cases = raw.cases.map(parseCase);
 

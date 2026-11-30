@@ -6,6 +6,8 @@ import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
 import { chooseModel, modelPicker, openTool } from "../workspace-controls.mjs";
 import { publishedDocument, publishedPolicy } from "../../components/studio/preview.ts";
+import { buildFrontend } from "../../shared/web-build.mjs";
+import { componentProject } from "../fixtures/component-project.mjs";
 import { createSourceArchive } from "../../components/studio/source-archive.ts";
 
 const base = process.env.APP_BASE_URL || "http://127.0.0.1:8787";
@@ -63,8 +65,9 @@ async function setup(t, options={}) {
   await context.route("**/p/*", route=>{
     const id=new URL(route.request().url()).pathname.split("/").at(-1);
     const version=versions.get(published.get(id));
-    return route.fulfill({contentType:"text/html",headers:{"Content-Security-Policy":publishedPolicy(Boolean(version.bundle))},
-      body:publishedDocument(id,version.source,version.bundle ? version.id : undefined)});
+    const backend = version.bundle && version.bundle.runtime !== "static";
+    return route.fulfill({contentType:"text/html",headers:{"Content-Security-Policy":publishedPolicy(Boolean(backend))},
+      body:publishedDocument(id,version.source,backend ? version.id : undefined)});
   });
   await context.route("**/api/**",async route=>{
     const req=route.request(), u=new URL(req.url()), path=u.pathname, q=u.searchParams;
@@ -112,6 +115,7 @@ async function setup(t, options={}) {
       }),
         publication: published.has(id)?{versionId:published.get(id),publishedAt:date}:null});
     }
+    if(action==="versions" && post?.action==="compile") return ok({html:await buildFrontend(post.bundle)});
     if(action==="versions" && post?.action==="publish") {
       const current=published.get(id) ?? null;
       if(post.version!==thread.headVersionId) return fail(409,"当前草稿已更改。");
@@ -120,7 +124,7 @@ async function setup(t, options={}) {
       return ok({url:"/p/"+id});
     }
     if(action==="versions" && ["save","restore"].includes(post?.action)) {
-      const source=post.action==="restore" ? versions.get(post.version).source : post.html;
+      const source=post.action==="restore" ? versions.get(post.version).source : post.bundle ? await buildFrontend(post.bundle) : post.html;
       const bundle=post.action==="restore" ? versions.get(post.version).bundle : post.bundle;
       if((post.base || null)!==thread.headVersionId) {
         const retainedVersionId=draft(thread,source,"冲突保留稿",true,bundle);
@@ -556,4 +560,35 @@ test("multi-file edits, conflict comparison, rollback and reimport preserve sele
     assert.equal(imported.title,"团队笔记"); imported=undefined;
   }
   assert.ok(calls.some(call=>call.post?.action==="save" && call.post.bundle.files["server.mjs"]===saved.files["server.mjs"]));
+});
+
+test("static component projects preview live edits, trial without backend, and download the selected version", async t => {
+  const {context,projects,threads,draft,runtime,tasks,calls} = await setup(t);
+  const id = projects[0].id, thread = threads.get(id), base = componentProject();
+  const firstHtml = await buildFrontend(base);
+  draft(thread, firstHtml, "组件首版", false, base);
+  const second = structuredClone(base);
+  second.files["src/text.ts"] = 'export const label: string = "新版";';
+  draft(thread, await buildFrontend(second), "组件新版", false, second);
+  const live = structuredClone(second);
+  live.files["src/text.ts"] = 'export const label: string = "实时修改";';
+  runtime.set(id, await buildFrontend(live));
+  tasks.get(id).push({id:randomUUID(),status:"running",prompt:"修改组件"});
+  const page = await context.newPage();
+  await page.goto(url(id));
+  await openTool(page,"应用预览");
+  await page.frameLocator(".ws-output iframe").getByRole("heading",{name:"实时修改 0"}).waitFor();
+  await page.getByText("静态多文件应用",{exact:true}).waitFor();
+  await openTool(page,"发布");
+  await button(page,"只试跑").click();
+  await page.getByText("试跑完成，网页已在浏览器中加载。").waitFor();
+  await page.frameLocator(".ws-trial-result iframe").getByRole("heading",{name:"新版 0"}).waitFor();
+  assert.ok(!calls.some(call => call.path.endsWith("/backend")));
+  await openTool(page,"版本历史");
+  const row = page.locator(".ws-version").filter({hasText:"组件首版"});
+  const downloaded = page.waitForEvent("download");
+  await button(row,"下载此版源码").click();
+  const archive = unzipSync(await readFile(await (await downloaded).path()));
+  assert.equal(strFromU8(archive["index.html"]),firstHtml);
+  assert.equal(strFromU8(archive["app/src/text.ts"]),base.files["src/text.ts"]);
 });

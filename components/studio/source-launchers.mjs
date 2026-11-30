@@ -82,7 +82,7 @@ const server = createServer(async (req, res) => {
     const viewer = visitor(req, res);
     if (readonly(method) && ["/", "/index.html"].includes(path.split("?", 1)[0])) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(method === "HEAD" ? undefined : await readFile(new URL("index.html", root)));
+      res.end(method === "HEAD" ? undefined : await readFile(new URL(manifest.frontend ? "../index.html" : "index.html", root)));
       return;
     }
     if (!path.startsWith("/api/") || path.length > 2048 || /[\\#\s]/.test(path) ||
@@ -185,7 +185,7 @@ class LocalApp(BaseHTTPRequestHandler):
         viewer = hashlib.sha256(("viewer/" + token).encode()).hexdigest()
         route = self.path.partition("?")[0]
         if self.command in ("GET", "HEAD") and route in ("/", "/index.html"):
-            return self.reply(200, (app / "index.html").read_bytes(), "text/html; charset=utf-8")
+            return self.reply(200, ((root if manifest.get("frontend") else app) / "index.html").read_bytes(), "text/html; charset=utf-8")
         if not route.startswith("/api/") or len(self.path) > 2048 or any(c in self.path for c in ("\\", "#", " ")) or ".." in unquote(route).split("/"):
             return self.issue(404, "No such route")
         try:

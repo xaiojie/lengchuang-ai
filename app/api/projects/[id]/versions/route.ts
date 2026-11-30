@@ -3,9 +3,9 @@ import type { PlatformDatabase } from "@/db";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { appendVersion, checkSource, draftPublicationBase, type ProjectThread } from "@/lib/platform/threads";
-import { readBundle, submittedBundle } from "@/lib/platform/version-source";
+import { readBundle, submittedBundle, renderBundle } from "@/lib/platform/version-source";
 import { checkBackendForPublish } from "@/lib/platform/app-executor";
-import { MAX_HANDOFF_BYTES, type WebBundle } from "@/shared/web-bundle.mjs";
+import { MAX_HANDOFF_BYTES, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
 
 type Context = {params: Promise<{id: string}>};
 type Publication = {versionId: string; publishedAt: string};
@@ -88,13 +88,17 @@ export function POST(request: Request, {params}: Context) {
   return withApi(request, async db => {
     const {id} = await params;
     const data = await readObject(request, MAX_HANDOFF_BYTES);
+    if (data.action === "compile") {
+      await requireThread(db, request, id);
+      return reply({ html: await renderBundle(submittedBundle(data.bundle)) });
+    }
     if (data.action === "publish") {
       const {thread} = await requireThread(db, request, id);
       const denied = await checkPublish(db, thread, data);
       if (denied) return denied;
       const candidate = await readBundle(db, id, data.version as string);
       // Boot the immutable candidate with empty disposable data before taking the publication lock.
-      if (candidate) await checkBackendForPublish(id, candidate);
+      if (candidate && candidate.runtime !== "static") await checkBackendForPublish(id, candidate);
     }
     return db.transaction(async tx => {
       const {thread} = await requireThread(tx, request, id, undefined, true);
@@ -115,11 +119,15 @@ export function POST(request: Request, {params}: Context) {
         bundle = await readBundle(tx, id, restoredFrom);
       } else if (data.bundle != null) {
         bundle = submittedBundle(data.bundle, source);
-        source = bundle.files["index.html"];
+        source = await renderBundle(bundle);
       } else if (base) {
         // An older open editor may submit just HTML. Preserve the version's backend files.
         const previous = await readBundle(tx, id, base);
-        if (previous) bundle = submittedBundle({...previous, files: {...previous.files, "index.html": source}});
+        if (previous) {
+          if (readBundleManifest(previous.files["lengchuang.json"]).frontend)
+            throw new ApiError(409, "请重新打开源码面板，载入完整组件工程后再保存。");
+          bundle = submittedBundle({...previous, files: {...previous.files, "index.html": source}});
+        }
       }
       checkSource(source);
       // The same edit can be delivered by two tabs or retried after a lost response. The unique

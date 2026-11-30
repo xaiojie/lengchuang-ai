@@ -19,7 +19,7 @@ import {
 import { projectHasKey } from "@/lib/platform/model-key";
 import { ApiError } from "@/lib/platform/http";
 import { projectToken } from "./project-token";
-import { submittedBundle, readBundle } from "@/lib/platform/version-source";
+import { submittedBundle, readBundle, renderBundle } from "@/lib/platform/version-source";
 import type { WebBundle } from "@/shared/web-bundle.mjs";
 import { sanitizeActivity } from "@/shared/job-activity.mjs";
 
@@ -112,6 +112,7 @@ async function deliver(db: PlatformDatabase, job: Job) {
     logTask("generation.start", job, {
       waitMs: Math.max(0, Date.parse(job.updatedAt) - Date.parse(material.createdAt)),
     });
+    const baseBundle = job.baseVersionId && material.html !== null ? await readBundle(db, job.projectId, job.baseVersionId) : null;
     const res = await runnerPost(target, job.threadId, target.managedModel ? "managed-handoff" : "handoff", {
       messageId: job.messageId,
       prompt: material.content,
@@ -120,8 +121,8 @@ async function deliver(db: PlatformDatabase, job: Job) {
       model: job.model,
       wantProgress: true,
       ...(job.baseVersionId && material.html !== null ? { base: {
-        id: job.baseVersionId, html: material.html,
-        bundle: await readBundle(db, job.projectId, job.baseVersionId),
+        id: job.baseVersionId, html: baseBundle?.files["index.html"] ?? material.html,
+        bundle: baseBundle,
       }} : target.managedModel ? {base: null} : {}),
     });
     const body = (await res.json().catch(() => ({}))) as {
@@ -200,7 +201,8 @@ async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
     if (status === "ready") {
       try {
         if (receipt.bundle != null) {
-          bundle = submittedBundle(receipt.bundle, receipt.html);
+          bundle = submittedBundle(receipt.bundle);
+          if (receipt.html !== await renderBundle(bundle)) throw Error("Rendered artifact differs from source");
         } else if (typeof receipt.html === "string" && job.baseVersionId && await readBundle(tx, job.projectId, job.baseVersionId)) {
           throw new Error("Incomplete full-stack receipt");
         }
@@ -210,7 +212,7 @@ async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
         detail = "生成器未返回完整、有效的项目源码。先前的版本已保留。";
       }
     }
-    const html = bundle?.files["index.html"] ?? receipt.html;
+    const html = receipt.html;
     if (status === "ready" && typeof html === "string") {
       const result = await writeGeneratedVersion(tx, {
         projectId: job.projectId,

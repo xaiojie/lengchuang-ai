@@ -4,7 +4,7 @@ import { publishedDocument } from "@/components/studio/preview";
 import { parseBrowserResult, parseBrowserScenario, type BrowserResult, type BrowserScenario } from "@/shared/browser-check.mjs";
 import { MAX_SOURCE_BYTES } from "@/shared/web-bundle.mjs";
 import { ApiError, reply } from "./http";
-import { submittedBundle } from "./version-source";
+import { submittedBundle, renderBundle } from "./version-source";
 
 const busy = () => new ApiError(429, "浏览器检查名额正在使用，请稍后重试。");
 const unavailable = () => new ApiError(503, "浏览器检查服务未能提供完整回执，本次结果未知。");
@@ -121,15 +121,16 @@ export async function checkBrowser(raw: Record<string, unknown>, tenant: string,
   const fullStack = Object.hasOwn(raw, "bundle");
   if (fullStack === Object.hasOwn(raw, "html")) throw new ApiError(400, "请提交当前网页或完整源码包。");
   const bundle = fullStack ? submittedBundle(raw.bundle) : null;
-  const html = bundle ? bundle.files["index.html"] : raw.html;
+  const html = bundle ? await renderBundle(bundle) : raw.html;
+  const backend = bundle?.runtime === "static" ? null : bundle;
   if (typeof html !== "string" || !html.trim() || !html.isWellFormed())
     throw new ApiError(400, "请提交有效且非空的网页源码。");
   if (Buffer.byteLength(html) > MAX_SOURCE_BYTES) throw new ApiError(413, "网页超过 512 KiB 预览上限。");
   const socketPath = process.env.LC_BROWSER_EXECUTOR_SOCKET;
   if (!socketPath?.startsWith("/") || socketPath.includes("\0")) throw unavailable();
   const result = await withBrowserSlot(tenant, () => whileJobRuns(signal, isRunning, jobSignal => {
-    const document = publishedDocument("browser-check", html, bundle ? "candidate" : undefined);
-    const input = Buffer.from(JSON.stringify({ document, bundle, ...scenario }));
+    const document = publishedDocument("browser-check", html, backend ? "candidate" : undefined);
+    const input = Buffer.from(JSON.stringify({ document, bundle: backend, ...scenario }));
     return submit(socketPath, input, scenario, jobSignal, diagnostics);
   }));
   const status = result.code === "unavailable" ? (result.reason === "timeout" ? 504 : 503) : 200;

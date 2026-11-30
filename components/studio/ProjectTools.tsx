@@ -51,6 +51,7 @@ function checkedBundle(bundle: WebBundle) {
 }
 
 function runtimeLabel(bundle: WebBundle) {
+  if (bundle.runtime === "static") return "静态多文件应用";
   return (bundle.runtime === "python" ? "Python" : "Node.js") + " 后端 · " +
     (bundleDataAccess(bundle) === "shared" ? "访客共享业务数据" : "每位访客有独立数据");
 }
@@ -160,15 +161,16 @@ export function ProjectTools({
   const version = data.thread.headVersionId ?? "";
   const previewScope = id === threadId ? id : id + ":" + threadId;
   const storageKey = "lc-preview-app:v1:" + previewScope;
-  const backendFor = (version: string, bundle?: WebBundle | null) => version && bundle ?
+  const backendFor = (version: string, bundle?: WebBundle | null) => version && bundle && bundle.runtime !== "static" ?
     "/api/projects/" + encodeURIComponent(id) + "/backend" + threadQuery(threadId, version) : undefined;
+  const draftBackend = backendFor(version, data.bundle);
   const reviewTool: Tool | undefined = review?.kind === "publication" ? "publish" : review?.kind === "restore" ? "history" : review ? "code" : undefined;
   const comparing = tool === reviewTool && review !== null;
   const snapshot = (versionId: string) => api<Versions>(path + threadQuery(threadId, versionId));
   const preview = useVersionPreview(previewVersion ? path + threadQuery(threadId, previewVersion) : null);
   const current = data.source || live;
   // An incomplete live file has no immutable backend of its own. Keep the last runnable workspace version paired.
-  const visible = previewVersion ? preview.snapshot?.source : (pending && live && !data.bundle ? live : current);
+  const visible = previewVersion ? preview.snapshot?.source : (pending && live && !draftBackend ? live : current);
   const visibleBundle = previewVersion ? preview.snapshot?.bundle : data.bundle;
   const visibleBackend = backendFor(previewVersion ?? version, visibleBundle);
   const previewIndex = data.versions.findIndex(item => item.id === previewVersion);
@@ -238,15 +240,17 @@ export function ProjectTools({
   async function saveSource(text: string, base: string | null, bundle?: WebBundle | null, retainedVersionId?: string) {
     try {
       await api(endpoint, retainedVersionId ? {action: "restore", version: retainedVersionId, base} :
-        {action: "save", html: text, base, ...(bundle && {bundle: checkedBundle(bundle)})});
+        {action: "save", html: bundle?.files["index.html"] ?? text, base, ...(bundle && {bundle: checkedBundle(bundle)})});
     }
     catch (e) {
       if (!(e instanceof RequestError) || e.status !== 409) throw e;
       const fresh = await load();
       if ((fresh.thread.headVersionId ?? "") === (base ?? "")) throw e;
-      // Older editor drafts recorded only index.html; the server kept the backend from their original base.
-      const retainedBundle = !bundle && e.retainedVersionId ? (await snapshot(e.retainedVersionId)).bundle : bundle;
-      setReview({kind: "source", mine: text, mineId: "", mineBundle: retainedBundle, other: fresh.source, otherId: fresh.thread.headVersionId,
+      // A retained version has both the exact editable files and its runnable HTML.
+      const retained = e.retainedVersionId ? await snapshot(e.retainedVersionId) : null;
+      const artifact = retained?.source ?? (bundle && readBundleManifest(bundle.files["lengchuang.json"]).frontend
+        ? (await api<{html: string}>(endpoint, {action: "compile", bundle})).html : text);
+      setReview({kind: "source", mine: artifact, mineId: "", mineBundle: retained?.bundle ?? bundle, other: fresh.source, otherId: fresh.thread.headVersionId,
         otherBundle: fresh.bundle, retainedVersionId: e.retainedVersionId});
       return;
     }
@@ -284,7 +288,7 @@ export function ProjectTools({
     setFailed(false);
     setTested("");
     setTesting(true);
-    setTrial({ html: data.source, version, backend: backendFor(version, data.bundle), publish: withPublish, publishedBase: data.publication?.versionId ?? null });
+    setTrial({ html: data.source, version, backend: draftBackend, publish: withPublish, publishedBase: data.publication?.versionId ?? null });
   }
   function trialDone(passed: boolean, reason?: TrialFailure) {
     const result = trial;
@@ -360,7 +364,10 @@ export function ProjectTools({
                     onClick={() =>
                       void action(async () => {
                         const { downloadSource } = await import("./source-archive");
-                        downloadSource(codeHtml, title + "-" + data.thread.title, codeBundle && checkedBundle(codeBundle));
+                        const bundle = codeBundle && checkedBundle(codeBundle);
+                        const html = editor && bundle && readBundleManifest(bundle.files["lengchuang.json"]).frontend
+                          ? (await api<{html: string}>(endpoint, {action: "compile", bundle})).html : codeHtml;
+                        downloadSource(html, title + "-" + data.thread.title, bundle);
                       })
                     }
                   >
@@ -434,7 +441,7 @@ export function ProjectTools({
               <h3>
                 {!version ? "等待第一个版本" : tested === version ? "当前版本已试跑" : "当前版本可以试跑"}
               </h3>
-              <p>试跑会加载网页，用空白测试表单检查浏览器能否提交{data.bundle && "，并检查草稿后端是否响应"}。如果作品可以保存数据，请在“应用预览”中用测试数据保存一次，刷新后核对结果。</p>
+              <p>试跑会加载网页，用空白测试表单检查浏览器能否提交{draftBackend && "，并检查草稿后端是否响应"}。如果作品可以保存数据，请在“应用预览”中用测试数据保存一次，刷新后核对结果。</p>
               <div className="ws-buttons">
                 <button
                   className="ws-outlined"
@@ -453,7 +460,7 @@ export function ProjectTools({
                 </button>
               </div>
             </div>
-            {tested === version && version && data.source && (data.bundle ? (
+            {tested === version && version && data.source && (draftBackend ? (
               <button className="ws-outlined" disabled={busy || testing} onClick={() => { setPreviewVersion(null); switchTool("preview"); }}>打开草稿预览</button>
             ) : (
               <div className="ws-trial-result">

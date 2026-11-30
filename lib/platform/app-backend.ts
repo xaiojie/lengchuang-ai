@@ -110,7 +110,7 @@ export async function serveApp(db: PlatformDatabase, request: Request, project: 
   const call = parseCall(await readObject(request, 132_000));
   const target = await targetFor(db, request, project, scope);
   const bundle = await readBundle(db, project, target.version);
-  if (!bundle) throw new ApiError(404, "这个版本没有后端接口。");
+  if (!bundle || bundle.runtime === "static") throw new ApiError(404, "这个版本没有后端接口。");
   const visitor = scope === "published" ? appVisitor(request) : null;
   const viewer = digest("viewer", project, target.space, target.owner ?? visitor!.token);
   const access = bundleDataAccess(bundle);

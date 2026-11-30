@@ -6,6 +6,7 @@
 !project.mjs
 !source.mjs
 !web-bundle.mjs
+!web-build.mjs
 !job-activity.mjs
 !thread-goal.mjs
 !browser-check.mjs

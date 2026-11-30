@@ -2,7 +2,7 @@ import { ensureVisitor } from "@/lib/platform/sessions";
 import { accessibleOwners } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { appendVersion, checkSource, readThread } from "@/lib/platform/threads";
-import { submittedBundle, readBundle } from "@/lib/platform/version-source";
+import { submittedBundle, readBundle, renderBundle } from "@/lib/platform/version-source";
 import { MAX_HANDOFF_BYTES } from "@/shared/web-bundle.mjs";
 
 export async function POST(request: Request) {
@@ -10,13 +10,13 @@ export async function POST(request: Request) {
     const data = await readObject(request, MAX_HANDOFF_BYTES);
     const { title, requestId } = data;
     const bundle = data.bundle == null ? null : submittedBundle(data.bundle, data.html);
-    const html = bundle?.files["index.html"] ?? data.html;
-    checkSource(html);
     if (
       typeof title !== "string" || !title.trim() || title.length > 96 ||
       typeof requestId !== "string" || !/^[a-f\d-]{36}$/.test(requestId)
     ) throw new ApiError(400, "导入项目名称或请求标识无效。");
     const visitor = await ensureVisitor(db, request);
+    const html = bundle ? await renderBundle(bundle) : data.html;
+    checkSource(html);
     const id = await db.transaction(async (tx) => {
       const now = Date.now();
       // Serialize project creation with other submissions by the same signed-in owner.

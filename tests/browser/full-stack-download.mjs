@@ -8,6 +8,9 @@ import { test } from "node:test";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createSourceArchive, unpackProject } from "../../components/studio/source-archive.ts";
 
+import { buildFrontend } from "../../shared/web-build.mjs";
+import { componentProject } from "../fixtures/component-project.mjs";
+
 const front = "<!doctype html><title>笔记</title><h1>本地笔记</h1>";
 function project(runtime, dataAccess) {
   const manifest = {format: "lengchuang.web.v1", runtime, ...(dataAccess && {dataAccess})};
@@ -97,6 +100,29 @@ test("Node and Python source downloads round-trip all source files and run indep
       assert.deepEqual((await reads()).sort(),["笔记 · 第一条","笔记 · 第二条","笔记 · 第三条"].sort());
       assert.equal((await fetch(running.url + "/app/" + (runtime === "node" ? "server.mjs" : "server.py"))).status,404);
       assert.equal((await fetch(running.url + "/data/shared.json")).status,404);
+    });
+  }
+});
+
+test("component downloads preserve original sources and run their compiled page with either local launcher", async t => {
+  for (const runtime of ["static", "node", "python"]) {
+    await t.test(runtime, async t => {
+      const bundle = componentProject(runtime), html = await buildFrontend(bundle);
+      const zip = createSourceArchive(html, bundle), files = unzipSync(zip);
+      assert.deepEqual(unpackProject(zip.buffer, "project.zip"), {html: bundle.files["index.html"], bundle});
+      assert.equal(strFromU8(files["index.html"]), html);
+      assert.equal(strFromU8(files["app/index.html"]), bundle.files["index.html"]);
+      if (runtime === "static") return;
+      const dir = await mkdtemp(join(tmpdir(), "lc-component-launch-"));
+      t.after(() => rm(dir, {recursive:true, force:true}));
+      for (const [path, bytes] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, path)), {recursive:true});
+        await writeFile(join(dir, path), bytes);
+      }
+      const running = await start(dir, runtime);
+      t.after(() => running.stop());
+      assert.equal(await (await fetch(running.url)).text(), html);
+      assert.deepEqual(await (await fetch(running.url + "/api/health")).json(), {ok:true});
     });
   }
 });
