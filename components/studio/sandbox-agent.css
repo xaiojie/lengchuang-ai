@@ -935,6 +935,84 @@
   40% { transform: translateY(-4px); opacity: 1; }
 }
 
+/* Workspace Case Library: model chips & inline prompt box */
+.ws-case-models {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+
+.ws-case-model-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+.ws-case-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.ws-case-prompt-box {
+  margin: 8px 0 12px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+
+.ws-case-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--w-muted);
+}
+
+.ws-case-prompt-text {
+  margin: 0 !important;
+  font-size: 12.5px !important;
+  line-height: 1.55 !important;
+  color: var(--w-ink) !important;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ws-case-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ws-case-copy-btn:hover {
+  border-color: var(--brand-selected);
+  color: var(--brand-selected);
+}
+
 .sbx-term-panel {
   display: flex;
   flex-direction: column;

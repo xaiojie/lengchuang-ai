@@ -2,17 +2,46 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, LoaderCircle, Plus, Search, Sparkles, Wand2, X } from "lucide-react";
-import { showcaseCases, type ShowcaseCase } from "@/components/landing/gallery-data";
+import { ArrowUpRight, Check, Copy, Cpu, LoaderCircle, Plus, Search, Sparkles, Wand2, X } from "lucide-react";
+import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
+import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
+import type { ShowcaseCase } from "@/components/landing/gallery-data";
+
+export interface WorkspaceCaseItem extends ShowcaseCase {
+  models: { provider: "deepseek" | "moonshotai"; name: string }[];
+  stack: string;
+}
+
+const workspaceCases: WorkspaceCaseItem[] = [
+  {
+    id: "jianxu-atelier",
+    title: "间序 JIANXU · 室内与品牌设计工作室官网",
+    category: "品牌官网",
+    summary: "极简建筑美学官网，涵盖精选作品集筛选、项目详情弹窗、设计服务流程展示与在线预约咨询表单。",
+    prompt: "给一家室内与品牌设计工作室做极简高级的官网，包含精选作品集筛选、项目详情弹窗、服务流程介绍与在线预约表单。",
+    image: "/cases/jianxu-atelier.jpg",
+    models: [
+      { provider: "moonshotai", name: "Kimi K3.1 Pro" },
+      { provider: "deepseek", name: "DeepSeek V4.1 Flash" },
+    ],
+    stack: "React + Tailwind v4 + Express + SQLite",
+  },
+];
 
 const groups = [
-  { id: "all", label: "全部模板", categories: null },
-  { id: "commerce", label: "商业与品牌", categories: ["电商", "品牌网站", "零售", "设计商店"] },
-  { id: "tools", label: "效率与数据", categories: ["影像创作", "内容运营", "自媒体", "数据工具"] },
-  { id: "interactive", label: "互动与生活", categories: ["互动游戏", "教育", "旅行", "活动"] },
+  { id: "all", label: "全部案例", categories: null },
+  { id: "brand", label: "品牌官网", categories: ["品牌官网"] },
+  { id: "commerce", label: "商业系统", categories: ["商业系统", "会员点单"] },
+  { id: "saas", label: "效率与看板", categories: ["效率工作台", "数据看板"] },
+  { id: "creative", label: "交互创意", categories: ["交互创意"] },
 ] as const;
 
 type GroupId = (typeof groups)[number]["id"];
+
+function ModelBadgeIcon({ provider }: { provider: "deepseek" | "moonshotai" }) {
+  const Icon = provider === "moonshotai" ? KimiIcon : DeepSeekIcon;
+  return <Icon size={13} aria-hidden="true" />;
+}
 
 export function WorkspaceCases({
   creating,
@@ -25,8 +54,9 @@ export function WorkspaceCases({
 }) {
   const [group, setGroup] = useState<GroupId>("all");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<ShowcaseCase | null>(null);
+  const [selected, setSelected] = useState<WorkspaceCaseItem | null>(null);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -39,18 +69,20 @@ export function WorkspaceCases({
   const visible = useMemo(() => {
     const current = groups.find((item) => item.id === group) ?? groups[0];
     const q = query.trim().toLowerCase();
-    return showcaseCases.filter((item) => {
+    return workspaceCases.filter((item) => {
       if (current.categories && !(current.categories as readonly string[]).includes(item.category)) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q) ||
-        item.summary.toLowerCase().includes(q)
+        item.summary.toLowerCase().includes(q) ||
+        item.prompt.toLowerCase().includes(q) ||
+        item.models.some((m) => m.name.toLowerCase().includes(q))
       );
     });
   }, [group, query]);
 
-  async function launch(item: ShowcaseCase) {
+  async function launch(item: WorkspaceCaseItem) {
     if (creating || launchingId) return;
     setLaunchingId(item.id);
     try {
@@ -61,23 +93,33 @@ export function WorkspaceCases({
     }
   }
 
+  async function copyPrompt(id: string, prompt: string) {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   return (
     <section className="ws-profile ws-cases-page" aria-label="案例库">
       <div className="ws-projects-head">
         <div>
           <div className="ws-projects-title-row">
             <h1>案例库</h1>
-            <span className="ws-projects-count">{showcaseCases.length} 个精选模板</span>
+            <span className="ws-projects-count">{workspaceCases.length} 个实测精品案例</span>
           </div>
-          <p className="ws-sublead">挑选一个接近你想法的案例，直接一键生成同款项目，或填入需求框改成你的版本。</p>
+          <p className="ws-sublead">所有案例均由棱创AI 全栈沙箱真实生成，公开完整提示词与使用模型，可一键做同款或填入改写。</p>
         </div>
         <div className="ws-projects-toolbar">
           <label className="ws-project-search">
             <Search size={14} aria-hidden="true" />
             <input
               type="search"
-              aria-label="搜索案例模板"
-              placeholder="搜索案例或行业…"
+              aria-label="搜索案例、提示词或模型"
+              placeholder="搜索案例、模型或关键词…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -89,11 +131,11 @@ export function WorkspaceCases({
         </div>
       </div>
 
-      <div className="ws-cases-filters" role="group" aria-label="按分类筛选模板">
+      <div className="ws-cases-filters" role="group" aria-label="按分类筛选案例">
         {groups.map((item) => {
           const count = item.categories
-            ? showcaseCases.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
-            : showcaseCases.length;
+            ? workspaceCases.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
+            : workspaceCases.length;
           return (
             <button
               key={item.id}
@@ -111,8 +153,8 @@ export function WorkspaceCases({
 
       {!visible.length ? (
         <div className="ws-box ws-projects-empty">
-          <h2>没有找到匹配的案例</h2>
-          <p>换一个关键词试试，或者直接新建空白应用描述你的专属想法。</p>
+          <h2>该分类下暂无上架案例</h2>
+          <p>更多实测全栈案例正在陆续上架中，你可以查看全部案例或直接新建空白应用。</p>
           <button
             type="button"
             className="ws-outlined"
@@ -121,15 +163,16 @@ export function WorkspaceCases({
               setGroup("all");
             }}
           >
-            查看全部模板
+            查看全部案例
           </button>
         </div>
       ) : (
         <div className="ws-cases-grid">
           {visible.map((item) => {
             const busy = launchingId === item.id;
+            const copied = copiedId === item.id;
             return (
-              <article key={item.id} className="ws-case-card">
+              <article key={item.id} className="ws-case-card is-real-case">
                 <button
                   type="button"
                   className="ws-case-cover"
@@ -142,7 +185,34 @@ export function WorkspaceCases({
                 </button>
                 <div className="ws-case-body">
                   <h2>{item.title}</h2>
+                  <div className="ws-case-models" aria-label="使用模型">
+                    <span className="ws-case-model-label">
+                      <Cpu size={12} aria-hidden="true" />
+                      模型
+                    </span>
+                    {item.models.map((m) => (
+                      <span key={m.name} className="ws-case-model-chip">
+                        <ModelBadgeIcon provider={m.provider} />
+                        {m.name}
+                      </span>
+                    ))}
+                  </div>
                   <p>{item.summary}</p>
+                  <div className="ws-case-prompt-box">
+                    <div className="ws-case-prompt-head">
+                      <span>完整提示词</span>
+                      <button
+                        type="button"
+                        className="ws-case-copy-btn"
+                        onClick={() => void copyPrompt(item.id, item.prompt)}
+                        title="复制提示词"
+                      >
+                        {copied ? <Check size={12} /> : <Copy size={12} />}
+                        {copied ? "已复制" : "复制"}
+                      </button>
+                    </div>
+                    <p className="ws-case-prompt-text">“{item.prompt}”</p>
+                  </div>
                   <div className="ws-case-actions">
                     <button
                       type="button"
@@ -198,11 +268,33 @@ export function WorkspaceCases({
               <img src={selected.image} alt={`${selected.title} 界面预览`} width={1040} height={650} />
             </div>
             <div className="ws-case-modal-content">
-              <span className="ws-kicker">{selected.category} · 模板示例</span>
+              <span className="ws-kicker">{selected.category} · {selected.stack}</span>
               <h2 id="ws-case-modal-title">{selected.title}</h2>
+              <div className="ws-case-models">
+                <span className="ws-case-model-label">
+                  <Cpu size={12} aria-hidden="true" />
+                  生成模型
+                </span>
+                {selected.models.map((m) => (
+                  <span key={m.name} className="ws-case-model-chip">
+                    <ModelBadgeIcon provider={m.provider} />
+                    {m.name}
+                  </span>
+                ))}
+              </div>
               <p>{selected.summary}</p>
               <div className="ws-case-modal-prompt">
-                <strong>示例提示词</strong>
+                <div className="ws-case-prompt-head">
+                  <strong>完整提示词</strong>
+                  <button
+                    type="button"
+                    className="ws-case-copy-btn"
+                    onClick={() => void copyPrompt(selected.id, selected.prompt)}
+                  >
+                    {copiedId === selected.id ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedId === selected.id ? "已复制" : "复制提示词"}
+                  </button>
+                </div>
                 <blockquote>“{selected.prompt}”</blockquote>
               </div>
               <div className="ws-buttons">
