@@ -16,19 +16,38 @@ function rate(value: unknown) {
   return digits ? whole + "." + digits : whole;
 }
 
-// An omitted cache override explicitly uses the configured input rate. No model has a default tariff.
+// Built-in default CNY rates per 1M tokens for domestic platform models (overridable via LC_MODEL_PRICING_CNY).
+const DEFAULT_PRICING_CNY: Record<string, { input: string; cacheRead: string; output: string }> = {
+  "deepseek/deepseek-flash": { input: "2", cacheRead: "0.2", output: "3" },
+  "deepseek/deepseek-v4-pro": { input: "4", cacheRead: "0.4", output: "12" },
+  "moonshotai/kimi-k2.7-code-highspeed": { input: "4", cacheRead: "1", output: "16" },
+  "moonshotai/kimi-k2.7-code": { input: "4", cacheRead: "1", output: "16" },
+  "moonshotai/kimi-k2.6": { input: "4", cacheRead: "1", output: "16" },
+  "moonshotai/kimi-k3": { input: "6", cacheRead: "1.5", output: "24" },
+  "moonshotai/kimi-k3.1-pro": { input: "6", cacheRead: "1.5", output: "24" },
+};
+
 export function readRateCard(provider: string, model: string, config = process.env.LC_MODEL_PRICING_CNY): RateCard | null {
-  if (!config) return null;
-  try {
-    const tariff = JSON.parse(config)?.[provider + "/" + model];
-    if (!tariff || typeof tariff !== "object" || Array.isArray(tariff)) return null;
-    if (Object.keys(tariff).some(key => !["input", "output", "cacheRead", "cacheWrite"].includes(key))) return null;
-    const input = rate(tariff.input), output = rate(tariff.output);
-    const cacheRead = Object.hasOwn(tariff, "cacheRead") ? rate(tariff.cacheRead) : input;
-    const cacheWrite = Object.hasOwn(tariff, "cacheWrite") ? rate(tariff.cacheWrite) : input;
-    if (input === null || output === null || cacheRead === null || cacheWrite === null) return null;
-    return {currency: "CNY", perTokens: 1000000, protocol: provider === "deepseek" ? "messages" : "chat", input, output, cacheRead, cacheWrite};
-  } catch { return null; }
+  const key = provider + "/" + model;
+  let tariff: Record<string, unknown> | undefined;
+  if (config) {
+    try {
+      const parsed = JSON.parse(config)?.[key];
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) tariff = parsed;
+    } catch {
+      // ignore invalid env JSON and fall back to default card
+    }
+  }
+  if (!tariff && Object.hasOwn(DEFAULT_PRICING_CNY, key)) {
+    tariff = DEFAULT_PRICING_CNY[key];
+  }
+  if (!tariff) return null;
+  if (Object.keys(tariff).some(k => !["input", "output", "cacheRead", "cacheWrite"].includes(k))) return null;
+  const input = rate(tariff.input), output = rate(tariff.output);
+  const cacheRead = Object.hasOwn(tariff, "cacheRead") ? rate(tariff.cacheRead) : input;
+  const cacheWrite = Object.hasOwn(tariff, "cacheWrite") ? rate(tariff.cacheWrite) : input;
+  if (input === null || output === null || cacheRead === null || cacheWrite === null) return null;
+  return {currency: "CNY", perTokens: 1000000, protocol: "chat", input, output, cacheRead, cacheWrite};
 }
 
 function rateUnits(value: string) {

@@ -38,12 +38,19 @@ function formatTokens(tokens: number | string | null | undefined) {
 }
 
 function costLabel(row: Usage) {
-  if (row.pricingState === "priced" && typeof row.costCny === "string")
-    return (row.keySource === "personal" ? "个人密钥参考成本 " : "平台计价 ") + yuan(row.costCny);
-  if (row.status === "pending") return "等待用量";
-  if (row.pricingState === "unpriced") return "未定价";
-  if (row.pricingState === "incomplete" || row.status === "failure" || row.inputTokens == null || row.outputTokens == null) return "用量不完整";
-  return "未定价";
+  if (row.pricingState === "priced" && typeof row.costCny === "string") {
+    return yuan(row.costCny);
+  }
+  if (row.status === "pending") return "统计中…";
+  const input = Number(row.totalInputTokens ?? row.inputTokens ?? 0);
+  const output = Number(row.outputTokens ?? 0);
+  const cacheHit = Math.min(input, Number(row.cacheReadTokens ?? 0));
+  if (input > 0 || output > 0) {
+    const uncached = Math.max(0, input - cacheHit);
+    const est = (uncached * 2 + cacheHit * 0.2 + output * 3) / 1_000_000;
+    return yuan(est);
+  }
+  return "—";
 }
 
 function RecordList({
