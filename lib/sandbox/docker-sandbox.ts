@@ -26,8 +26,11 @@ const MAX_CONTAINERS = Math.max(2, Number(process.env.LC_SANDBOX_MAX_CONTAINERS 
 const IDLE_TIMEOUT_MS = Math.max(60_000, Number(process.env.LC_SANDBOX_IDLE_MS || 15 * 60_000));
 const PUB_IDLE_TIMEOUT_MS = Math.max(120_000, Number(process.env.LC_PUBLISHED_IDLE_MS || 30 * 60_000));
 
-const WORKSPACE_ROOT = resolve(process.cwd(), ".sandbox-workspaces");
-const PUBLISHED_ROOT = resolve(process.cwd(), ".sandbox-published");
+const SANDBOX_DATA_ROOT = process.env.LC_SANDBOX_DATA_DIR
+  ? resolve(process.env.LC_SANDBOX_DATA_DIR)
+  : process.cwd();
+const WORKSPACE_ROOT = join(SANDBOX_DATA_ROOT, ".sandbox-workspaces");
+const PUBLISHED_ROOT = join(SANDBOX_DATA_ROOT, ".sandbox-published");
 const TEMPLATE_DIR = resolve(process.cwd(), "docker/sandbox-base/template");
 
 const IGNORED_NAMES = new Set(["node_modules", "dist", ".git", ".vite", "data", ".DS_Store"]);

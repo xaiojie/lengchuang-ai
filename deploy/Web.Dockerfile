@@ -10,6 +10,7 @@ RUN node -e 'const fs=require("node:fs");for (const file of ["package.json","pac
     && npm cache clean --force
 
 FROM dependencies AS runtime
+COPY --from=docker:26-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY app/ ./
 LABEL io.lengchuang.threads="mysql-v1"
 LABEL io.lengchuang.web-apps="v1"

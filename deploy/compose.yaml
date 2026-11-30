@@ -3,6 +3,8 @@ services:
   web:
     image: lengchuang-web:${LC_WEB_RELEASE:?set LC_WEB_RELEASE}
     user: "1000:1000"
+    group_add:
+      - "${LC_DOCKER_GID:-994}"
     init: true
     restart: unless-stopped
     network_mode: host
@@ -13,6 +15,7 @@ services:
       LC_REQUIRE_JOB_INFERENCE: "1"
       LC_APP_EXECUTOR_SOCKET: /run/lc-app-runtime/executor.sock
       LC_BROWSER_EXECUTOR_SOCKET: /run/lc-browser/browser.sock
+      LC_SANDBOX_DATA_DIR: /srv/lengchuang-ai/sandboxes
     volumes:
       - type: bind
         source: /srv/lengchuang-ai/app-runtime/socket
@@ -24,15 +27,23 @@ services:
         read_only: true
         bind:
           create_host_path: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      - type: bind
+        source: /srv/lengchuang-ai/sandboxes
+        target: /srv/lengchuang-ai/sandboxes
+        bind:
+          create_host_path: true
     read_only: true
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=48m,mode=1777
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
       - /app/.next/cache:rw,nosuid,nodev,size=48m,uid=1000,gid=1000
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    pids_limit: 100
-    mem_limit: 480m
-    memswap_limit: 480m
+    pids_limit: 160
+    mem_limit: 640m
+    memswap_limit: 640m
     cpus: 1.5
     logging:
       options: { max-size: 8m, max-file: "3" }

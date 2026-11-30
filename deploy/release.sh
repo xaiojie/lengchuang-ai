@@ -18,6 +18,8 @@ if [[ $service == web ]]; then
   rsync -a --exclude='/node_modules/' --exclude='.env*' --exclude='.dev.vars*' --exclude='*.pem' --exclude='.DS_Store' .next/standalone/ "$tmp/app/"
   rsync -a .next/static/ "$tmp/app/.next/static/"
   rsync -a --exclude='.DS_Store' public/ "$tmp/app/public/"
+  mkdir -p "$tmp/app/docker/sandbox-base/template"
+  rsync -a --exclude='.DS_Store' --exclude='node_modules/' docker/sandbox-base/template/ "$tmp/app/docker/sandbox-base/template/"
   cp package.json package-lock.json "$tmp/"
   cp deploy/Web.Dockerfile "$tmp/Dockerfile"
   mkdir -p "$tmp/app/scripts" "$tmp/app/db/mysql"
