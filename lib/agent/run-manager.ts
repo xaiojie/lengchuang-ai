@@ -7,7 +7,8 @@ import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } 
 import { buildSandboxSystemPrompt } from "./prompt";
 import { compactSnapshotForDb, type AgentRunSnapshot, type AgentStep } from "./types";
 
-const MAX_AGENT_ITERATIONS = 36;
+const MAX_AGENT_ITERATIONS = 50;
+const MAX_AUTO_HEAL_ROUNDS = 3;
 
 const AGENT_TOOLS: ChatToolDefinition[] = [
   {
@@ -31,6 +32,32 @@ const AGENT_TOOLS: ChatToolDefinition[] = [
           end_line: { type: "integer", minimum: 1 },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_files",
+      description: "一次性批量创建或覆盖 1 至 6 个关联源码文件（推荐用于新建后端或成组前端组件，大幅减少轮次耗时）。",
+      parameters: {
+        type: "object",
+        properties: {
+          files: {
+            type: "array",
+            minItems: 1,
+            maxItems: 6,
+            items: {
+              type: "object",
+              properties: {
+                path: { type: "string", description: "相对项目根目录的路径" },
+                content: { type: "string", description: "完整的文件 UTF-8 源码内容" },
+              },
+              required: ["path", "content"],
+            },
+          },
+        },
+        required: ["files"],
       },
     },
   },
@@ -330,14 +357,23 @@ class AgentRunManager {
       let finalAssistantText = "";
       let completedNaturally = false;
       let stepCounter = 0;
+      let dirtySinceLastBuild = false;
+      let autoHealRounds = 0;
       const nextStepId = () => `${params.jobId}-s${++stepCounter}`;
+
+      const checkIndexCssGuard = (relPath: string, content: string): string => {
+        if (relPath === "src/index.css" && /@import\s+["']\.\.?\//i.test(content)) {
+          return "\n⚠️ 警告：检测到 src/index.css 中包含相对 CSS @import（如 @import \"./styles/...\"），在 Tailwind v4 开发模式下极易触发缓存丢样式！请删除 src/index.css 中的相对 @import，改在 src/main.tsx 中直接用 JS `import \"./styles/...\"` 引入，或把自定义样式直接写在 src/index.css 内。";
+        }
+        return "";
+      };
 
       // 3. Streaming multi-turn Agent tool loop
       for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
         if (run.controller.signal.aborted) {
           throw new Error("任务已由用户取消。");
         }
-        if (iter === MAX_AGENT_ITERATIONS - 3) {
+        if (iter === MAX_AGENT_ITERATIONS - 4) {
           messages.push({
             role: "system",
             content: "提示：本轮剩余工具调用步数不多，请尽快完成剩余核心文件写入并运行 npm run build 验证后收尾总结。",
@@ -475,8 +511,57 @@ class AgentRunManager {
           ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
         });
 
-        // If no tool calls, agent is finished!
+        // If no tool calls, run automatic fast build & backend health gate before delivering!
         if (turnResult.toolCalls.length === 0) {
+          if (dirtySinceLastBuild && autoHealRounds < MAX_AUTO_HEAL_ROUNDS) {
+            const buildStep: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command: "npm run build && curl -sf http://127.0.0.1:3001/api/health",
+              status: "running",
+              output: "",
+              startedAt: Date.now(),
+            };
+            run.snapshot.steps = [...run.snapshot.steps, buildStep];
+            run.snapshot.phase = "正在自动执行交付前构建与后端健康检查…";
+            this.emit(run, true, db);
+
+            const checkRes = await sandboxManager.execCommand(
+              wsKey,
+              "npm run build && echo '--- API HEALTH ---' && curl -sf http://127.0.0.1:3001/api/health",
+              {
+                timeoutMs: 60_000,
+                signal: run.controller.signal,
+                onChunk: (chunk) => {
+                  buildStep.output = (buildStep.output + chunk).slice(-16_000);
+                  this.emit(run, false, db);
+                },
+              },
+            );
+            buildStep.exitCode = checkRes.exitCode;
+            buildStep.durationMs = checkRes.durationMs;
+            buildStep.output = checkRes.output;
+            buildStep.status = checkRes.exitCode === 0 ? "done" : "error";
+            buildStep.endedAt = Date.now();
+            this.emit(run, true, db);
+
+            if (checkRes.exitCode === 0) {
+              dirtySinceLastBuild = false;
+              completedNaturally = true;
+              break;
+            }
+
+            // Auto-heal: feed exact compile/API failure back into the loop!
+            autoHealRounds++;
+            run.snapshot.phase = `构建检查发现问题，正在自动修复（第 ${autoHealRounds}/${MAX_AUTO_HEAL_ROUNDS} 轮）…`;
+            this.emit(run, true, db);
+            messages.push({
+              role: "user",
+              content: `自动交付检查未通过（退出码 ${checkRes.exitCode}），请根据以下精确报错立即修复代码，并确认构建与后端接口通过后再总结：\n\`\`\`\n${checkRes.output.slice(-5000)}\n\`\`\``,
+            });
+            continue;
+          }
+
           completedNaturally = true;
           break;
         }
@@ -558,6 +643,47 @@ class AgentRunManager {
               toolOutput = `错误：${step.error}`;
             }
             this.emit(run, false, db);
+          } else if (toolName === "write_files") {
+            const rawFiles = Array.isArray(args.files) ? (args.files as Array<{ path?: unknown; content?: unknown }>) : [];
+            if (!rawFiles.length) {
+              toolOutput = "错误：files 参数需要是非空数组。";
+            } else {
+              const receipts: string[] = [];
+              for (const item of rawFiles.slice(0, 6)) {
+                const path = String(item.path ?? "");
+                const content = String(item.content ?? "");
+                const step: Extract<AgentStep, { kind: "file" }> = {
+                  id: nextStepId(),
+                  kind: "file",
+                  action: "update",
+                  path,
+                  status: "running",
+                  startedAt: Date.now(),
+                };
+                run.snapshot.steps = [...run.snapshot.steps, step];
+                run.snapshot.phase = `正在写入 ${path}…`;
+                this.emit(run, false, db);
+                try {
+                  const mut = await sandboxManager.writeFile(wsKey, path, content);
+                  dirtySinceLastBuild = true;
+                  step.action = mut.action;
+                  step.status = "done";
+                  step.addedLines = mut.addedLines;
+                  step.removedLines = mut.removedLines;
+                  step.diff = mut.diff;
+                  step.summary = `${mut.action === "create" ? "已创建" : "已更新"} (+${mut.addedLines} / -${mut.removedLines})`;
+                  step.endedAt = Date.now();
+                  receipts.push(`已写入 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行）${checkIndexCssGuard(mut.path, content)}`);
+                } catch (err) {
+                  step.status = "error";
+                  step.error = err instanceof Error ? err.message : String(err);
+                  step.endedAt = Date.now();
+                  receipts.push(`写入 ${path} 失败：${step.error}`);
+                }
+              }
+              this.emit(run, true, db);
+              toolOutput = receipts.join("\n");
+            }
           } else if (toolName === "write_file") {
             const path = String(args.path ?? "");
             const content = String(args.content ?? "");
@@ -574,6 +700,7 @@ class AgentRunManager {
             this.emit(run, false, db);
             try {
               const mut = await sandboxManager.writeFile(wsKey, path, content);
+              dirtySinceLastBuild = true;
               step.action = mut.action;
               step.status = "done";
               step.addedLines = mut.addedLines;
@@ -581,7 +708,7 @@ class AgentRunManager {
               step.diff = mut.diff;
               step.summary = `${mut.action === "create" ? "已创建" : "已更新"} (+${mut.addedLines} / -${mut.removedLines})`;
               step.endedAt = Date.now();
-              toolOutput = `已写入 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行，${mut.bytes} 字节）。`;
+              toolOutput = `已写入 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行，${mut.bytes} 字节）。${checkIndexCssGuard(mut.path, content)}`;
             } catch (err) {
               step.status = "error";
               step.error = err instanceof Error ? err.message : String(err);
@@ -606,13 +733,14 @@ class AgentRunManager {
             this.emit(run, false, db);
             try {
               const mut = await sandboxManager.editFile(wsKey, path, oldText, newText);
+              dirtySinceLastBuild = true;
               step.status = "done";
               step.addedLines = mut.addedLines;
               step.removedLines = mut.removedLines;
               step.diff = mut.diff;
               step.summary = `已修改 (+${mut.addedLines} / -${mut.removedLines})`;
               step.endedAt = Date.now();
-              toolOutput = `已修改 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行）。`;
+              toolOutput = `已修改 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行）。${checkIndexCssGuard(mut.path, newText)}`;
             } catch (err) {
               step.status = "error";
               step.error = err instanceof Error ? err.message : String(err);
@@ -635,6 +763,7 @@ class AgentRunManager {
             this.emit(run, false, db);
             try {
               const mut = await sandboxManager.deleteFile(wsKey, path);
+              dirtySinceLastBuild = true;
               step.status = "done";
               step.removedLines = mut.removedLines;
               step.summary = `已删除 (-${mut.removedLines} 行)`;
@@ -670,6 +799,10 @@ class AgentRunManager {
                 this.emit(run, false, db);
               },
             });
+
+            if (res.exitCode === 0 && /\bnpm\s+run\s+build\b/.test(command)) {
+              dirtySinceLastBuild = false;
+            }
 
             step.exitCode = res.exitCode;
             step.durationMs = res.durationMs;
