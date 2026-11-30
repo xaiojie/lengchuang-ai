@@ -3,7 +3,7 @@ import type { PlatformDatabase } from "@/db";
 import { defaultSelection, isProvider, validSelection, type ModelSelection } from "@/lib/models";
 import { wakeQueue } from "@/lib/runner/gateway";
 import { queuePositions } from "@/lib/runner/scheduler";
-import { accessibleOwners, requireThread, type Project } from "./access";
+import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
 import { ApiError, readObject, reply } from "./http";
 import { PROVIDER_LABELS } from "./model-key";
 import { ensureVisitor, requestTokenHash } from "./sessions";
@@ -205,4 +205,34 @@ export async function addMessage(db: PlatformDatabase, request: Request, id: str
   const result = await detail(db, request, id, await readTurn(request));
   wakeQueue(db);
   return reply(result);
+}
+
+export async function renameProject(db: PlatformDatabase, request: Request, id: string) {
+  const { title } = await readObject(request);
+  const normalized = typeof title === "string" ? title.trim().replace(/\s+/g, " ") : "";
+  if (!normalized) throw new ApiError(400, "请输入项目名称。");
+  if (Array.from(normalized).length > 96) throw new ApiError(400, "项目名称最多 96 个字符。");
+  const project = await db.transaction(async (tx) => {
+    const existing = await requireProject(tx, request, id, true);
+    if (existing.title !== normalized) {
+      await tx.prepare("UPDATE projects SET title=? WHERE id=?").bind(normalized, existing.id).run();
+    }
+    return { ...summary(existing), title: normalized };
+  });
+  return reply({ project });
+}
+
+export async function deleteProject(db: PlatformDatabase, request: Request, id: string) {
+  await db.transaction(async (tx) => {
+    const existing = await requireProject(tx, request, id, true);
+    const active = await tx
+      .prepare("SELECT 1 AS busy FROM jobs WHERE project_id=? AND created_at>=? AND status IN ('queued','running','cancelling') LIMIT 1")
+      .bind(existing.id, queueStart())
+      .first<{ busy: number }>();
+    if (active) throw new ApiError(409, "该项目还有正在执行的任务，请先取消任务后再删除。");
+    await tx.prepare("DELETE FROM publications WHERE project_id=?").bind(existing.id).run();
+    await tx.prepare("DELETE FROM versions WHERE project_id=?").bind(existing.id).run();
+    await tx.prepare("DELETE FROM projects WHERE id=?").bind(existing.id).run();
+  });
+  return reply({ ok: true, id });
 }

@@ -71,8 +71,10 @@ async function setup(t, options={}) {
   });
   await context.route("**/api/**",async route=>{
     const req=route.request(), u=new URL(req.url()), path=u.pathname, q=u.searchParams;
-    const post=req.method()==="POST" ? req.postDataJSON():null;
-    calls.push({path,thread:q.get("thread"),post});
+    const method=req.method();
+    const body=method==="POST" || method==="PATCH" ? req.postDataJSON():null;
+    const post=method==="POST" ? body:null;
+    calls.push({method,path,thread:q.get("thread"),post,body});
     const ok=json=>route.fulfill({json});
     const fail=(status,error,code)=>route.fulfill({status,json:{error,code}});
     if(path==="/api/models") return ok({default:models[0],groups:groups.map(g=>({...g,keySource:keys.has(g.provider)?"personal":null}))});
@@ -86,6 +88,28 @@ async function setup(t, options={}) {
     const [, ,family,id,action]=path.split("/");
     const project=projects.find(x=>x.id===id);
     if(!project) return fail(404,"没有找到这个项目。");
+    if(!action && family==="projects" && method==="PATCH") {
+      const normalized=typeof body?.title==="string" ? body.title.trim().replace(/\s+/g," ") : "";
+      if(!normalized) return fail(400,"请输入项目名称。");
+      if(Array.from(normalized).length>96) return fail(400,"项目名称最多 96 个字符。");
+      project.title=normalized;
+      return ok({project});
+    }
+    if(!action && family==="projects" && method==="DELETE") {
+      const projectThreads=[...threads.values()].filter(x=>x.projectId===id);
+      const hasBusy=projectThreads.some(th=>(tasks.get(th.id) ?? []).some(job=>["queued","running","cancelling"].includes(job.status)));
+      if(hasBusy) return fail(409,"该项目还有正在执行的任务，请先取消任务后再删除。");
+      const idx=projects.findIndex(x=>x.id===id);
+      if(idx>=0) projects.splice(idx,1);
+      published.delete(id);
+      for(const th of projectThreads) {
+        threads.delete(th.id);
+        messages.delete(th.id);
+        tasks.delete(th.id);
+        lists.delete(th.id);
+      }
+      return ok({ok:true,id});
+    }
     const thread=threads.get(q.get("thread") ?? id);
     if(action==="threads" && !post) return ok({threads:[...threads.values()].filter(x=>x.projectId===id)});
     if(action==="threads" && post) {
@@ -599,4 +623,66 @@ test("static component projects preview live edits, trial without backend, and d
   const archive = unzipSync(await readFile(await (await downloaded).path()));
   assert.equal(strFromU8(archive["index.html"]),firstHtml);
   assert.equal(strFromU8(archive["app/src/text.ts"]),base.files["src/text.ts"]);
+});
+
+test("sidebar right-click menu renames and deletes projects without reloading and blocks deletion while a task is running", async t => {
+  const {context,projects,tasks,calls} = await setup(t);
+  const page = await context.newPage();
+  const nav = page.getByRole("complementary", { name: "工作台导航" });
+  await page.goto(url(projects[0].id));
+  await heading(page, "项目 1").waitFor();
+  await page.evaluate(() => { window.__lcNoReload = "kept"; });
+
+  // Right-click project 1 in sidebar -> inline rename -> instant update with zero reload
+  await nav.getByRole("link", { name: "项目 1", exact: true }).click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "项目操作" });
+  await menu.waitFor();
+  await menu.getByRole("menuitem", { name: "重命名" }).click();
+  const inlineInput = nav.getByLabel("重命名项目");
+  await inlineInput.waitFor();
+  await inlineInput.fill("智能财务助手");
+  await inlineInput.press("Enter");
+  await heading(page, "智能财务助手").waitFor();
+  await nav.getByRole("link", { name: "智能财务助手", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__lcNoReload), "kept", "renaming must not reload the browser");
+  assert.ok(calls.some(c => c.method === "PATCH" && c.path === `/api/projects/${projects[0].id}` && c.body?.title === "智能财务助手"));
+
+  // Attempting to delete a project with a running task shows 409 alert inside confirmation dialog
+  const busyProjectId = projects[1].id;
+  tasks.get(busyProjectId).push({ id: randomUUID(), status: "running", prompt: "正在生成" });
+  await nav.getByRole("link", { name: "项目 2", exact: true }).click({ button: "right" });
+  await page.getByRole("menu", { name: "项目操作" }).getByRole("menuitem", { name: "删除项目" }).click();
+  const busyDialog = page.getByRole("dialog", { name: "删除项目" });
+  await busyDialog.waitFor();
+  await button(busyDialog, "确认删除").click();
+  await busyDialog.getByRole("alert").filter({ hasText: "该项目还有正在执行的任务" }).waitFor();
+  await button(busyDialog, "取消").click();
+  await busyDialog.waitFor({ state: "hidden" });
+  await nav.getByRole("link", { name: "项目 2", exact: true }).waitFor();
+
+  // Right-click active project -> delete -> navigates cleanly to next remaining project without reload
+  const deletedId = projects[0].id;
+  await nav.getByRole("link", { name: "智能财务助手", exact: true }).click({ button: "right" });
+  await page.getByRole("menu", { name: "项目操作" }).getByRole("menuitem", { name: "删除项目" }).click();
+  const deleteDialog = page.getByRole("dialog", { name: "删除项目" });
+  await deleteDialog.waitFor();
+  await button(deleteDialog, "确认删除").click();
+  await deleteDialog.waitFor({ state: "hidden" });
+  await page.waitForURL(url(busyProjectId));
+  await heading(page, "项目 2").waitFor();
+  assert.equal(await nav.getByRole("link", { name: "智能财务助手", exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__lcNoReload), "kept", "deleting active project must not reload the browser");
+  assert.ok(calls.some(c => c.method === "DELETE" && c.path === `/api/projects/${deletedId}`));
+
+  // Rename from /workspace?view=projects card modal also works without reload
+  await nav.getByRole("link", { name: "项目列表", exact: true }).click();
+  await heading(page, "我的项目").waitFor();
+  await page.getByRole("button", { name: "重命名 项目 3", exact: true }).click();
+  const renameDialog = page.getByRole("dialog", { name: "重命名项目" });
+  await renameDialog.waitFor();
+  await renameDialog.getByLabel("项目名称").fill("设计作品集");
+  await button(renameDialog, "保存名称").click();
+  await renameDialog.waitFor({ state: "hidden" });
+  await heading(page, "设计作品集").waitFor();
+  assert.equal(await page.evaluate(() => window.__lcNoReload), "kept", "renaming from project cards must not reload");
 });

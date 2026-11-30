@@ -69,6 +69,8 @@ const worker = {
     if (match) {
       const context = { params: Promise.resolve({ id: match[1] }) };
       if (!match[2] && request.method === "GET") return project.GET(request, context);
+      if (!match[2] && request.method === "PATCH") return project.PATCH(request, context);
+      if (!match[2] && request.method === "DELETE") return project.DELETE(request, context);
       if (match[2] === "/goal" && request.method === "GET") return goal.GET(request,context);
       if (match[2] === "/goal" && request.method === "POST") return goal.POST(request,context);
       if (match[2] === "/threads") return request.method === "GET" ? threads.GET(request,context) : threads.POST(request,context);

@@ -44,6 +44,26 @@ export function clearThreadDataCache() {
   projectThreadsCache.clear();
 }
 
+export function evictProjectCache(projectId: string) {
+  const prefix = `${projectId}:`;
+  for (const key of Array.from(threadCache.keys())) {
+    if (key.startsWith(prefix)) threadCache.delete(key);
+  }
+  projectThreadsCache.delete(projectId);
+}
+
+export function updateCachedProjectTitle(projectId: string, title: string) {
+  const prefix = `${projectId}:`;
+  for (const [key, entry] of threadCache.entries()) {
+    if (key.startsWith(prefix)) {
+      threadCache.set(key, {
+        ...entry,
+        detail: { ...entry.detail, project: { ...entry.detail.project, title } },
+      });
+    }
+  }
+}
+
 const emptyState: ScopedState = {
   key: "", projectId: "", detail: null, versions: null, threads: [], runner: null, live: null, error: "", warning: "",
 };

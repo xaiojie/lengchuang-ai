@@ -1,9 +1,10 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AccountLink } from "./AccountDialog";
 import { validDestination } from "@/lib/destination";
 import { BrandMark } from "@/components/BrandMark";
+import { errorText } from "@/lib/browser-api";
 import { workspaceLink } from "./thread-state";
 import {
   ArrowUpRight,
@@ -12,6 +13,7 @@ import {
   ChevronRight,
   ChevronsUpDown,
   CircleUserRound,
+  ExternalLink,
   Folder,
   FolderOpen,
   Folders,
@@ -23,10 +25,13 @@ import {
   MessageCircle,
   Monitor,
   Moon,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   Sun,
+  Trash2,
   Wallet,
 } from "lucide-react";
 
@@ -48,6 +53,8 @@ export function Sidebar({
   loadingThreads,
   onExpandProject,
   onCreateThread,
+  onRenameProject,
+  onRequestDeleteProject,
   user,
   name,
   appearance,
@@ -67,6 +74,8 @@ export function Sidebar({
   loadingThreads: Record<string, boolean>;
   onExpandProject: (projectId: string) => void;
   onCreateThread: (projectId: string) => void;
+  onRenameProject: (projectId: string, title: string) => Promise<void>;
+  onRequestDeleteProject: (project: ProjectSummary) => void;
   user: { email: string } | null;
   name: string;
   appearance: Appearance;
@@ -82,8 +91,15 @@ export function Sidebar({
   const [accountReturn, setAccountReturn] = useState<string | null>(null);
   const [manuallyOpened, setManuallyOpened] = useState<Record<string, boolean>>({});
   const [collapsedForActive, setCollapsedForActive] = useState<Record<string, string>>({});
+  const [contextMenu, setContextMenu] = useState<{ projectId: string; x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<{ projectId: string; value: string; saving: boolean; error: string } | null>(null);
   const foot = useRef<HTMLDivElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameSubmitting = useRef(false);
+
+  const menuProject = contextMenu ? projects.find((project) => project.id === contextMenu.projectId) ?? null : null;
 
   useEffect(() => {
     if (!accountReturn) return;
@@ -100,6 +116,112 @@ export function Sidebar({
       document.removeEventListener("keydown", escape);
     };
   }, [accountReturn]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    function onPointerDown(e: PointerEvent) {
+      if (e.target instanceof Node && !menuRef.current?.contains(e.target)) setContextMenu(null);
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setContextMenu(null);
+    }
+    function onDismiss() {
+      setContextMenu(null);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("scroll", onDismiss, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("scroll", onDismiss, true);
+    };
+  }, [contextMenu]);
+
+  const renamingProjectId = renaming?.projectId ?? null;
+  useEffect(() => {
+    if (!renamingProjectId) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
+  }, [renamingProjectId]);
+
+  function openMenuAt(projectId: string, clientX: number, clientY: number) {
+    const menuWidth = 180;
+    const menuHeight = 176;
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8));
+    setAccountReturn(null);
+    setContextMenu({ projectId, x, y });
+  }
+
+  function handleRowContextMenu(e: ReactMouseEvent, projectId: string) {
+    if (renaming?.projectId === projectId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openMenuAt(projectId, e.clientX, e.clientY);
+  }
+
+  function handleMoreClick(e: ReactMouseEvent<HTMLButtonElement>, projectId: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (contextMenu?.projectId === projectId) {
+      setContextMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    openMenuAt(projectId, rect.left, rect.bottom + 4);
+  }
+
+  function startInlineRename(project: ProjectSummary) {
+    setContextMenu(null);
+    setRenaming({ projectId: project.id, value: project.title, saving: false, error: "" });
+  }
+
+  function cancelInlineRename() {
+    if (renameSubmitting.current) return;
+    setRenaming(null);
+  }
+
+  async function commitInlineRename(requireNonEmpty: boolean) {
+    if (!renaming || renameSubmitting.current) return;
+    const current = projects.find((project) => project.id === renaming.projectId);
+    if (!current) {
+      setRenaming(null);
+      return;
+    }
+    const normalized = renaming.value.trim().replace(/\s+/g, " ");
+    if (!normalized) {
+      if (requireNonEmpty) {
+        setRenaming((prev) => (prev ? { ...prev, error: "请输入项目名称。" } : null));
+        renameInputRef.current?.focus();
+      } else {
+        setRenaming(null);
+      }
+      return;
+    }
+    if (normalized === current.title) {
+      setRenaming(null);
+      return;
+    }
+    renameSubmitting.current = true;
+    setRenaming((prev) => (prev ? { ...prev, saving: true, error: "" } : null));
+    try {
+      await onRenameProject(current.id, normalized);
+      setRenaming(null);
+    } catch (ex) {
+      setRenaming((prev) => (prev ? { ...prev, saving: false, error: errorText(ex) } : null));
+      renameInputRef.current?.focus();
+    } finally {
+      renameSubmitting.current = false;
+    }
+  }
+
+  function submitInlineRename(e: FormEvent) {
+    e.preventDefault();
+    void commitInlineRename(true);
+  }
 
   function isFolderExpanded(projectId: string) {
     if (projectId === id) return collapsedForActive[projectId] !== id;
@@ -190,13 +312,23 @@ export function Sidebar({
                   ? rawThreads
                   : [{ id: project.id, projectId: project.id, title: "默认对话", updatedAt: project.updatedAt }];
                 const currentThreadId = isActiveProject ? (activeThreadId || project.id) : undefined;
+                const isRenaming = renaming?.projectId === project.id;
+                const isMenuTarget = menuProject?.id === project.id;
                 return (
                   <div
                     key={project.id}
                     role="listitem"
-                    className={"ws-folder" + (isExpanded ? " is-expanded" : "") + (isActiveProject ? " is-active" : "")}
+                    className={
+                      "ws-folder" +
+                      (isExpanded ? " is-expanded" : "") +
+                      (isActiveProject ? " is-active" : "") +
+                      (isMenuTarget ? " is-menu-open" : "")
+                    }
                   >
-                    <div className="ws-folder-row">
+                    <div
+                      className="ws-folder-row"
+                      onContextMenu={(e) => handleRowContextMenu(e, project.id)}
+                    >
                       <button
                         type="button"
                         className="ws-folder-toggle"
@@ -206,30 +338,73 @@ export function Sidebar({
                       >
                         {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       </button>
-                      <Link
-                        className="ws-folder-link"
-                        href={"/workspace/" + encodeURIComponent(project.id)}
-                        prefetch={false}
-                        title={project.title}
-                        aria-current={isActiveProject && !isExpanded ? "page" : undefined}
-                        onClick={() => openFolder(project.id)}
-                      >
-                        {isExpanded ? <FolderOpen size={15} /> : <Folder size={15} />}
-                        <span>{project.title}</span>
-                      </Link>
-                      <button
-                        type="button"
-                        className="ws-folder-add"
-                        title="新建对话"
-                        aria-label={`在 ${project.title} 新建对话`}
-                        onClick={() => {
-                          openFolder(project.id);
-                          onCreateThread(project.id);
-                        }}
-                      >
-                        <Plus size={13} />
-                      </button>
+                      {isRenaming ? (
+                        <form className="ws-folder-rename-form" onSubmit={submitInlineRename}>
+                          <input
+                            ref={renameInputRef}
+                            className="ws-folder-rename"
+                            aria-label="重命名项目"
+                            value={renaming.value}
+                            maxLength={96}
+                            disabled={renaming.saving}
+                            onChange={(e) =>
+                              setRenaming((prev) => (prev ? { ...prev, value: e.target.value, error: "" } : null))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                cancelInlineRename();
+                              }
+                            }}
+                            onBlur={() => {
+                              if (!renameSubmitting.current) void commitInlineRename(false);
+                            }}
+                          />
+                        </form>
+                      ) : (
+                        <>
+                          <Link
+                            className="ws-folder-link"
+                            href={"/workspace/" + encodeURIComponent(project.id)}
+                            prefetch={false}
+                            title={project.title}
+                            aria-current={isActiveProject && !isExpanded ? "page" : undefined}
+                            onClick={() => openFolder(project.id)}
+                          >
+                            {isExpanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                            <span>{project.title}</span>
+                          </Link>
+                          <button
+                            type="button"
+                            className="ws-folder-more"
+                            title="更多操作（右键亦可）"
+                            aria-label={`管理项目 ${project.title}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuTarget}
+                            onClick={(e) => handleMoreClick(e, project.id)}
+                          >
+                            <MoreHorizontal size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-folder-add"
+                            title="新建对话"
+                            aria-label={`在 ${project.title} 新建对话`}
+                            onClick={() => {
+                              openFolder(project.id);
+                              onCreateThread(project.id);
+                            }}
+                          >
+                            <Plus size={13} />
+                          </button>
+                        </>
+                      )}
                     </div>
+                    {isRenaming && renaming.error && (
+                      <p className="ws-folder-rename-error" role="alert">
+                        {renaming.error}
+                      </p>
+                    )}
                     {isExpanded && (
                       <div className="ws-folder-threads" role="group" aria-label={`${project.title} 的对话`}>
                         {loadingThreads[project.id] && !rawThreads?.length ? (
@@ -380,6 +555,61 @@ export function Sidebar({
         </div>
         {divider}
       </aside>
+      {menuProject && contextMenu && (
+        <div
+          ref={menuRef}
+          className="ws-context-menu"
+          role="menu"
+          aria-label="项目操作"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const targetId = menuProject.id;
+              setContextMenu(null);
+              openFolder(targetId);
+              onCreateThread(targetId);
+            }}
+          >
+            <Plus size={14} />
+            <span>新建对话</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => startInlineRename(menuProject)}
+          >
+            <Pencil size={14} />
+            <span>重命名</span>
+          </button>
+          <a
+            role="menuitem"
+            href={"/workspace/" + encodeURIComponent(menuProject.id)}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => setContextMenu(null)}
+          >
+            <ExternalLink size={14} />
+            <span>新标签页打开</span>
+          </a>
+          <div className="ws-context-divider" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="is-danger"
+            onClick={() => {
+              const target = menuProject;
+              setContextMenu(null);
+              onRequestDeleteProject(target);
+            }}
+          >
+            <Trash2 size={14} />
+            <span>删除项目</span>
+          </button>
+        </div>
+      )}
     </>
   );
 }

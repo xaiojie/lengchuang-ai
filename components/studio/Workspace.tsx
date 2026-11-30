@@ -14,7 +14,9 @@ import {
   Globe,
   MessageCircle,
   Monitor,
+  Pencil,
   Plus,
+  Trash2,
   Users,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
@@ -29,7 +31,8 @@ import { ConversationTurn } from "./ConversationTurn";
 import { ThreadGoal } from "./ThreadGoal";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
-import { clearThreadDataCache, useThreadData } from "./useThreadData";
+import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
+import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
@@ -88,6 +91,8 @@ export function Workspace({
   const [threadsByProject, setThreadsByProject] = useState<Record<string, ThreadSummary[]>>({});
   const [loadingThreads, setLoadingThreads] = useState<Record<string, boolean>>({});
   const [pendingNewThread, setPendingNewThread] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ProjectSummary | null>(null);
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [sendErrorState, setSendErrorState] = useState<{ scope: string; text: string }>({ scope: "", text: "" }),
@@ -206,6 +211,43 @@ export function Workspace({
       return next;
     });
   }, []);
+
+  const handleRenameProject = useCallback(async (targetId: string, nextTitle: string) => {
+    const { project: updated } = await api<{ project: ProjectSummary }>(
+      "/api/projects/" + encodeURIComponent(targetId),
+      { title: nextTitle },
+      undefined,
+      "PATCH",
+    );
+    setProjects((prev) => prev.map((p) => (p.id === targetId ? { ...p, title: updated.title } : p)));
+    updateCachedProjectTitle(targetId, updated.title);
+    if (targetId === projectId && detail) {
+      accept({ ...detail, project: { ...detail.project, title: updated.title } });
+    }
+  }, [projectId, detail, accept]);
+
+  const handleDeleteProject = useCallback(async (targetId: string) => {
+    await api<{ ok: true; id: string }>(
+      "/api/projects/" + encodeURIComponent(targetId),
+      undefined,
+      undefined,
+      "DELETE",
+    );
+    evictProjectCache(targetId);
+    const remaining = projects.filter((p) => p.id !== targetId);
+    setProjects(remaining);
+    setThreadsByProject((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    setDeleteTarget(null);
+    if (targetId === projectId) {
+      const fallback = remaining[0];
+      router.push(fallback ? "/workspace/" + encodeURIComponent(fallback.id) : "/workspace");
+    }
+  }, [projects, projectId, router]);
   const model = readModelChoice(choice) ?? detail?.thread ?? catalog.default;
   function selectModel(selection: ModelSelection) { setChoice(selection.provider + ":" + selection.model); }
   const appearance: Appearance = {
@@ -416,6 +458,8 @@ export function Workspace({
         loadingThreads={loadingThreads}
         onExpandProject={loadProjectThreads}
         onCreateThread={handleCreateThread}
+        onRenameProject={handleRenameProject}
+        onRequestDeleteProject={setDeleteTarget}
         user={user}
         name={name}
         appearance={appearance}
@@ -466,11 +510,33 @@ export function Workspace({
             ) : (
               <div className="ws-project-grid">
                 {projects.map((p) => (
-                  <Link className="project-card" key={p.id} href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
-                    <Folder size={23} />
-                    <h2>{p.title}</h2>
-                    <small>更新于 {new Date(p.updatedAt).toLocaleDateString("zh-CN")}</small>
-                  </Link>
+                  <article className="project-card" key={p.id}>
+                    <Link className="project-card-link" href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
+                      <Folder size={23} />
+                      <h2>{p.title}</h2>
+                      <small>更新于 {new Date(p.updatedAt).toLocaleDateString("zh-CN")}</small>
+                    </Link>
+                    <div className="project-card-actions">
+                      <button
+                        type="button"
+                        className="ws-card-action"
+                        title="重命名项目"
+                        aria-label={`重命名 ${p.title}`}
+                        onClick={() => setRenameTarget(p)}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-card-action is-danger"
+                        title="删除项目"
+                        aria-label={`删除 ${p.title}`}
+                        onClick={() => setDeleteTarget(p)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </article>
                 ))}
               </div>
             )}
@@ -515,6 +581,15 @@ export function Workspace({
                 </Link>
                 <div className="ws-chat-title">
                   <h1 title={detail.project.title}>{detail.project.title}</h1>
+                  <button
+                    type="button"
+                    className="ws-title-edit"
+                    title="重命名项目"
+                    aria-label="重命名当前项目"
+                    onClick={() => setRenameTarget({ id: projectId, title: detail.project.title, updatedAt: detail.project.updatedAt })}
+                  >
+                    <Pencil size={13} />
+                  </button>
                   <span className="ws-chat-thread-tag" title={detail.thread.title}>{detail.thread.title}</span>
                 </div>
                 <ChatHeadActions
@@ -609,6 +684,20 @@ export function Workspace({
         router.push("/workspace/" + encodeURIComponent(newId));
       }} />}
       {showPricing && <PricingDialog onClose={() => setShowPricing(false)} />}
+      {renameTarget && (
+        <RenameProjectDialog
+          project={renameTarget}
+          onConfirm={handleRenameProject}
+          onClose={() => setRenameTarget(null)}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteProjectDialog
+          project={deleteTarget}
+          onConfirm={handleDeleteProject}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
     </main>
   );
 }
