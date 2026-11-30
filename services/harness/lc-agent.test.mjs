@@ -57,7 +57,7 @@ async function fixture(t) {
         return;
       }
       const anthropic = req.url.endsWith("/v1/messages");
-      assert.ok(anthropic || req.url.endsWith("/openai/v1/chat/completions"));
+      assert.ok(anthropic || /\/(openai|moonshotai|zai)\/v1\/chat\/completions$/.test(req.url));
       const plan = plans.get(message);
       assert.ok(plan?.length, "unexpected or duplicate inference");
       requests.push({message,body,anthropic});
@@ -66,6 +66,10 @@ async function fixture(t) {
       const item = typeof next === "function" ? next(body) : next;
       if (item && typeof item === "object" && !Array.isArray(item) && typeof item.rawStream === "string") {
         res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end(item.rawStream);
+        return;
+      }
+      if (item?.httpStatus) {
+        res.writeHead(item.httpStatus, {"content-type":"application/json"}).end(JSON.stringify(item.payload));
         return;
       }
       const use = Array.isArray(item), usage = { input_tokens:2, output_tokens:1 };
@@ -128,7 +132,7 @@ async function fixture(t) {
     const row = await json("receipt",{messageId:input.messageId});
     return ["ready","failed","cancelled"].includes(row.state) && row;
   });
-  return {root,id,origin,post,json,job,boot,stop,requests,closed,waitHeld,result,checks};
+  return {root,id,origin,post,json,job,boot,stop,requests,closed,waitHeld,result,checks,logs:()=>logs};
 }
 
 test("default engine repairs an actual syntax error, binds evidence and preserves a multi-protocol conversation", async t => {
@@ -488,4 +492,202 @@ test("lc-agent recovers automatically from a truncated or malformed tool call wi
   assert.equal(calls, 2);
   assert.equal(receipt.state, "ready");
   assert.equal(receipt.html, "<h1>恢复后页面</h1>");
+});
+
+test("interleaved malformed answers and tools self-correct without replay, private reminders or partial writes", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const goal = "保持活动页上已经写入的报名说明";
+  const filename = "index.html";
+  const first = "<main>报名说明</main>";
+  const script = [
+    [write(first), tool("nonexistent_private_tool", {})],
+    [tool("check_app", {mode:"invalid_check_argument"})],
+    "",
+    body => {
+      const tail = body.messages.at(-1);
+      assert.equal(tail.role, "tool");
+      assert.match(JSON.stringify(body.messages), /报名说明/);
+      return [tool("read_files", {files:"not-an-array"})];
+    },
+    "",
+    [tool("list_files", {})],
+    "",
+    body => {
+      assert.match(JSON.stringify(body.messages), /报名说明/);
+      return [tool("edit_file", {path:filename, old_text:"报名说明",new_text:"报名已开放"}), source, ...screens];
+    },
+    "报名入口已更新"
+  ];
+  const job = f.job(script, {provider:"moonshotai", model:"kimi-k2.5",prompt:goal});
+  f.checks.set(job.messageId,browserUnavailable);
+  await f.json("managed-handoff", job);
+  const end = await f.result(job);
+  assert.equal(end.state, "ready", end.text);
+  assert.equal(end.html, "<main>报名已开放</main>");
+  assert.equal(end.activity.events.filter(e=>e.kind==="write" && e.status==="done").length,1);
+  await f.stop();
+  const db = new DatabaseSync(join(f.root,"state","lingchuang.sqlite"),{readOnly:true});
+  try {
+    const journal = db.prepare("SELECT message FROM lc_messages WHERE turn_id=?").all(job.messageId);
+    assert.doesNotMatch(JSON.stringify(journal), /nonexistent_private_tool|invalid_check_argument|not-an-array|上一条模型答复/);
+  } finally { db.close(); }
+});
+
+test("a repair that changes the failing source gets another review on its own digest", async t => {
+  const f = await fixture(t); await f.boot();
+  const job = f.job([[write("<script>let a = ;</script>")],"请检查",
+    [write("<script>let b = ;</script>")],"请再检查",
+    [write("<h1>修复完成</h1>"),...screens],"已完成"]);
+  f.checks.set(job.messageId,browserUnavailable);
+  await f.json("managed-handoff",job);
+  const end = await f.result(job);
+  assert.equal(end.state,"ready",end.text);
+  assert.equal(end.html,"<h1>修复完成</h1>");
+  assert.deepEqual(end.activity.checks.filter(c=>c.kind==="source").map(c=>c.status),["failed","failed","done"]);
+});
+
+test("a failed supplier call keeps a changed working copy across a restart on the same platform base", async t => {
+  const f=await fixture(t); await f.boot();
+  const base={id:randomUUID(),html:"<p>基础版本</p>"};
+  const job=f.job([[write("<p>已写入草稿</p>")],{httpStatus:402,payload:{error:"private-message",inferenceCode:"upstream_credit",upstreamStatus:402}}],{base});
+  await f.json("managed-handoff",job);
+  const failed=await f.result(job);
+  assert.equal(failed.state,"failed"); assert.match(failed.text,/余额/);
+  assert.doesNotMatch(f.logs(),/private-message/);
+  await f.stop();await f.boot();
+  const next=f.job([[tool("edit_file",{path:"index.html",old_text:"已写入草稿",new_text:"续写成功"}),...screens],"继续完成"],{base});
+  f.checks.set(next.messageId,browserUnavailable);
+  await f.json("managed-handoff",next);
+  assert.equal((await f.result(next)).html,"<p>续写成功</p>");
+});
+
+test("repeated empty summaries can deliver a changed and fully tested preview but never an unfinished one", async t => {
+  const f=await fixture(t); await f.boot();
+  const empty = ["", "", "", ""];
+  const plan = status => tool("todo_write", {todos:[{content:"完成页面并检查",status}]});
+  const done=f.job([[plan("completed"), write("<h1>已测页面</h1>"), source, ...screens], ...empty]);
+  f.checks.set(done.messageId,body=>({ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}));
+  await f.json("managed-handoff",done);
+  const ready=await f.result(done);
+  assert.equal(ready.state,"ready",ready.text);
+  assert.match(ready.text,/模型未完成本轮总结/);
+  assert.equal(ready.html,"<h1>已测页面</h1>");
+  const unavailable=f.job([[write("<h1>预览可用</h1>"),source,...screens], ...empty]);
+  f.checks.set(unavailable.messageId,browserUnavailable);
+  await f.json("managed-handoff",unavailable);
+  const preview=await f.result(unavailable);
+  assert.equal(preview.html,"<h1>预览可用</h1>");
+  assert.match(preview.text,/尚无通过回执.*桌面浏览器、手机浏览器/);
+  assert.doesNotMatch(preview.text,/并通过检查/);
+  const active=f.job([[plan("in_progress"),write("<h1>计划未完成</h1>"),source,...screens], ...empty]);
+  f.checks.set(active.messageId,body=>({ok:true,code:"ok",viewport:body.viewport,passed:1,total:1}));
+  await f.json("managed-handoff",active);
+  assert.equal((await f.result(active)).state,"failed");
+  const partial=f.job([[write("<h1>未测草稿</h1>")], ...empty]);
+  await f.json("managed-handoff",partial);
+  const end=await f.result(partial);
+  assert.equal(end.state,"failed"); assert.equal(end.html,null); assert.doesNotMatch(end.text,/余额|额度/);
+  assert.equal((await f.json("preview")).html,"<h1>未测草稿</h1>");
+});
+
+test("private diagnostics separate confirmed provider rejection, gateway auth and malformed HTTP 200", async t => {
+  const f = await fixture(t); await f.boot();
+  const marker = "PRIVATE_USER_CONTENT_12345";
+  for (const [status, reason, text] of [[403,"platform_auth",/平台推理网关/],
+    [401,"upstream_credentials",/供应商拒绝.*鉴权/], [402,"upstream_credit",/供应商报告余额不足/]]) {
+    const payload={inferenceCode:reason, error:marker, ...(reason.startsWith("upstream_") && {upstreamStatus:status})};
+    const job=f.job([{httpStatus:status,payload}],{prompt:marker});
+    await f.json("managed-handoff",job);
+    const end=await f.result(job);
+    assert.equal(end.state,"failed"); assert.match(end.text,text);
+    if(status===403) assert.doesNotMatch(end.text,/密钥|余额|额度/);
+    const line=f.logs().split("\n").filter(l=>l.startsWith('{"event"')).map(l=>JSON.parse(l)).at(-1);
+    assert.deepEqual(line,{event:"lc_agent.turn_error",turn:job.messageId,provider:"deepseek",model:"deepseek-flash",status,reason,step:1});
+  }
+  const rawStream = 'event: message_start\ndata: {"type":"message_start","message":{"role":"assistant"}}\n\n'
+    + 'data: {"type":"message_delta","delta":{"stop_reason":"'+marker+'"}}\n\n'
+    + 'data: {"type":"message_stop"}\n\n';
+  const task=f.job(Array(4).fill({rawStream}));
+  await f.json("managed-handoff",task);
+  const end=await f.result(task);
+  assert.equal(end.state,"failed"); assert.doesNotMatch(end.text,/余额|额度|PRIVATE/);
+  assert.doesNotMatch(f.logs(),/PRIVATE/);
+  assert.match(f.logs(),/"status":200,"reason":"parse_stop_reason"/);
+});
+
+test("an explicit context rejection reduces the next request and the limit stays reduced after a successful tool", async t => {
+  const f=await fixture(t); await f.boot();
+  const goal="原始目标：在公司介绍页增加联系方式";
+  const first="<p>" + "about ".repeat(9000) + "</p>";
+  const job=f.job([[write(first)], body=>{
+    assert.equal(body.max_tokens,16384);
+    assert.ok(JSON.stringify(body.messages).length>50000);
+    return {httpStatus:400,payload:{inferenceCode:"upstream_context",upstreamStatus:400,error:"hidden"}};
+  }, body=>{
+    assert.equal(body.max_tokens,8192);
+    assert.ok(JSON.stringify(body.messages).length<50000);
+    assert.match(JSON.stringify(body.messages),/在公司介绍页增加联系方式/);
+    return [write("<p>联系方式</p>"),source,...screens];
+  }, body=>{
+    assert.equal(body.max_tokens,8192);
+    return "已添加联系方式";
+  }],{prompt:goal});
+  f.checks.set(job.messageId,browserUnavailable);
+  await f.json("managed-handoff",job);
+  assert.equal((await f.result(job)).html,"<p>联系方式</p>");
+});
+
+test("a flaky verifier cannot clear a real defect on the same bytes; a revised build can report temporary unavailability", async t=>{
+  const f=await fixture(t); await f.boot();
+  for(const changed of [false,true]){
+    const first="<main>窄屏布局</main>";
+    const retry=[...(changed ? [write("<main style='max-width:100%'>窄屏布局</main>")] : []), source, ...screens];
+    const job=f.job([[write(first),source,...screens],retry,"复核完成", ...(!changed?["再次提交相同内容"]:[])]);
+    let failedOnce=false;
+    f.checks.set(job.messageId,body=>{
+      if(body.viewport==="mobile" && !failedOnce){
+        failedOnce=true; return {ok:false,code:"browser",reason:"overflow",viewport:"mobile",passed:0,total:1};
+      }
+      return browserUnavailable(body);
+    });
+    await f.json("managed-handoff",job);
+    const end=await f.result(job);
+    assert.equal(end.state,changed?"ready":"failed",end.text);
+    assert.match(end.text,/手机浏览器/);
+    if(changed) assert.match(end.text,/尚无通过回执/);
+  }
+});
+
+test("two malformed streams can recover via a complete JSON response without restarting the turn",async t=>{
+  const f=await fixture(t); await f.boot();
+  const incomplete={rawStream:'data: {"type":"message_start","message":{"role":"assistant"}}\n\n'};
+  const job=f.job([incomplete,incomplete,body=>{
+    assert.equal(body.stream,false);
+    return [write("<h1>通过 JSON 恢复</h1>"),source,...screens];
+  },"页面已恢复"]);
+  f.checks.set(job.messageId,browserUnavailable);
+  await f.json("managed-handoff",job);
+  assert.equal((await f.result(job)).html,"<h1>通过 JSON 恢复</h1>");
+});
+
+test("a provider rejecting a tool conversation gets a fresh request on the same draft", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const first = "<h1>活动</h1>";
+  const job = f.job([[write(first)], body => {
+    assert.ok(JSON.stringify(body.messages).includes("tool_use"));
+    return {httpStatus:400,payload:{inferenceCode:"upstream_response",upstreamStatus:400}};
+  }, body => {
+    assert.equal(body.messages.at(-1).role, "user");
+    assert.doesNotMatch(JSON.stringify(body.messages), /tool_use/);
+    assert.match(JSON.stringify(body.messages), /活动报名页/);
+    assert.match(body.system, /index\.html/);
+    return [tool("edit_file", {path:"index.html",old_text:"活动",new_text:"活动报名"}), source, ...screens];
+  }, "报名页已更新"], {prompt:"制作活动报名页"});
+  f.checks.set(job.messageId, browserUnavailable);
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.equal(receipt.html, "<h1>活动报名</h1>");
+  assert.deepEqual(receipt.activity.events.filter(e => e.status === "done").map(e => e.kind), ["write", "edit"]);
 });

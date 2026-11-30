@@ -10,6 +10,7 @@
 !job-activity.mjs
 !thread-goal.mjs
 !browser-check.mjs
+!inference-failure.mjs
 !access.mjs
 !activity.mjs
 !check-app.mjs

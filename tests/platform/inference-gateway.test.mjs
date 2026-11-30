@@ -83,6 +83,7 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     assert.equal(body.model, expected.model);
     const pending = db.prepare("SELECT status, pricing_state, cost_cny FROM model_usage ORDER BY rowid DESC LIMIT 1").get();
     assert.deepEqual([pending.status,pending.pricing_state,pending.cost_cny], ["pending","pending",null]);
+    if (typeof network === "function") return network();
     if (network === "error") throw Error("fixture transport failed");
     if (network === "quota") return Response.json({ error: "fixture rejected", usage: { prompt_tokens: 3 } }, { status: 429 });
     if (network === "refusal" || network === "zero-refusal") {
@@ -95,9 +96,20 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     return new Response('data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
       { headers: { "Content-Type": "text/event-stream" } });
   });
-  assert.equal((await ask("deepseek", {}, null, "bad")).status, 403);
-  assert.equal((await ask("unexpected", {})).status, 404);
-  assert.equal((await ask("deepseek", { model: "deepseek-v4-pro" })).status, 409);
+  async function verifyError(response, status, inferenceCode, upstreamStatus) {
+    assert.equal(response.status, status);
+    const payload = await response.json();
+    assert.deepEqual(Object.keys(payload).sort(), upstreamStatus === undefined
+      ? ["error", "inferenceCode"] : ["error", "inferenceCode", "upstreamStatus"]);
+    assert.equal(payload.inferenceCode, inferenceCode);
+    assert.equal(payload.upstreamStatus, upstreamStatus);
+    assert.doesNotMatch(payload.error, /private-fixture/);
+  }
+  await verifyError(await ask("deepseek", {}, null, "bad"), 403, "platform_auth");
+  await verifyError(await ask("unexpected", {}), 404, "platform_request");
+  await verifyError(await ask("deepseek", { model: "deepseek-v4-pro" }), 409, "platform_conflict");
+  await verifyError(await ask("deepseek", { stream: "private-fixture" }), 400, "platform_request");
+  await verifyError(await ask("deepseek", { message: "x".repeat(4 * 1024 * 1024) }), 413, "platform_context");
   assert.equal(calls.length, 0);
   for (const [provider, model, keyEnv, url] of routes) {
     const jobId = randomUUID(), messageId = randomUUID();
@@ -106,7 +118,7 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     expected = { provider, model, url, key: provider === "openai" ? personalKey : env[keyEnv] };
     const body = { stream: provider !== "deepseek", model, messages: [{ role: "user", content: "fixture" }] };
     const before = calls.length;
-    assert.equal((await ask(provider, body, randomUUID())).status, 409);
+    await verifyError(await ask(provider, body, randomUUID()), 409, "platform_conflict");
     assert.equal((await ask(provider, { ...body, model: "other" }, messageId)).status, 409);
     assert.equal(calls.length, before);
     const response = await ask(provider, body, messageId);
@@ -143,9 +155,9 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
   assert.equal(continued.status, 200);
   await continued.text();
   network = "error";
-  assert.equal((await native()).status, 502);
+  await verifyError(await native(), 502, "upstream_network", null);
   network = "quota";
-  assert.equal((await native()).status, 429);
+  await verifyError(await native(), 429, "upstream_rate_limit", 429);
   const nativeUsage = db.prepare("SELECT status, input_tokens FROM model_usage WHERE job_id IS NULL ORDER BY rowid").all();
   assert.deepEqual(nativeUsage.map(row => [row.status, row.input_tokens]), [["success", 15], ["failure", null], ["failure", 3]]);
   assert.deepEqual(db.prepare("SELECT failure_kind AS kind,upstream_status AS status FROM model_usage WHERE status='failure' ORDER BY rowid").all().map(r=>[r.kind,r.status]), [["network",null],["rate_limit",429]]);
@@ -180,5 +192,47 @@ test("gateway chooses the actual job or native model, fixes upstream addresses a
     const final=db.prepare("SELECT status,pricing_state,cost_cny FROM model_usage WHERE job_id=? ORDER BY rowid DESC LIMIT 1").get(branchJob);
     assert.deepEqual([final.status,final.pricing_state,final.cost_cny],["failure",state,amount]);
   }
+  for (const [http, error, status, code, kind] of [
+    [401, {}, 401, "upstream_credentials", "credentials"],
+    [403, {}, 403, "upstream_credentials", "credentials"],
+    [402, {}, 402, "upstream_credit", "credit"],
+    [429, { code: "insufficient_quota" }, 429, "upstream_credit", "credit"],
+    [500, {}, 502, "upstream_unavailable", "provider"],
+    [503, {}, 502, "upstream_unavailable", "provider"],
+    [413, {}, 413, "upstream_context", "provider"],
+    [400, { code: "context_length_exceeded" }, 400, "upstream_context", "provider"],
+    [400, { type: "request_too_large" }, 400, "upstream_context", "provider"],
+    [400, { type: "invalid_request_error", message: "context_length_exceeded" }, 400, "upstream_response", "provider"],
+    [400, {}, 400, "upstream_response", "provider"],
+    [200, { type: "authentication_error" }, 502, "upstream_credentials", "credentials"],
+    [200, { code: "private-fixture" }, 502, "upstream_response", "response"],
+  ]) {
+    network = () => Response.json({ error: { message: "private-fixture: secret user content", ...error },
+      inferenceCode: "upstream_credit" }, { status: http });
+    await verifyError(await sibling(branchToken), status, code, http);
+    const usage = db.prepare("SELECT failure_kind,upstream_status FROM model_usage ORDER BY rowid DESC LIMIT 1").get();
+    assert.deepEqual([usage.failure_kind, usage.upstream_status], [kind, http]);
+  }
+  network = () => new Response(new ReadableStream({
+    start(controller) { controller.error(new Error("private-fixture: broken provider stream")); },
+  }), { headers: { "Content-Type": "application/json" } });
+  await verifyError(await sibling(branchToken), 502, "upstream_network", 200);
+
+  network = () => new Response('event: error\ndata: {"type":"error","error":{"type":"rate_limit_error"}}\n\n',
+    { headers: { "Content-Type": "text/event-stream" } });
+  assert.match(await (await sibling(branchToken)).text(), /rate_limit_error/);
+  assert.equal(db.prepare("SELECT failure_kind FROM model_usage ORDER BY rowid DESC LIMIT 1").get().failure_kind, "rate_limit");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM model_usage").get().n, calls.length);
+
+  // If the call reached the provider but metering cannot settle, its status
+  // stays pending. A database error must not claim a supplier credential failure.
+  db.exec("CREATE TRIGGER broken_meter BEFORE UPDATE ON model_usage BEGIN SELECT RAISE(ABORT, 'private-fixture: storage failure'); END");
+  network = () => Response.json({ error: { type: "authentication_error" } }, { status: 401 });
+  await verifyError(await sibling(branchToken), 500, "platform_unavailable");
+  assert.equal(db.prepare("SELECT status FROM model_usage ORDER BY rowid DESC LIMIT 1").get().status, "pending");
+
+  const beforeDbFailure = calls.length;
+  db.exec("DROP TABLE model_keys");
+  await verifyError(await sibling(branchToken), 500, "platform_unavailable");
+  assert.equal(calls.length, beforeDbFailure);
 });

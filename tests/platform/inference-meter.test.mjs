@@ -58,11 +58,28 @@ test("HTTP-200 provider errors, refusals and truncated streams keep only actual 
   assert.deepEqual(await stream(deepseek, "messages"), { success: false, usage: { ...emptyUsage(), outputTokens: 9 } });
 });
 
+test("a final complete terminal frame at EOF settles usage, while damaged or missing termination fails", async () => {
+  const prefix = frame({ choices: [{ finish_reason: "stop" }], usage: { completion_tokens: 4 } });
+  assert.equal((await stream("event: ping\ndata: ping\n\n" + prefix + "data: [DONE]", "chat")).success, true);
+  for (const end of ["data: [DONE]", "data: [DONE]\r", "data: [DONE]\r\n"]) {
+    assert.deepEqual(await stream(prefix + end, "chat"), { success: true, usage: { ...emptyUsage(), outputTokens: 4 } });
+  }
+  assert.equal((await stream(prefix + "data: [DON", "chat")).success, false);
+  const message = frame({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } });
+  assert.deepEqual(await stream(message + 'data: {"type":"message_stop"}', "messages"),
+    { success: true, usage: { ...emptyUsage(), outputTokens: 4 } });
+  assert.equal((await stream(message + frame({type:"message_stop"}) + "data: [DONE]", "messages")).success, true);
+  assert.equal((await stream(message + 'data: {"type":"message_stop"', "messages")).success, false);
+});
+
 test("nonstream JSON records actual zero, cache and missing counters independently", () => {
+  const compatible = {role:"assistant",content:[{type:"text",text:"完成"}],stop_reason:"end_turn",usage:{output_tokens:4}};
+  assert.equal(json(compatible, "messages").success, true);
+  assert.equal(json({...compatible, stop_reason:null}, "messages").success, false);
   assert.deepEqual(json({ type: "message", usage: { input_tokens: 0, cache_creation_input_tokens: 13 } }, "messages"),
     { success: true, finalUsage: true, usage: { ...emptyUsage(), inputTokens: 0, cacheWriteTokens: 13 } });
   assert.deepEqual(json({ error: { type: "api_error" }, usage: { prompt_tokens: 6 } }, "chat"),
-    { success: false, finalUsage: false, usage: { ...emptyUsage(), inputTokens: 6 } });
+    { success: false, finalUsage: false, failureCode: "upstream_unavailable", usage: { ...emptyUsage(), inputTokens: 6 } });
   assert.deepEqual(measureJson(encode('{"usage":').buffer, "messages"), { success: false, finalUsage: false, usage: emptyUsage() });
   assert.equal(json({type:"message",stop_reason:"refusal",usage:{input_tokens:2,output_tokens:3}}, "messages").finalUsage, true);
 });

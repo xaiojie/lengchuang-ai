@@ -29,7 +29,7 @@ test("the private unit forwards checks to the configured site through its own ga
   const units = isolatedUnits(channels, "http://127.0.0.1:" + platform.address().port, () => parentToken);
   t.after(async () => {
     units.detach(id);
-    await new Promise(resolve => platform.close(resolve));
+    if (platform.listening) await new Promise(resolve => platform.close(resolve));
     if (oldOrigin === undefined) delete process.env.LC_SITE_ORIGIN;
     else process.env.LC_SITE_ORIGIN = oldOrigin;
     await rm(channels, { recursive: true, force: true });
@@ -37,18 +37,28 @@ test("the private unit forwards checks to the configured site through its own ga
   await units.attach(id);
   const path = "/api/inference/" + id + "/check";
   const credential = createHmac("sha256", parentToken).update("lingchuang-inference/v1").digest("hex");
-  const data = await new Promise((resolve, reject) => {
+  const postAs = (path, bearer) => new Promise((resolve, reject) => {
     const post = request({ socketPath: join(channels, id, "gate", "inference.sock"), path, method: "POST",
-      headers: { host: "localhost", authorization: "Bearer " + credential, "x-lingchuang-turn": "turn-a" } }, res => {
+      headers: { host: "localhost", authorization: "Bearer " + bearer, "x-lingchuang-turn": "turn-a" } }, res => {
       let raw = "";
       res.setEncoding("utf8").on("data", part => { raw += part; });
       res.once("error", reject).once("end", () => resolve({ status: res.statusCode, raw }));
     });
     post.once("error", reject).end("{}");
   });
+  const data = await postAs(path, credential);
   assert.equal(data.status, 200);
   assert.deepEqual(JSON.parse(data.raw), { host: "studio.example.invalid", forwarded: "studio.example.invalid",
     protocol: "https", turn: "turn-a", path });
+  assert.deepEqual(await postAs(path, "invalid"), { status: 401, raw: "" });
+  const messages = "/api/inference/" + id + "/v1/messages";
+  const denied = await postAs(messages, "invalid");
+  assert.equal(denied.status, 401);
+  assert.equal(JSON.parse(denied.raw).inferenceCode, "platform_auth");
+  await new Promise(resolve => platform.close(resolve));
+  const disconnected = await postAs(messages, credential);
+  assert.equal(disconnected.status, 502);
+  assert.equal(JSON.parse(disconnected.raw).inferenceCode, "platform_unavailable");
 });
 
 test("the source check locates real syntax and entry errors without running project code", async t => {

@@ -1,3 +1,5 @@
+import { embeddedInferenceCode, type UpstreamInferenceCode } from "../../shared/inference-failure.mjs";
+
 export type InferenceProtocol = "messages" | "chat";
 
 export type MeasuredUsage = {
@@ -53,15 +55,19 @@ function providerFailure(data: Record<string, unknown>) {
 export function measureJson(bytes: ArrayBuffer, protocol: InferenceProtocol) {
   const usage = emptyUsage();
   let success = false, finalUsage = false;
+  let failureCode: UpstreamInferenceCode | undefined;
   try {
     const data = object(JSON.parse(new TextDecoder().decode(bytes)));
     if (data) {
       readUsage(data.usage, protocol, usage);
-      finalUsage = !data.error && (protocol === "messages" ? data.type === "message" : Array.isArray(data.choices));
+      failureCode = embeddedInferenceCode(data);
+      const messageEnvelope = data.type === "message" || (data.type == null && data.role === "assistant" &&
+        Array.isArray(data.content) && typeof data.stop_reason === "string");
+      finalUsage = !data.error && (protocol === "messages" ? messageEnvelope : Array.isArray(data.choices));
       success = finalUsage && !providerFailure(data);
     }
   } catch { /* An incomplete JSON response can have no verified usage report. */ }
-  return { usage, success, finalUsage };
+  return { usage, success, finalUsage, ...(failureCode && { failureCode }) };
 }
 
 /** Incremental SSE observer. Original response bytes always travel directly to the caller. */
@@ -73,7 +79,9 @@ class StreamMeter {
   private event = "";
   private data: string[] = [];
   private complete = false;
+  private sawChatFinish = false;
   private failed = false;
+  failureCode?: UpstreamInferenceCode;
   private interrupted = false;
   private sawFinalUsage = false;
 
@@ -89,7 +97,10 @@ class StreamMeter {
 
   end() {
     this.lines(this.decoder.decode());
-    // A conforming event ends with a blank line. Never count a partial final frame.
+    // Some compatible APIs close immediately after a complete terminal event.
+    // Parse the last line exactly as on the wire, without completing partial JSON.
+    if (this.line) this.acceptLine(this.line);
+    if (this.event || this.data.length) this.frame(true);
   }
 
   private lines(text: string) {
@@ -125,28 +136,35 @@ class StreamMeter {
     if (field === "data") this.data.push(value);
   }
 
-  private frame() {
+  private frame(atEof = false) {
     if (this.event === "error") this.interrupted = this.failed = true;
     if (!this.data.length) return;
     const raw = this.data.join("\n");
+    if ((this.event === "ping" || this.event === "heartbeat") && /^(ping|heartbeat)$/i.test(raw.trim())) return;
+    if (this.protocol === "messages" && this.complete && raw.trim() === "[DONE]") return;
     if (this.protocol === "chat" && raw.trim() === "[DONE]") {
-      this.complete = true;
+      this.complete = !atEof || this.sawChatFinish;
       return;
     }
     try {
       const data = object(JSON.parse(raw));
       if (!data) { this.interrupted = this.failed = true; return; }
-      if (data.error || data.type === "error") this.interrupted = true;
+      if (data.error || data.type === "error") {
+        this.interrupted = true;
+        this.failureCode ??= embeddedInferenceCode(data);
+      }
       if (providerFailure(data)) this.failed = true;
       if (this.protocol === "messages") {
         if (data.type === "message_start") readUsage(object(data.message)?.usage, "messages", this.usage);
         // message_start can contain a provisional output_tokens of zero even if the model generates content.
         if (data.type === "message_delta" && count(object(data.usage)?.output_tokens, null) !== null) this.sawFinalUsage = true;
         if (data.type === "message_stop") this.complete = true;
-      } else if (count(object(data.usage)?.completion_tokens, null) !== null) {
+      } else {
         const choices = data.choices;
-        if (choices === undefined || (Array.isArray(choices) &&
-            (!choices.length || choices.some(choice => typeof object(choice)?.finish_reason === "string")))) this.sawFinalUsage = true;
+        const finished = Array.isArray(choices) && choices.some(choice => typeof object(choice)?.finish_reason === "string");
+        if (finished) this.sawChatFinish = true;
+        if (count(object(data.usage)?.completion_tokens, null) !== null &&
+            (choices === undefined || (Array.isArray(choices) && (!choices.length || finished)))) this.sawFinalUsage = true;
       }
       readUsage(data.usage, this.protocol, this.usage);
     } catch { this.interrupted = this.failed = true; }
@@ -158,16 +176,16 @@ export function meteredStream(
   source: ReadableStream<Uint8Array>,
   protocol: InferenceProtocol,
   signal: AbortSignal,
-  record: (success: boolean, usage: MeasuredUsage, finalUsage: boolean) => Promise<void>,
+  record: (success: boolean, usage: MeasuredUsage, finalUsage: boolean, failureCode?: UpstreamInferenceCode) => Promise<void>,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const meter = new StreamMeter(protocol);
   let settled: Promise<void> | undefined;
   let controller: ReadableStreamDefaultController<Uint8Array>;
-  function finish(success: boolean) {
+  function finish(success: boolean, failureCode = meter.failureCode) {
     if (!settled) {
       signal.removeEventListener("abort", abort);
-      settled = record(success, { ...meter.usage }, meter.finalUsage);
+      settled = record(success, { ...meter.usage }, meter.finalUsage, failureCode);
     }
     return settled;
   }
@@ -186,8 +204,16 @@ export function meteredStream(
       else signal.addEventListener("abort", abort, { once: true });
     },
     async pull(target) {
+      let chunk;
       try {
-        const { value, done } = await reader.read();
+        chunk = await reader.read();
+      } catch {
+        try { await finish(false, meter.failureCode ?? "upstream_network"); }
+        finally { target.error(new Error("上游模型连接中断。")); }
+        return;
+      }
+      try {
+        const { value, done } = chunk;
         if (settled) return;
         if (!done) {
           meter.feed(value);
@@ -198,8 +224,7 @@ export function meteredStream(
         await finish(meter.success);
         target.close();
       } catch {
-        await finish(false);
-        target.error(new Error("上游模型连接中断。"));
+        target.error(new Error("推理网关暂时无法完成响应。"));
       }
     },
     cancel: stop,

@@ -108,15 +108,16 @@ export async function readObject(request: Request, maxBytes = 100_000): Promise<
 export async function withApi(
   request: Request,
   handle: (db: PlatformDatabase) => Promise<Response>,
+  errorResponse = (error: ApiError) => reply({ error: error.message }, error.status),
 ): Promise<Response> {
   try {
     if (request.method !== "GET" && request.method !== "HEAD") verifyOrigin(request);
     return await handle(getDb());
   } catch (error) {
-    if (error instanceof ApiError) return reply({ error: error.message }, error.status);
+    if (error instanceof ApiError) return errorResponse(error);
     // Driver errors may carry SQL text and submitted values. Log only the failure class.
     const code = error instanceof Error && "code" in error ? error.code : "UNEXPECTED";
     console.error("Platform API failed", request.method, new URL(request.url).pathname, code);
-    return reply({ error: "服务暂时无法处理请求，请稍后重试。" }, 500);
+    return errorResponse(new ApiError(500, "服务暂时无法处理请求，请稍后重试。"));
   }
 }

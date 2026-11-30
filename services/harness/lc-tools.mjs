@@ -40,29 +40,64 @@ export const toolDefinitions = [
       steps: arr(obj({ action: values(BROWSER_ACTIONS), target: string, value: string }, ["action"]), MAX_BROWSER_STEPS) }, ["mode"])),
 ];
 
+// Only errors created at a known tool boundary may carry text into the model result.
+class ToolError extends Error {}
+function errorMessage(error) {
+  if (error instanceof ToolError) return error.message;
+  if (error instanceof Error) {
+    switch (error.code) {
+      case "ENOENT": return "文件或目录不存在，请用 list_files 核对路径。";
+      case "ENOTDIR": case "EISDIR": return "文件与目录类型不符，请用 list_files 核对路径。";
+      case "ERR_ENCODING_INVALID_ENCODED_DATA": return "文件内容需要使用有效的 UTF-8 文本。";
+      case "EACCES": case "EPERM": return "没有访问这个项目文件的权限。";
+      case "ENOSPC": return "工作区磁盘空间不足，请稍后重试。";
+    }
+  }
+  return "工具暂时无法完成操作，请核对参数和项目文件后重试。";
+}
+
+async function notify(signal, callback, ...args) {
+  signal.throwIfAborted();
+  try { await callback?.(...args); }
+  catch {
+    signal.throwIfAborted();
+    return false;
+  }
+  signal.throwIfAborted();
+  return true;
+}
+
 const validText = value => typeof value === "string" && value.isWellFormed() && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value);
 const plain = value => value != null && typeof value === "object" && [null,Object.prototype].includes(Object.getPrototypeOf(value));
 function schema(input, keys, required = []) {
-  if (!plain(input) || !Object.keys(input).every(k => keys.includes(k)) || !required.every(k => Object.hasOwn(input,k)))
-    throw Error("工具参数不完整或包含不支持的字段。");
+  if (!plain(input)) throw new ToolError("工具参数需要是 JSON 对象。");
+  for (const key of Reflect.ownKeys(input)) {
+    const field = Object.getOwnPropertyDescriptor(input, key);
+    if (!keys.includes(key) || !field?.enumerable || !Object.hasOwn(field, "value") || field.value === undefined)
+      throw new ToolError("工具参数仅支持这些字段：" + keys.join("、") + "。");
+  }
+  const missing = required.filter(key => !Object.hasOwn(input,key));
+  if (missing.length) throw new ToolError("工具参数缺少字段：" + missing.join("、") + "。");
 }
 function batch(files, max) {
-  if (!Array.isArray(files) || !files.length || files.length > max) throw Error("请提交 1 至 " + max + " 项。");
+  if (!Array.isArray(files) || !files.length || files.length > max) throw new ToolError("请提交 1 至 " + max + " 项。");
   return files;
 }
 function checkPath(root, value, directory = false) {
-  validateSourcePath(value, directory);
-  if (!lstatSync(root).isDirectory() || !allowsPath(root, value)) throw Error("只能访问项目中的普通文本源码。");
+  // The shared path validator emits only fixed instructions and never includes its input.
+  try { validateSourcePath(value, directory); }
+  catch (error) { throw new ToolError(error.message); }
+  if (!lstatSync(root).isDirectory() || !allowsPath(root, value)) throw new ToolError("只能访问项目中的普通文本源码。");
   return value;
 }
 function walk(root, scope, visit) {
-  if (!lstatSync(root).isDirectory()) throw Error("无法打开项目目录。");
+  if (!lstatSync(root).isDirectory()) throw new ToolError("无法打开项目目录。");
   let count = 0, dirs = 0, bytes = 0;
   function fileEntry(path, info) {
-    if (!info.isFile() || info.nlink !== 1) throw Error("请移除源码中的链接和特殊文件。");
-    if (++count > MAX_SOURCE_FILES) throw Error("项目最多可包含 64 个文件。");
+    if (!info.isFile() || info.nlink !== 1) throw new ToolError("请移除源码中的链接和特殊文件。");
+    if (++count > MAX_SOURCE_FILES) throw new ToolError("项目最多可包含 64 个文件。");
     bytes += info.size;
-    if (bytes > MAX_SOURCE_BYTES) throw Error("项目源码总量超过 512 KiB。");
+    if (bytes > MAX_SOURCE_BYTES) throw new ToolError("项目源码总量超过 512 KiB。");
     visit(path, info);
   }
   function scan(prefix) {
@@ -75,7 +110,7 @@ function walk(root, scope, visit) {
         const info = lstatSync(join(root, path));
         checkPath(root, path, info.isDirectory());
         if (info.isDirectory()) {
-          if (++dirs > MAX_SOURCE_FILES * 8) throw Error("项目中的目录过多。");
+          if (++dirs > MAX_SOURCE_FILES * 8) throw new ToolError("项目中的目录过多。");
           scan(path);
         } else fileEntry(path, info);
       }
@@ -88,11 +123,27 @@ function walk(root, scope, visit) {
   }
   scan(scope ?? "");
 }
-function snapshot(root, scope) {
+function readSourceText(path, limit) {
+  try {
+    const source = readText(path, limit, true);
+    if (!validText(source.text)) throw new ToolError("源码必须为有效 UTF-8 文本。");
+    return source;
+  } catch (error) {
+    if (error instanceof RangeError) throw new ToolError("项目源码总量超过 512 KiB。");
+    throw error;
+  }
+}
+function snapshot(root, scope, discardContents) {
   const files = Object.create(null);
   let remaining = MAX_SOURCE_BYTES;
-  walk(root, scope, path => {
-    const { text, size } = readText(join(root,path), remaining, true);
+  walk(root, scope, (path, info) => {
+    // The walk still checks paths, links, file type and quotas for every discarded file.
+    if (discardContents?.has(path)) {
+      remaining -= info.size;
+      files[path] = "";
+      return;
+    }
+    const { text, size } = readSourceText(join(root,path), remaining);
     remaining -= size;
     files[path] = text;
   });
@@ -116,7 +167,7 @@ function listFiles(root, scope) {
     ++fileCount;
     totalBytes += info.size;
     if (scope !== undefined && path !== scope && !path.startsWith(scope + "/")) return;
-    const { text, size } = readText(join(root, path), MAX_SOURCE_BYTES, true);
+    const { text, size } = readSourceText(join(root, path), MAX_SOURCE_BYTES);
     rows.push(path + "\t" + size + " 字节\t" + sourceLines(text).length + " 行");
   });
   rows.sort();
@@ -188,7 +239,7 @@ function editProblem(path, source, oldText, step, ambiguous, sameSource) {
 }
 function validateTree(files) {
   const paths = Object.keys(files);
-  if (paths.length > MAX_SOURCE_FILES) throw Error("项目最多可包含 64 个文件。");
+  if (paths.length > MAX_SOURCE_FILES) throw new ToolError("项目最多可包含 64 个文件。");
   let bytes = 0;
   const seen = new Map();
   for (const path of paths) {
@@ -197,104 +248,130 @@ function validateTree(files) {
       prefix = prefix ? prefix + "/" + part : part;
       const before = seen.get(prefix.toLowerCase());
       if ((before && before !== prefix) || (prefix !== path && Object.hasOwn(files,prefix)))
-        throw Error("源码路径存在大小写或目录重名冲突。");
+        throw new ToolError("源码路径存在大小写或目录重名冲突。");
       seen.set(prefix.toLowerCase(),prefix);
     }
-    if (!validText(files[path])) throw Error("源码必须为有效 UTF-8 文本。");
+    if (!validText(files[path])) throw new ToolError("源码必须为有效 UTF-8 文本。");
     bytes += Buffer.byteLength(files[path]);
-    if (bytes > MAX_SOURCE_BYTES) throw Error("项目源码总量超过 512 KiB。");
+    if (bytes > MAX_SOURCE_BYTES) throw new ToolError("项目源码总量超过 512 KiB。");
   }
 }
 const writing = new Set();
 async function mutate(name, input, ctx) {
   const { workspace, signal } = ctx;
-  if (writing.has(workspace)) throw Error("另一项文件修改正在进行，请重试。");
+  if (writing.has(workspace)) throw new ToolError("另一项文件修改正在进行，请重试。");
   writing.add(workspace);
   const events = [];
+  let committed = false;
   try {
-    const result = snapshot(workspace);
+    let result;
     const touched = new Set();
     function target(path, kind) {
       checkPath(workspace,path);
-      if (touched.has(path)) throw Error("一批写入中不能重复指定同一文件。");
-      if (lstatSync(join(workspace,path), { throwIfNoEntry:false })?.isDirectory()) throw Error("请指定普通文件。");
+      if (touched.has(path)) throw new ToolError("一批写入中不能重复指定同一文件。");
+      if (lstatSync(join(workspace,path), { throwIfNoEntry:false })?.isDirectory()) throw new ToolError("请指定普通文件。");
       touched.add(path);
       events.push({kind,path});
     }
     if (name === "write_files" || name === "write") {
       const entries = name === "write" ? [{ path: input.file_path, content: input.content }] : batch(input.files, 12);
-      for (const f of entries) {
-        schema(f, ["path","content"], ["path","content"]); target(f.path, "write");
-        if (!validText(f.content)) throw Error("源码必须为有效 UTF-8 文本。");
-        result[f.path] = f.content;
+      const replacements = Object.create(null);
+      for (const [index, f] of entries.entries()) {
+        try {
+          schema(f, ["path","content"], ["path","content"]); target(f.path, "write");
+          if (!validText(f.content)) throw new ToolError("源码必须为有效 UTF-8 文本。");
+          replacements[f.path] = f.content;
+        } catch (error) {
+          if (name === "write") throw error;
+          throw new ToolError("第 " + (index + 1) + " 项写入失败，本批文件均未更改。" + errorMessage(error));
+        }
       }
+      result = Object.assign(snapshot(workspace, undefined, touched), replacements);
     } else {
       target(input.path, "edit");
-      if (!Object.hasOwn(result,input.path)) throw Error("文件不存在。");
+      result = snapshot(workspace, undefined, name === "delete_file" ? touched : undefined);
+      if (!Object.hasOwn(result,input.path)) throw new ToolError("文件不存在。");
       if (name === "delete_file") delete result[input.path];
       else {
         const single = !Object.hasOwn(input,"edits");
-        if (!single && ("old_text" in input || "new_text" in input)) throw Error("请使用一种编辑格式。");
+        if (!single && ("old_text" in input || "new_text" in input)) throw new ToolError("请使用一种编辑格式。");
         const edits = single ? [{ old_text: input.old_text, new_text: input.new_text }] : batch(input.edits,100);
         let text = result[input.path];
         for (const [index, e] of edits.entries()) {
           schema(e, ["old_text","new_text"], ["old_text","new_text"]);
-          if (!validText(e.old_text) || !e.old_text || !validText(e.new_text)) throw Error("编辑需要有效的原文与替换文本。");
+          if (!validText(e.old_text) || !e.old_text || !validText(e.new_text)) throw new ToolError("编辑需要有效的原文与替换文本。");
           const start = text.indexOf(e.old_text);
           const ambiguous = start >= 0 && text.indexOf(e.old_text, start + 1) !== -1;
           if (start < 0 || ambiguous)
-            throw Error(editProblem(input.path, result[input.path], e.old_text, index + 1, ambiguous, text === result[input.path]));
+            throw new ToolError(editProblem(input.path, result[input.path], e.old_text, index + 1, ambiguous, text === result[input.path]));
           text = text.slice(0,start) + e.new_text + text.slice(start + e.old_text.length);
-          if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) throw Error("项目源码总量超过 512 KiB。");
+          if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) throw new ToolError("项目源码总量超过 512 KiB。");
         }
         result[input.path] = text;
       }
     }
     validateTree(result);
     await replaceToolFiles(workspace, result, signal);
-    ctx.onChanged?.();
-    for (const event of events) ctx.onFile?.({ ...event, status: "done" });
-    return "已更新 " + [...touched].join("、");
+    committed = true;
+    let recorded = await notify(signal, ctx.onChanged);
+    for (const event of events) {
+      if (!await notify(signal, ctx.onFile, { ...event, status: "done" })) recorded = false;
+    }
+    return "已更新 " + [...touched].join("、") + (recorded ? "" : "。进度记录未完整保存，文件已生效，可用 read_files 核对。");
   } catch (error) {
-    if (!signal.aborted) for (const event of events) ctx.onFile?.({ ...event, status: "failed" });
+    if (!committed && !signal.aborted) for (const event of events)
+      await notify(signal, ctx.onFile, { ...event, status: "failed" });
     throw error;
   } finally { writing.delete(workspace); }
 }
 
 const OUTPUT_BYTES = 48 * 1024;
-function readFiles(input, ctx) {
+async function readFiles(input, ctx) {
   const files = batch(input.files,8);
-  const out = [];
-  let total = 0;
-  for (const item of files) {
-    schema(item,["path","start_line","end_line"],["path"]);
-    const { path, start_line: start = 1, end_line: end = Number.MAX_SAFE_INTEGER } = item;
-    checkPath(ctx.workspace,path);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) throw Error("行号范围无效。");
-    const { text } = readText(join(ctx.workspace,path), MAX_SOURCE_BYTES, true);
-    let line = start;
-    const excerpt = [];
-    const lines = sourceLines(text);
-    for (; line <= Math.min(end,lines.length); ++line) {
-      const value = line + ": " + lines[line-1];
-      const bytes = Buffer.byteLength(value)+1;
-      if (total + bytes > OUTPUT_BYTES) {
-        const prefix = line + ": ";
-        const left = OUTPUT_BYTES - total - Buffer.byteLength(prefix);
-        if (left > 0) {
-          const chunk = Buffer.from(lines[line-1]).subarray(0, left);
-          excerpt.push(prefix + new TextDecoder().decode(chunk, { stream: true }) + "…");
+  const out = [], events = [];
+  let total = 0, isError = false;
+  for (const [index, item] of files.entries()) {
+    let path;
+    try {
+      schema(item,["path","start_line","end_line"],["path"]);
+      path = checkPath(ctx.workspace,item.path);
+      const { start_line: start = 1, end_line: end = Number.MAX_SAFE_INTEGER } = item;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start)
+        throw new ToolError("行号需要是从 1 开始的整数，结束行应大于或等于起始行。");
+      const { text } = readSourceText(join(ctx.workspace,path), MAX_SOURCE_BYTES);
+      const lines = sourceLines(text);
+      if (start > Math.max(1,lines.length)) throw new ToolError("文件共 " + lines.length + " 行，请调小起始行。");
+      const excerpt = [];
+      for (let line = start; line <= Math.min(end,lines.length); ++line) {
+        const value = line + ": " + lines[line-1];
+        const bytes = Buffer.byteLength(value)+1;
+        if (total + bytes > OUTPUT_BYTES) {
+          const prefix = line + ": ";
+          const left = OUTPUT_BYTES - total - Buffer.byteLength(prefix);
+          if (left > 0) {
+            const chunk = Buffer.from(lines[line-1]).subarray(0, left);
+            excerpt.push(prefix + new TextDecoder().decode(chunk, { stream: true }) + "…");
+          }
+          total = OUTPUT_BYTES;
+          break;
         }
-        total = OUTPUT_BYTES;
-        break;
+        excerpt.push(value); total += bytes;
       }
-      excerpt.push(value); total += bytes;
+      out.push(path + "（共 " + lines.length + " 行，从第 " + start + " 行读取）\n" + excerpt.join("\n"));
+      events.push({kind:"read", path, status:"done"});
+      if (total >= OUTPUT_BYTES) { out.push("输出已截断，请缩小行号范围继续读取。"); break; }
+    } catch (error) {
+      isError = true;
+      out.push("第 " + (index + 1) + " 项" + (path ? "（" + path + "）" : "") + "读取失败。" + errorMessage(error));
+      if (path) events.push({kind:"read", path, status:"failed"});
     }
-    out.push(path + "（共 " + lines.length + " 行，从第 " + start + " 行读取）\n" + excerpt.join("\n"));
-    ctx.onFile?.({ kind:"read", path, status:"done" });
-    if (total >= OUTPUT_BYTES) { out.push("输出已截断，请缩小行号范围继续读取。"); break; }
   }
-  return out.join("\n\n");
+  let recorded = true;
+  for (const event of events) {
+    if (!await notify(ctx.signal, ctx.onFile, event)) recorded = false;
+  }
+  if (!recorded) out.push("部分读取进度未能保存。");
+  return {content:out.join("\n\n"), isError};
 }
 
 function scanLines(files, query, regex) {
@@ -319,8 +396,10 @@ if (!isMainThread && workerData?.lcRegexSearch) {
   catch { parentPort.postMessage({ error:"无效的正则表达式。" }); }
 }
 async function search(input, ctx) {
-  if (typeof input.query !== "string" || !input.query.length || input.query.length > 256 ||
-      (Object.hasOwn(input,"regex") && typeof input.regex !== "boolean")) throw Error("请提交不超过 256 个字符的查询。");
+  if (!validText(input.query) || !input.query.length || input.query.length > 256)
+    throw new ToolError("query 需要是 1 至 256 个字符的有效文本。");
+  if (Object.hasOwn(input,"regex") && typeof input.regex !== "boolean")
+    throw new ToolError("regex 需要是布尔值 true 或 false。");
   const files = snapshot(ctx.workspace,input.path);
   if (!input.regex) return scanLines(files,input.query,false);
   const worker = new Worker(new URL(import.meta.url), {
@@ -334,10 +413,10 @@ async function search(input, ctx) {
     return await new Promise((resolve,reject) => {
       abort = () => reject(signal.reason);
       signal.addEventListener("abort",abort,{once:true});
-      timer = setTimeout(() => reject(Error("正则搜索超时，请简化表达式。")),750);
-      worker.once("message", msg => msg.error ? reject(Error(msg.error)) : resolve(msg.text));
-      worker.once("error", () => reject(Error("正则搜索失败。")));
-      worker.once("exit", () => reject(Error("正则搜索已中断。")));
+      timer = setTimeout(() => reject(new ToolError("正则搜索超时，请简化表达式。")),750);
+      worker.once("message", msg => msg.error ? reject(new ToolError(msg.error)) : resolve(msg.text));
+      worker.once("error", () => reject(new ToolError("正则搜索失败。")));
+      worker.once("exit", () => reject(new ToolError("正则搜索已中断。")));
       if (signal.aborted) abort();
     });
   } finally {
@@ -346,7 +425,7 @@ async function search(input, ctx) {
   }
 }
 async function check(input, ctx) {
-  if (!["source","api","browser"].includes(input.mode)) throw Error("未知的检查模式。");
+  if (!["source","api","browser"].includes(input.mode)) throw new ToolError("未知的检查模式。");
   schema(input, input.mode === "browser" ? ["mode","viewport","steps"] : input.mode === "api" ? ["mode","cases"] : ["mode"]);
   // runAppCheck also serves the legacy engine, whose single-HTML capture only reads index.html.
   // Validate the whole tree here before allowing even that fast path to read the workspace.
@@ -363,7 +442,8 @@ async function check(input, ctx) {
     delete receipt.id;
     // An invalid scenario never reached the browser. Keep its public receipt
     // compatible, but let the delivery review request a corrected scenario.
-    ctx.onCheck?.(receipt, digest, result.detail === "browserInput");
+    if (!await notify(ctx.signal, ctx.onCheck, receipt, digest, result.detail === "browserInput"))
+      throw new ToolError("检查已经运行，但回执未能保存，请重新检查当前源码。");
   }
   return { content:describeCheck(input.mode,result), isError:result.status !== "done" };
 }
@@ -373,7 +453,7 @@ export async function executeTool(name, input, ctx) {
   ctx.signal.throwIfAborted();
   try {
     const def = definitions.get(name);
-    if (!def) throw Error("该工具未开放。");
+    if (!def) throw new ToolError("该工具未开放。");
     schema(input,Object.keys(def.properties),def.required);
     let content;
     switch (name) {
@@ -381,12 +461,13 @@ export async function executeTool(name, input, ctx) {
         batch(input.todos,MAX_PLAN_STEPS);
         for (const t of input.todos) schema(t,["content","status"],["content","status"]);
         const plan = publicPlan(input.todos);
-        if (!plan || !plan.every(step => /\p{Script=Han}/u.test(step.text))) throw Error("请提供简短的中文公开计划，移除私密信息和代码。");
-        ctx.onPlan?.(plan);
+        if (!plan || !plan.every(step => /\p{Script=Han}/u.test(step.text))) throw new ToolError("请提供简短的中文公开计划，移除私密信息和代码。");
+        if (!await notify(ctx.signal, ctx.onPlan, plan))
+          throw new ToolError("计划更新结果未能确认，请重新提交当前计划。");
         content = "计划已更新。"; break;
       }
       case "list_files": content = listFiles(ctx.workspace, input.path); break;
-      case "read_files": content = readFiles(input,ctx); break;
+      case "read_files": return await readFiles(input,ctx);
       case "search_files": content = await search(input,ctx); break;
       case "check_app": return await check(input,ctx);
       default: content = await mutate(name,input,ctx);
@@ -394,8 +475,6 @@ export async function executeTool(name, input, ctx) {
     return { content, isError:false };
   } catch (error) {
     ctx.signal.throwIfAborted();
-    // Native filesystem messages include host paths. Only relay our fixed validation messages.
-    const content = error.code === "ENOENT" ? "文件或目录不存在。" : error.code ? "项目源码无法读取或写入。" : error.message;
-    return { content, isError:true };
+    return { content:errorMessage(error), isError:true };
   }
 }

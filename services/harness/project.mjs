@@ -7,6 +7,7 @@ import { MAX_HANDOFF_BYTES, MAX_SOURCE_BYTES, normalizeBundle } from "../../shar
 import { parseThreadGoal } from "../../shared/thread-goal.mjs";
 import { accessPolicy, browserRoute, claimVolume, guardTool, managedEditor } from "./access.mjs";
 import { closeActivity, observeActivity, readActivity } from "./activity.mjs";
+import { unattributedTurnFailure } from "../../shared/inference-failure.mjs";
 import { registerAppChecks } from "./check-app.mjs";
 import { buildCompletionResult, previewHtml, recoverSourceWorkspace, restoreSourceWorkspace, sourceDigest } from "./source.mjs";
 import catalog from "./models.json" with { type: "json" };
@@ -160,7 +161,7 @@ export class ProjectInbox {
   }
   draftBase() {
     return this.db.prepare(`SELECT base_hash FROM handoffs JOIN lc_draft ON owner=handoffs.id
-      JOIN conclusions c ON c.id=owner WHERE c.state='failed' AND c.text=? AND handoffs.accepted=1 AND handoffs.interrupted=0
+      JOIN conclusions c ON c.id=owner WHERE c.state='failed' AND (c.text=? OR handoffs.engine='lc-agent') AND handoffs.accepted=1 AND handoffs.interrupted=0
       AND handoffs.rowid=(SELECT MAX(rowid) FROM handoffs)`).get(interruptedTurn)?.base_hash;
   }
   async reconcileColdInbox() {
@@ -297,7 +298,7 @@ export class ProjectInbox {
             this.record(id, outcome.state, outcome.text, outcome.html, outcome.bundle))
             .finally(() => this.finishing.delete(id));
           this.finishing.set(id, finish);
-        } else this.record(id, "failed", disposed(event.data.reason) ? interruptedTurn : "这一轮生成未完成，请检查模型额度或稍后重试。");
+        } else this.record(id, "failed", disposed(event.data.reason) ? interruptedTurn : unattributedTurnFailure);
       }
     }
   }
@@ -486,7 +487,7 @@ async function progress(ctx, inbox, messageId) {
   const text = (messages.flatMap(message => message.content.filter(block => block.type === "text").map(block => block.text)).filter(Boolean).at(-1) || "").slice(0, 16000);
   const failed = events[end].data.reason.kind !== "completed";
   let outcome;
-  if (failed) outcome = {state:"failed",text:disposed(events[end].data.reason) ? interruptedTurn : "这一轮生成未完成，请检查模型额度或稍后重试。",html:null};
+  if (failed) outcome = {state:"failed",text:disposed(events[end].data.reason) ? interruptedTurn : unattributedTurnFailure,html:null};
   else if (events.slice(end+1).some(event => event.type === "turn/start")) outcome = {state:"ready",text,html:null};
   else outcome = await buildCompletionResult(inbox.config.workspace,text);
   inbox.record(messageId, outcome.state, outcome.text, outcome.html, outcome.bundle);
