@@ -23,10 +23,10 @@ export function useModelCatalog() {
   const [catalog, setCatalog] = useState(initialCatalog);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    const abort = new AbortController();
+    let cancelled = false;
     function refresh() {
-      api<Catalog>("/api/models", undefined, abort.signal).then(result => {
-        if (!result.groups?.length || abort.signal.aborted) return;
+      api<Catalog>("/api/models").then(result => {
+        if (!result.groups?.length || cancelled) return;
         const groups = result.groups.map(group => ({
           ...group, models: group.models.filter(model => validLaunchSelection(group.provider, model.id)),
         })).filter(group => group.models.length);
@@ -34,11 +34,11 @@ export function useModelCatalog() {
         const preferred = result.default && readModelChoice(encodeModelChoice(result.default));
         setCatalog({ groups, default: preferred ?? initialCatalog.default });
         setFailed(false);
-      }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+      }).catch(() => { if (!cancelled) setFailed(true); });
     }
     refresh();
     window.addEventListener("focus", refresh);
-    return () => { abort.abort(); window.removeEventListener("focus", refresh); };
+    return () => { cancelled = true; window.removeEventListener("focus", refresh); };
   }, []);
   return { ...catalog, failed };
 }
