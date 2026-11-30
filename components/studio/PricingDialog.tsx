@@ -61,12 +61,17 @@ export function PricingDialog({ onClose }: { onClose: () => void }) {
         <div className="ws-pricing-ticket">
           <p id={statusId}>
             <span>方案与价格</span>
-            <strong>待公布</strong>
+            <strong>免费版、个人版、专业版</strong>
           </p>
           <div className="ws-pricing-stub" aria-hidden="true">
             <BrandMark className="ws-pricing-mark" />
           </div>
         </div>
+
+        <a className="ws-pricing-keys" href="/#pricing">
+          <span><strong>查看全部方案与价格</strong><small>比较积分、生成时长与作品发布名额</small></span>
+          <ChevronRight size={17} aria-hidden="true" />
+        </a>
 
         <a className="ws-pricing-keys" href={keySettingsLink()} onClick={onClose}>
           <span className="ws-pricing-key-icon"><KeyRound size={18} aria-hidden="true" /></span>

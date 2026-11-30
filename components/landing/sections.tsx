@@ -1,4 +1,3 @@
-import type { useModelCatalog } from "@/components/studio/ModelPicker";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -8,7 +7,7 @@ import {
   Code2,
   Eye,
   Globe2,
-  KeyRound,
+  Sparkles,
   Layers3,
   Link2,
   MessageCircle,
@@ -160,10 +159,13 @@ const guides = [
       "在「源码」中下载当前项目，也可以在「版本历史」下载指定版本。解压后，静态网页直接打开 index.html。带后端的应用按 README.md 启动，就能在自己电脑上继续使用和保存数据。",
   },
 ];
-export function MarketingDetails({ onChoose, catalog }: { onChoose: (prompt: string) => void; catalog: ReturnType<typeof useModelCatalog> }) {
-  const ready = catalog.groups.filter(group => group.keySource).map(group => group.name);
-  const availability = ready.length ? "当前可用 " + ready.join("、") :
-    catalog.groups.some(group => group.keySource === undefined) ? "正在确认可用模型" : "当前模型密钥待配置";
+const plans = [
+  { name: "免费版", price: 0, icon: Layers3, description: "做出第一个应用，分享给朋友试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
+  { name: "个人版", price: 29, icon: Sparkles, description: "持续迭代自己的项目，长期发布作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
+  { name: "专业版", price: 99, icon: Wallet, description: "同时开发多个应用，托管更多作品。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
+] as const;
+
+export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
   return (
     <>
       <section className="mk-section mk-services" id="services">
@@ -256,75 +258,29 @@ export function MarketingDetails({ onChoose, catalog }: { onChoose: (prompt: str
         <div className="mk-container">
           <Chapter code="07 / PRICING" title="价格与用量" />
           <div className="mk-split-head">
-            <h2 className="mk-heading">
-              选择适合你的
-              <br />
-              <span>模型用法。</span>
-            </h2>
-            <p>
-              项目创建、预览、发布和源码下载均已开放。
-              <br />
-              生成网页时，费用取决于所用模型和对话长度。
-            </p>
+            <h2 className="mk-heading">会员方案<span>与价格</span></h2>
+            <p>试运营方案预览，付费订阅与充值尚未开放。<br />各档均支持自带模型密钥、实时预览和下载完整源码。</p>
           </div>
           <div className="mk-plans">
-            <article>
-              <Layers3 />
-              <h3>工作台体验</h3>
-              <strong>
-                已开放<small> / 软件功能</small>
-              </strong>
-              <p>适合先做出第一个网页。</p>
-              <ul>
-                <li>
-                  <Check />
-                  项目对话与实时预览
-                </li>
-                <li>
-                  <Check />
-                  作品链接与源码下载
-                </li>
-              </ul>
-              <a href="#create">
-                开始体验 <ArrowUpRight size={16} />
-              </a>
-            </article>
-            <article>
-              <KeyRound />
-              <h3>自带密钥</h3>
-              <strong>按模型用量</strong>
-              <p>模型调用从你自己的服务商账户扣费。</p>
-              <ul>
-                <li>
-                  <Check />
-                  在个人中心管理密钥
-                </li>
-                <li>
-                  <Check />
-                  可选 DeepSeek、GPT、Kimi、GLM
-                </li>
-              </ul>
-              <a href="/workspace?view=profile#keys">
-                管理模型密钥 <ArrowUpRight size={16} />
-              </a>
-            </article>
-            <article>
-              <Wallet />
-              <h3>调用记录</h3>
-              <strong>查看实际用量</strong>
-              <p>按项目核对输入与输出 token。</p>
-              <ul>
-                <li>
-                  <Check />
-                  {availability}
-                </li>
-                <li>
-                  <Check />
-                  在线充值和套餐暂未开放
-                </li>
-              </ul>
-              <a href="/workspace?view=profile#usage">查看我的用量 <ArrowUpRight size={16}/></a>
-            </article>
+            {plans.map(({ name, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => (
+              <article key={name}>
+                <Icon aria-hidden="true" />
+                <h3>{name}</h3>
+                <strong>¥{price}<small> / 月</small></strong>
+                <p>{description}</p>
+                <ul>
+                  {[credits, projects + " 个可编辑项目", "同时运行 " + tasks + " 个生成任务", "每月 " + minutes.toLocaleString("zh-CN") + " 分钟云端生成", sites].map(item =>
+                    <li key={item}><Check aria-hidden="true" />{item}</li>)}
+                </ul>
+                {price === 0 ? <a href="#create">开始体验 <ArrowUpRight size={16} /></a> :
+                  <span className="mk-plan-status">订阅即将开放</span>}
+              </article>
+            ))}
+          </div>
+          <div className="mk-credit-note">
+            <h3>模型积分怎么用？</h3>
+            <p>计划按 1 元兑换 100 积分。使用平台提供的 DeepSeek 或 GPT 时，按模型和实际用量扣积分。使用自己的 API Key 时，由模型供应商结算，云端生成仍占用方案时长。</p>
+            <a className="mk-text-link" href="/workspace?view=profile#keys">管理模型密钥 <ArrowRight size={15} /></a>
           </div>
         </div>
       </section>

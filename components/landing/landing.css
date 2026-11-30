@@ -916,3 +916,12 @@
   .lc-composer-tools .model-trigger { gap: 4px; padding-inline: 7px; font-size: 12px; }
   .lc-composer-tools .model-native select { padding-left: 7px; padding-right: 24px; font-size: 12px; }
 }
+
+.mk-credit-note {
+  margin-top: 2rem;
+  max-width: 68ch;
+}
+.mk-credit-note p {
+  line-height: 1.75;
+  margin: .5rem 0 .75rem;
+}

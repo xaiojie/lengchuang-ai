@@ -274,7 +274,7 @@ test("workspace pricing opens in place, restores focus and preserves the draft o
   const purchase = page.getByRole("dialog",{name:"购买方案"}), entry = page.getByRole("button",{name:"价格方案",exact:true});
   await entry.click(); await purchase.waitFor();
   assert.equal(await purchase.getByRole("button",{name:"暂未开放购买"}).isDisabled(),true);
-  await purchase.getByText("待公布",{exact:true}).waitFor();
+  assert.equal(await purchase.getByRole("link", {name:/查看全部方案与价格/}).getAttribute("href"), "/#pricing");
   await page.keyboard.press("Escape"); await purchase.waitFor({state:"hidden"});
   assert.equal(await entry.evaluate(el => el === document.activeElement),true);
   assert.equal(page.url(),address); assert.equal(await input.inputValue(),"还没发送的需求");

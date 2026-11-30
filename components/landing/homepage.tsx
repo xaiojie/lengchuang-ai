@@ -420,7 +420,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <HowItWorks />
         <ShowcaseGallery onChoose={(prompt) => chooseExample(prompt, true)} disabled={creating} />
         <WorkbenchTour />
-        <MarketingDetails catalog={catalog} onChoose={(prompt) => chooseExample(prompt, true)} />
+        <MarketingDetails onChoose={(prompt) => chooseExample(prompt, true)} />
       </main>
       <footer className="mk-footer">
         <div className="mk-container">
