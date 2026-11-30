@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { BROWSER_ACTIONS, BROWSER_VIEWPORTS, parseBrowserResult, parseBrowserScenario } from "../../shared/browser-check.mjs";
-import { buildCompletionResult, sourceDigest } from "./source.mjs";
+import { buildCompletionResult } from "./source.mjs";
 
 const modelDetails = {
   html: "缺少可读且非空的 index.html，请检查页面入口。",
@@ -65,13 +65,12 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   const browser = mode === "browser";
   const device = browser && BROWSER_VIEWPORTS.includes(args.viewport) ? { viewport: args.viewport } : {};
   const unavailable = (detail = "unavailable") => failed("unavailable", detail, device);
-  const source = await buildCompletionResult(workspace, "");
+  const source = await buildCompletionResult(workspace, "", onSnapshot);
   if (source.state !== "ready") return failed(browser ? "unavailable" : "structure", "bundle", {
     ...device, ...(source.path && {path: source.path}), ...(source.line && {line: source.line}),
     ...(diagnostics && {hint: source.text.slice(0, 240)}),
   });
   if (!source.html?.trim()) return browser ? unavailable("html") : failed("structure", "html", { path: "index.html" });
-  if (onSnapshot) onSnapshot(sourceDigest(source.html, source.bundle));
   if (mode === "source") {
     const result = await parseSources(source.bundle?.files ?? { "index.html": source.html }, signal);
     if (!diagnostics) { delete result.hint; delete result.diagnostic; }

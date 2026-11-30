@@ -430,3 +430,23 @@ test("two real agent turns compile a TSX project, edit one component and preserv
   assert.deepEqual(await f.result(second.job), second.receipt);
   assert.equal(f.requests.length, 4);
 });
+
+test("an invalid browser scenario must be corrected before a changed page can be delivered", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  const bad = tool("check_app", {mode:"browser", viewport:"mobile", steps:[{action:"click", target:"继续"}]});
+  const job = f.job([[write("<h1>可见内容</h1>"), source, screens[0], bad], "已完成", body => {
+    assert.match(body.messages.at(-1).content, /手机浏览器/);
+    return [screens[1]];
+  }, "修正后已检查页面"]);
+  const observed = [];
+  f.checks.set(job.messageId, body => {
+    observed.push(body.viewport);
+    return {ok:true, code:"ok", viewport:body.viewport, passed:body.steps.length, total:body.steps.length};
+  });
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.deepEqual(observed, ["desktop", "mobile"]);
+  assert.equal(receipt.state, "ready");
+  assert.equal(receipt.activity.checks.at(-1).status, "done");
+});

@@ -124,11 +124,12 @@ export class WebAgentInbox extends ProjectInbox {
           ? { ...check, current: turn.sources[check.id] === digest } : check) }));
       },
       onFile: file => this.activity(turn, (previous, id) => ({ events: [...previous.events, { ...file, id }] })),
-      onCheck: (check, digest) => this.activity(turn, (previous, id) => {
+      onCheck: (check, digest, invalidScenario = false) => this.activity(turn, (previous, id) => {
         const key = check.kind === "browser" ? check.viewport : check.kind;
         if (key in checkLabels) {
           const prior = turn.checks.get(key);
-          turn.checks.set(key, { check, digest, failedBefore: Boolean(prior?.failedBefore || (check.status === "failed" && check.code !== "unavailable")) });
+          const needsRepair = invalidScenario || (check.status === "failed" && check.code !== "unavailable");
+          turn.checks.set(key, { check, digest, failedBefore: Boolean(prior?.failedBefore || needsRepair) });
         }
         if (digest) turn.sources[id] = digest;
         return { checks: [...(previous.checks ?? []), { ...check, id, ...(digest && { current: true }) }] };

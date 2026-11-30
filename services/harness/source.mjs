@@ -101,8 +101,10 @@ export function completionResult(root, text) {
 }
 
 // Capture the entire immutable input before yielding, including at the end of an agent turn.
-export async function buildCompletionResult(root, text) {
+export async function buildCompletionResult(root, text, onSnapshot) {
   const snapshot = completionResult(root, text);
+  // Identify the exact captured input even when compiling its frontend fails.
+  if (onSnapshot && snapshot.html?.trim()) onSnapshot(sourceDigest(snapshot.html, snapshot.bundle));
   if (!snapshot.bundle) return snapshot;
   try {
     return { ...snapshot, html: await buildFrontend(snapshot.bundle, compilerDependencies) };

@@ -361,7 +361,9 @@ async function check(input, ctx) {
   if (publicCheck) {
     const receipt = { ...publicCheck };
     delete receipt.id;
-    ctx.onCheck?.(receipt,digest);
+    // An invalid scenario never reached the browser. Keep its public receipt
+    // compatible, but let the delivery review request a corrected scenario.
+    ctx.onCheck?.(receipt, digest, result.detail === "browserInput");
   }
   return { content:describeCheck(input.mode,result), isError:result.status !== "done" };
 }
