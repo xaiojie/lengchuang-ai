@@ -53,11 +53,21 @@ async function writePacket(value) {
   await writeBytes(Buffer.concat([size, data]));
 }
 
+// The guest has no user input, page, context or backend state while advertised as ready.
+const {chromium} = await import("playwright-core");
+const browser = await chromium.launch({
+  executablePath: "/usr/bin/chromium-headless-shell", chromiumSandbox: true, timeout: 18_000,
+});
+const idleDeath = () => process.exit(1);
+browser.once("disconnected", idleDeath);
 await writeBytes(Buffer.from("LC-BROWSER-1\n"));
 const work = await readPacket(8 * 1024 * 1024);
+browser.off("disconnected", idleDeath);
+let started = false, chromiumFailed = !browser.isConnected();
 let tail = Promise.resolve();
 const callBackend = request => {
   const next = tail.then(async () => {
+    if (!started) throw Error("Browser handoff incomplete");
     await writePacket({backend: request});
     const response = await readPacket(600 * 1024);
     if (response.error || !response.reply) throw Error("Temporary backend unavailable");
@@ -70,12 +80,24 @@ const callBackend = request => {
 let result;
 try {
   result = await runBrowserCheck(work, callBackend, {
-    executablePath: "/usr/bin/chromium-headless-shell",
+    preparedBrowser: browser,
     diagnostics: work.diagnostics === true,
+    onChromiumFailure() { chromiumFailed = true; },
+    async onPageStart() {
+      if (!browser.isConnected()) {
+        chromiumFailed = true;
+        throw Error("Chromium disconnected before navigation");
+      }
+      // A complete ACK from the host is required before any generated page or backend code runs.
+      await writePacket({start: true});
+      const ack = await readPacket(64);
+      if (ack?.start !== true) throw Error("Browser handoff unavailable");
+      started = true;
+    },
   });
 } catch {
   result = {ok: false, code: "unavailable", reason: "runtime", passed: 0, total: work.steps.length, viewport: work.viewport};
 }
 await tail;
-await writePacket({result});
+await writePacket(!started && chromiumFailed ? {infrastructure: "chromium"} : {result});
 await new Promise(() => setInterval(() => {}, 60000));

@@ -202,7 +202,141 @@ test("opt-in diagnostics name the overflowing element, runtime error or missing 
   for (const [job, reason, expected] of samples) {
     const { diagnostic, ...receipt } = await runBrowserCheck(job, null, { ...options, diagnostics: true });
     assert.deepEqual(receipt, result(job, 0, reason));
-    assert.ok(diagnostic.length <= 600);
+    assert.ok(diagnostic.length <= 1600);
     for (const match of expected) assert.match(diagnostic, match);
   }
+});
+
+test("click prefers an explicitly named action over matching page copy and hidden controls", async () => {
+  const html = '<h2>新增商品</h2><p aria-label="新增商品">帮助文本</p><button style="opacity:0">新增商品</button>' +
+    '<div role="button" aria-labelledby="caption" onclick="document.querySelector(\'output\').textContent=\'已添加\'"><span id="caption">新增商品</span></div>' +
+    '<p>发货地址</p><label>发货地址<input onfocus="document.querySelector(\'output\').textContent=\'已选中地址\'"></label><output></output>';
+  const job = work(html, [click("新增商品"), text("已添加"), click("发货地址"), text("已选中地址")]);
+  assert.deepEqual(await runBrowserCheck(job, null, options), result(job, 4));
+});
+
+test("uniquely visible fallback text can be clicked, and duplicate plain labels are ambiguous", async () => {
+  const html = '<span hidden>展开详情</span><span id="open">展开详情</span><output></output><p>重复</p><footer>重复</footer>' +
+    '<script>document.querySelector("#open").addEventListener("click",()=>document.querySelector("output").textContent="已展开")</script>';
+  const job = work(html, [click("展开详情"), text("已展开"), click("重复")]);
+  assert.deepEqual(await runBrowserCheck(job, null, options), result(job, 2, "ambiguous"));
+});
+
+test("visible text accepts a local normalized substring across inline spans, preserving the app frame and content boundaries", async () => {
+  const html = '<main><p>本月 <span>成交&nbsp; </span><strong>2,480</strong> 元，含税</p>' +
+    '<div style="display:inline-flex"><span>¥</span><strong>24,800</strong><small>.00</small></div>' +
+    '<div style="display:flex"><span>€</span><span>18</span><span>.73</span></div>' +
+    '<p>剩余<span hidden>隐藏库存</span><span>3</span>件</p>' +
+    '<p>跨段第一部分</p><p>第二部分</p></main>';
+  const job = work(html, [text("成交   2,480 元"), text("¥24,800.00"), text("€18.73"), text("剩余3件"), text("第一部分 第二部分")]);
+  assert.deepEqual(await runBrowserCheck(job, null, options), result(job, 4, "assertion"));
+  const hidden = work('<p>总计<span style="opacity:0">不可见金额</span>元</p><output hidden>不可见金额</output>', [text("不可见金额")]);
+  assert.deepEqual(await runBrowserCheck(hidden, null, options), result(hidden, 0, "assertion"));
+  const global = work('<nav>第一部分</nav><main>第二部分</main>', [text("第一部分第二部分")]);
+  assert.deepEqual(await runBrowserCheck(global, null, options), result(global, 0, "assertion"));
+});
+
+test("ambiguity describes the actual controls and their regions", async () => {
+  const html = '<main><h1>示例</h1><section aria-label="工具栏"><button>保存</button></section>' +
+    '<nav aria-label="快捷菜单"><a href="#save">保存</a></nav><p>保存</p><footer hidden><button>隐藏动作</button></footer></main>';
+  const job = work(html, [click("保存"), layout]);
+  const { diagnostic, ...receipt } = await runBrowserCheck(job, null, { ...options, diagnostics: true });
+  assert.deepEqual(receipt, result(job, 0, "ambiguous"));
+  assert.match(diagnostic, /<button> role=button name="保存" 区域=section 工具栏/);
+  assert.match(diagnostic, /<a> role=link name="保存" 区域=nav 快捷菜单/);
+  assert.doesNotMatch(diagnostic, /隐藏动作|<p>/);
+});
+
+test("private diagnostics keep validation and application failures at the bottom of a long page, with the last three API summaries", async () => {
+  const html = '<header role="status">顶部通知</header><main><h1>采购审批</h1>' +
+    Array.from({length:80}, (_, i) => '<p>审批历史记录 ' + i + '</p>').join("") +
+    '<p>尾部采购明细</p></main><footer><label>仓库编号<input id="warehouse" required></label>' +
+    '<p role="alert">中段提示甲</p><p role="alert">中段提示乙</p><p role="alert">中段提示丙</p><p role="alert">中段提示丁</p><div hidden role="alert">不可见诊断</div><div role="alert">页尾校验失败</div><output></output></footer>' +
+    '<script>document.querySelector("#warehouse").setCustomValidity("仓库编号需要六位数字");' +
+    '(async()=>{for(const path of ["discarded","catalog","counts","stock"]){await fetch("/api/"+path+"?private=QUERY_SENTINEL",{' +
+    'method:"POST",body:JSON.stringify({note:"BODY_SENTINEL"})})}document.querySelector("output").textContent="加载完成"})()</script>';
+  const job = work(html, [text("加载完成"), click("登记库存"), layout], { backend: true });
+  const gateway = async request => {
+    assert.equal(request.body.note, "BODY_SENTINEL");
+    if (request.path.startsWith("/api/stock?")) return { status: 422, body: {
+      error: { message: "编号无效 BODY_SENTINEL QUERY_SENTINEL token=AUTH_SENTINEL" }, detail: "RESPONSE_SENTINEL", arbitrary: "EXTRA_SENTINEL",
+    } };
+    return { status: 200, body: { secret: "RESPONSE_SENTINEL" } };
+  };
+  const { diagnostic, ...receipt } = await runBrowserCheck(job, gateway, { ...options, diagnostics: true });
+  assert.deepEqual(receipt, result(job, 1, "missing"));
+  assert.ok(diagnostic.length <= 1600);
+  for (const evidence of ["第 2/3 步","登记库存","顶部通知","中段提示甲","中段提示乙","中段提示丙","中段提示丁","采购审批","尾部采购明细","仓库编号需要六位数字","页尾校验失败",
+    "POST /api/catalog 200","POST /api/counts 200","POST /api/stock 422 编号无效"]) assert.ok(diagnostic.includes(evidence), diagnostic);
+  assert.doesNotMatch(diagnostic, /SENTINEL|discarded|不可见诊断|private=/);
+  assert.deepEqual(await runBrowserCheck(job, gateway, options), result(job, 1, "missing"));
+});
+
+test("sensitive field values and credentials in page errors stay out of diagnostics", async () => {
+  const field = work('<label>密码<input type="password" value="SENSITIVE_CURRENT"></label>', [value("密码", "SENSITIVE_EXPECTED")]);
+  const failed = await runBrowserCheck(field, null, { ...options, diagnostics: true });
+  assert.equal(failed.reason, "assertion");
+  assert.match(failed.diagnostic, /敏感字段/);
+  assert.doesNotMatch(failed.diagnostic, /SENSITIVE/);
+  const script = work('<script>console.error("无法保存 Authorization: Bearer SENSITIVE_TOKEN /api/orders?private=SENSITIVE_QUERY")</script>', [layout]);
+  const error = await runBrowserCheck(script, null, { ...options, diagnostics: true });
+  assert.equal(error.reason, "runtime");
+  assert.match(error.diagnostic, /无法保存/);
+  assert.doesNotMatch(error.diagnostic, /SENSITIVE/);
+});
+
+test("a prepared Chromium is single use and the start callback runs before project backend work", async () => {
+  const { chromium } = await import("playwright-core");
+  const preparedBrowser = await chromium.launch({ channel: options.channel, executablePath: options.executablePath, chromiumSandbox: true });
+  const events = [];
+  const job = work('<output></output><script>fetch("/api/ping").then(()=>document.querySelector("output").textContent="就绪")</script>',
+    [text("就绪")], { backend: true });
+  const receipt = await runBrowserCheck(job, async () => { events.push("backend"); return { status: 200, body: null }; }, {
+    ...options, preparedBrowser, onPageStart: async () => { await sleep(30); events.push("started"); },
+    onChromiumFailure: () => events.push("setup-failed"),
+  });
+  assert.deepEqual(receipt, result(job, 1));
+  assert.deepEqual(events, ["started", "backend"]);
+  assert.equal(preparedBrowser.isConnected(), false);
+});
+
+test("proven page setup failure signals once before project work and stays unavailable", async () => {
+  const events = [];
+  const listeners = {};
+  const preparedBrowser = {
+    on(event, listener) { listeners[event] = listener; },
+    async newContext() { void listeners.disconnected(); throw Error("failed to create browser context"); },
+    async close() { events.push("closed"); },
+  };
+  const job = work("<p>就绪</p>", [text("就绪")]);
+  const receipt = await runBrowserCheck(job, null, {
+    ...options, preparedBrowser, onPageStart: () => events.push("started"), onChromiumFailure: () => events.push("setup-failed"),
+  });
+  assert.deepEqual(receipt, result(job, 0, "runtime", "unavailable"));
+  assert.deepEqual(events, ["setup-failed", "closed"]);
+});
+
+test("private diagnostics include every fitting invalid field and count omitted alerts on a dense page", async () => {
+  const fields = Array.from({length: 6}, (_, i) => '<label>单据字段' + i + '<input required></label>').join("");
+  const alerts = Array.from({length: 70}, (_, i) => '<p role="alert">第' + i + '条提醒，' +
+    '订单仍缺少填写完整的项目记录'.repeat(2) + '</p>').join("");
+  const job = work('<main><h1>订单</h1>' + fields + alerts + '</main>', [text("不存在的库存总额")]);
+  const { diagnostic, ...receipt } = await runBrowserCheck(job, null, { ...options, diagnostics: true });
+  assert.deepEqual(receipt, result(job, 0, "assertion"));
+  assert.ok(diagnostic.length > 600 && diagnostic.length <= 1600, diagnostic);
+  for (let i = 0; i < 6; i++) assert.ok(diagnostic.includes('单据字段' + i), diagnostic);
+  assert.match(diagnostic, /第0条提醒/);
+  assert.match(diagnostic, /第69条提醒/);
+  const alertsSection = diagnostic.split("页面提示 ")[1].split("；")[0];
+  const omitted = Number(alertsSection.match(/（另有 (\d+) 项）/)?.[1]);
+  assert.equal(omitted + (alertsSection.match(/第\d+条提醒/g) || []).length, 70);
+});
+
+test("missing-action diagnostics list controls beyond the first fourteen when their names fit", async () => {
+  const names = Array.from({length: 22}, (_, i) => "选项" + String(i + 1).padStart(2, "0"));
+  const job = work(names.map(name => "<button>" + name + "</button>").join(""), [click("未登记"), layout]);
+  const { diagnostic, ...receipt } = await runBrowserCheck(job, null, { ...options, diagnostics: true });
+  assert.deepEqual(receipt, result(job, 0, "missing"));
+  const controls = diagnostic.split("可见控件 ")[1].split("；")[0];
+  for (const name of names) assert.ok(controls.includes(name), name);
 });

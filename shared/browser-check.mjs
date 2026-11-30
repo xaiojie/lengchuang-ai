@@ -2,7 +2,11 @@ export const BROWSER_VIEWPORTS = Object.freeze(["desktop", "mobile"]);
 export const BROWSER_ACTIONS = Object.freeze(["click", "fill", "select", "expectText", "expectValue", "reload", "layout"]);
 export const BROWSER_REASONS = Object.freeze(["missing", "ambiguous", "interaction", "assertion", "overflow", "navigation", "runtime", "timeout"]);
 export const MAX_BROWSER_STEPS = 20;
-export const MAX_BROWSER_DIAGNOSTIC = 600;
+export const MAX_BROWSER_DIAGNOSTIC = 1600;
+// A JSON encoder may escape every UTF-16 code unit as six ASCII bytes.
+export const MAX_PRIVATE_BROWSER_RECEIPT_BYTES = 6 * MAX_BROWSER_DIAGNOSTIC + 1024;
+// Includes a 7 s margin over the private service's 123 s aggregate deadline.
+export const BROWSER_GATEWAY_TIMEOUT_MS = 130_000;
 
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);

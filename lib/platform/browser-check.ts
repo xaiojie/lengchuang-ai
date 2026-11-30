@@ -1,7 +1,8 @@
 import { request as socketRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { publishedDocument } from "@/components/studio/preview";
-import { parseBrowserResult, parseBrowserScenario, type BrowserResult, type BrowserScenario } from "@/shared/browser-check.mjs";
+import { BROWSER_GATEWAY_TIMEOUT_MS, MAX_PRIVATE_BROWSER_RECEIPT_BYTES, parseBrowserResult, parseBrowserScenario,
+  type BrowserResult, type BrowserScenario } from "@/shared/browser-check.mjs";
 import { MAX_SOURCE_BYTES } from "@/shared/web-bundle.mjs";
 import { ApiError, reply } from "./http";
 import { submittedBundle, renderBundle } from "./version-source";
@@ -10,7 +11,6 @@ const busy = () => new ApiError(429, "浏览器检查名额正在使用，请稍
 const unavailable = () => new ApiError(503, "浏览器检查服务未能提供完整回执，本次结果未知。");
 const timedOut = () => new ApiError(504, "浏览器检查等待超时，本次结果未知。");
 const stopped = () => new ApiError(409, "这个生成任务已经停止。");
-const deadlineMs = 130_000;
 
 // These slots are independent of published app traffic. Projects belonging to
 // the same account share one slot even if they were created by different visitors.
@@ -37,7 +37,7 @@ async function withBrowserSlot<T>(tenant: string, run: () => Promise<T>) {
 }
 
 function submit(socketPath: string, input: Buffer, scenario: BrowserScenario, signal: AbortSignal, diagnostics: boolean): Promise<BrowserResult> {
-  const maxReplyBytes = diagnostics ? 4096 : 2048;
+  const maxReplyBytes = diagnostics ? MAX_PRIVATE_BROWSER_RECEIPT_BYTES : 2048;
   // A lost reply is ambiguous. Each admitted scenario gets exactly one request.
   return new Promise((resolve, reject) => {
     const request = socketRequest({ socketPath, path: "/check", method: "POST", agent: false, signal,
@@ -80,7 +80,7 @@ async function whileJobRuns<T>(requestSignal: AbortSignal, isRunning: () => Prom
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const onDisconnect = () => lifetime.abort(stopped());
-  const timer = setTimeout(() => lifetime.abort(timedOut()), deadlineMs);
+  const timer = setTimeout(() => lifetime.abort(timedOut()), BROWSER_GATEWAY_TIMEOUT_MS);
   const interrupted = new Promise<never>((_, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });

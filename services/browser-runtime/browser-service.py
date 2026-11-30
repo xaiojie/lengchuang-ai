@@ -4,6 +4,7 @@ import fcntl
 from functools import partial
 import os
 from pathlib import Path
+import signal
 import stat
 import struct
 
@@ -15,7 +16,9 @@ APP_SOCKET = "/run/app/executor.sock"
 READY = b"LC-BROWSER-1\n"
 MAX_ENVELOPE = 8 * 1024 * 1024
 MAX_CALLBACKS = 40
-MAX_DIAGNOSTIC = 600
+MAX_DIAGNOSTIC = 1600
+BOOT_TIMEOUT = 30
+SETUP_TIMEOUT = 12
 DEADLINE = 123
 REASONS = {"missing", "ambiguous", "interaction", "assertion", "overflow", "navigation", "runtime", "timeout"}
 
@@ -52,9 +55,11 @@ def receipt(raw, work, diagnostics=False):
                 raise Fault(502)
             fixed["reason"] = raw["reason"]
         if diagnostics and fixed["code"] == "browser" and isinstance(raw.get("diagnostic"), str):
-            text = raw["diagnostic"].strip()
-            if text and len(text) <= MAX_DIAGNOSTIC and not any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in text):
-                fixed["diagnostic"] = text
+            text = raw["diagnostic"]
+            if (text.strip() and len(text) <= MAX_DIAGNOSTIC and
+                    not any(ord(ch) < 32 or 127 <= ord(ch) <= 159 or 0xD800 <= ord(ch) <= 0xDFFF for ch in text) and
+                    len(text.encode("utf-16-le")) <= 2 * MAX_DIAGNOSTIC):
+                fixed["diagnostic"] = text.strip()
     return fixed
 
 
@@ -99,7 +104,11 @@ async def app_request(work, state, request):
         await asyncio.sleep(.3 * (attempt + 1))
 
 
-async def verify(work, diagnostics=False):
+class FreshVMRequired(Exception):
+    """The guest has not been allowed to load the document or execute a backend callback."""
+
+
+async def boot():
     # No mutable disk, network device, persistent profile or guest-facing host filesystem.
     args = qemu_args("448M") + [
         "-drive", f"if=none,id=os,format=raw,readonly=on,file={ASSETS / 'browser.squashfs'}",
@@ -108,62 +117,180 @@ async def verify(work, diagnostics=False):
     launch = asyncio.create_task(asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         cwd="/tmp", env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "LANG": "C"},
-        preexec_fn=partial(child_limits, DEADLINE), start_new_session=True,
+        preexec_fn=partial(child_limits, DEADLINE + BOOT_TIMEOUT), start_new_session=True,
     ))
-    proc = None
     try:
-        proc = await asyncio.shield(launch)
-        async with asyncio.timeout(18):
-            if await proc.stdout.readexactly(len(READY)) != READY:
-                raise Fault(503)
-        await send_packet(proc, {"document": work["document"], "backend": work["bundle"] is not None,
-                                 "viewport": work["viewport"], "steps": work["steps"],
-                                 **({"diagnostics": True} if diagnostics else {})})
-        state, infra_error = {}, False
-        for count in range(MAX_CALLBACKS + 1):
-            size, = struct.unpack("!I", await proc.stdout.readexactly(4))
-            if not 0 < size <= BODY_LIMIT * 2:
-                raise Fault(502)
-            packet = parse(await proc.stdout.readexactly(size))
-            if isinstance(packet, dict) and set(packet) == {"result"}:
-                result = receipt(packet["result"], work, diagnostics)
-                if infra_error and result["code"] != "unavailable":
-                    raise Fault(503)
-                return result
-            if count == MAX_CALLBACKS or not isinstance(packet, dict) or set(packet) != {"backend"}:
-                raise Fault(502)
-            try:
-                response = await app_request(work, state, packet["backend"])
-            except (Fault, OSError, TimeoutError, ValueError, asyncio.IncompleteReadError):
-                infra_error = True
-                await send_packet(proc, {"error": "unavailable"})
-                continue
-            if response["status"] < 300 and packet["backend"]["method"] not in ("GET", "HEAD") and "state" in response:
-                state = response["state"]
-            await send_packet(proc, {"reply": {"status": response["status"], "body": response["body"]}})
-    finally:
-        if proc is None:
+        async with asyncio.timeout(BOOT_TIMEOUT):
             proc = await asyncio.shield(launch)
-        await retire(proc)
+            if await proc.stdout.readexactly(len(READY)) != READY:
+                raise FreshVMRequired()
+            # Freeze the pristine guest until handoff. Idle wall time consumes no VM CPU quota.
+            proc.send_signal(signal.SIGSTOP)
+            return proc
+    except BaseException:
+        # Subprocess creation can race shutdown. Join creation before attempting to reap it.
+        await reap(launch, cancel=False)
+        raise
+
+
+async def read_packet(proc):
+    size, = struct.unpack("!I", await proc.stdout.readexactly(4))
+    if not 0 < size <= BODY_LIMIT * 2:
+        raise Fault(502)
+    payload = await proc.stdout.readexactly(size)
+    try:
+        return parse(payload)
+    except (ValueError, RecursionError):
+        raise Fault(502) from None
+
+
+async def verify(proc, work, diagnostics=False):
+    try:
+        async with asyncio.timeout(SETUP_TIMEOUT):
+            proc.send_signal(signal.SIGCONT)
+            await send_packet(proc, {"document": work["document"], "backend": work["bundle"] is not None,
+                                     "viewport": work["viewport"], "steps": work["steps"],
+                                     **({"diagnostics": True} if diagnostics else {})})
+            first = await read_packet(proc)
+    except (TimeoutError, OSError, asyncio.IncompleteReadError) as err:
+        raise FreshVMRequired() from err
+    if first == {"infrastructure": "chromium"}:
+        raise FreshVMRequired()
+    if isinstance(first, dict) and set(first) == {"result"}:
+        result = receipt(first["result"], work, diagnostics)
+        if result["ok"] or result["passed"]:
+            raise Fault(502)
+        return result
+    if not isinstance(first, dict) or set(first) != {"start"} or first["start"] is not True:
+        raise Fault(502)
+    # Sending this ACK is the irrevocable handoff. Even a partial/lost write can mean the
+    # page executed, so nothing below this point can cause an entire scenario to be replayed.
+    await send_packet(proc, {"start": True})
+    state, infra_error = {}, False
+    for count in range(MAX_CALLBACKS + 1):
+        packet = await read_packet(proc)
+        if isinstance(packet, dict) and set(packet) == {"result"}:
+            result = receipt(packet["result"], work, diagnostics)
+            if infra_error and result["code"] != "unavailable":
+                raise Fault(503)
+            return result
+        if count == MAX_CALLBACKS or not isinstance(packet, dict) or set(packet) != {"backend"}:
+            raise Fault(502)
+        try:
+            response = await app_request(work, state, packet["backend"])
+        except (Fault, OSError, TimeoutError, ValueError, asyncio.IncompleteReadError):
+            infra_error = True
+            await send_packet(proc, {"error": "unavailable"})
+            continue
+        if response["status"] < 300 and packet["backend"]["method"] not in ("GET", "HEAD") and "state" in response:
+            state = response["state"]
+        await send_packet(proc, {"reply": {"status": response["status"], "body": response["body"]}})
+
+
+async def discard(owner, cancel):
+    if cancel:
+        owner.cancel()
+    await asyncio.gather(owner, return_exceptions=True)
+    if not owner.cancelled() and owner.exception() is None:
+        await retire(owner.result())
+
+
+async def reap(owner, *, cancel=True):
+    # Neither a timeout nor a simultaneous client/server disconnect may interrupt retirement.
+    cleanup = asyncio.create_task(discard(owner, cancel))
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
+    cleanup.result()
+    if cancelled:
+        raise asyncio.CancelledError()
 
 
 class Verifier:
     def __init__(self):
         self.running = False
-        self.connections = 0
+        self.connections = set()
+        self.standby = None
+        self.watcher = None
+        self.first_ready = asyncio.Event()
+        self.restart_delay = 1
+        self.closing = False
+
+    def replenish(self):
+        if self.closing:
+            return
+        self.standby = asyncio.create_task(boot())
+        self.watcher = asyncio.create_task(self.watch_idle(self.standby))
+
+    async def watch_idle(self, owner):
+        try:
+            proc = await asyncio.shield(owner)
+            self.first_ready.set()
+            self.restart_delay = 1
+            await proc.wait()
+            proc.stdin.close()
+        except (OSError, RuntimeError, TimeoutError, FreshVMRequired, asyncio.IncompleteReadError):
+            print('{"service":"cloud-browser","event":"standby_boot_failed"}', flush=True)
+        # Avoid a tight restart loop on a broken host. A request may claim this boot in the meantime.
+        delay = self.restart_delay
+        self.restart_delay = min(delay * 2, 30)
+        await asyncio.sleep(delay)
+        if self.standby is owner:
+            self.replenish()
+
+    def claim(self):
+        # A boot in progress and an already-ready VM both have exactly one owner.
+        owner, self.standby = self.standby, None
+        if self.watcher:
+            self.watcher.cancel()
+            self.watcher = None
+        return owner if owner is not None else asyncio.create_task(boot())
 
     async def run(self, work, diagnostics=False):
         try:
             async with asyncio.timeout(DEADLINE):
-                return await verify(work, diagnostics)
+                for attempt in range(2):
+                    owner = self.claim()
+                    try:
+                        try:
+                            proc = await asyncio.shield(owner)
+                        except (OSError, RuntimeError, TimeoutError, asyncio.IncompleteReadError) as err:
+                            raise FreshVMRequired() from err
+                        return await verify(proc, work, diagnostics)
+                    except FreshVMRequired:
+                        if attempt:
+                            raise Fault(503) from None
+                    finally:
+                        await reap(owner)
         except TimeoutError:
             raise Fault(504) from None
+        finally:
+            self.replenish()
+
+    async def close(self):
+        self.closing = True
+        handlers = tuple(self.connections)
+        for handler in handlers:
+            handler.cancel()
+        if self.watcher:
+            self.watcher.cancel()
+            await asyncio.gather(self.watcher, return_exceptions=True)
+        if self.standby is not None:
+            await reap(self.standby)
+            self.standby = None
+        await asyncio.gather(*handlers, return_exceptions=True)
 
     async def accept(self, reader, writer):
-        self.connections += 1
+        handler = asyncio.current_task()
+        self.connections.add(handler)
         job = watch = None
         try:
-            if self.connections > 2:
+            if self.closing:
+                raise Fault(503)
+            if len(self.connections) > 2:
                 raise Fault(429)
             raw_body, headers = await read_request(reader, path=b"/check", limit=MAX_ENVELOPE, with_headers=True)
             diagnostics = headers.get(b"x-lc-diagnostics") == b"1"
@@ -188,11 +315,13 @@ class Verifier:
             waiting = [t for t in (watch, job) if t]
             for task in waiting:
                 task.cancel()
-            await asyncio.gather(*waiting, return_exceptions=True)
-            if job is not None:
-                self.running = False
-            self.connections -= 1
-            writer.close()
+            try:
+                await asyncio.gather(*waiting, return_exceptions=True)
+            finally:
+                if job is not None:
+                    self.running = False
+                self.connections.discard(handler)
+                writer.close()
 
 
 async def main():
@@ -205,11 +334,27 @@ async def main():
         SOCKET.unlink()
     os.umask(0o117)
     service = Verifier()
-    server = await asyncio.start_unix_server(service.accept, str(SOCKET), limit=8192, backlog=2)
-    os.chmod(SOCKET, 0o660)
-    print('{"service":"cloud-browser","slots":1,"mode":"cold-vm"}', flush=True)
-    async with server:
-        await server.serve_forever()
+    main_task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, main_task.cancel)
+    service.replenish()
+    server = None
+    try:
+        await service.first_ready.wait()
+        server = await asyncio.start_unix_server(service.accept, str(SOCKET), limit=8192, backlog=2)
+        os.chmod(SOCKET, 0o660)
+        print('{"service":"cloud-browser","slots":1,"mode":"warm-vm"}', flush=True)
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if server:
+            server.close()
+        await service.close()
+        if server:
+            await server.wait_closed()
+        SOCKET.unlink(missing_ok=True)
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 if __name__ == "__main__":

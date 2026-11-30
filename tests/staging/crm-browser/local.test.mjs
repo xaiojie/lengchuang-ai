@@ -131,7 +131,7 @@ test("the staging model repairs only the observed CRM mobile failure and deliver
   const endpoint = "http://127.0.0.1:" + gatewayPort;
   child = spawn(process.execPath, [fileURLToPath(new URL("../../../services/harness/start.mjs", import.meta.url))], {
     env: { LANG: "en_US.UTF-8", PATH: process.env.PATH, HOME: join(scratch, "home"), NARB_DISABLE_NATIVE_CACHE: "1",
-      DSH_TELEMETRY_MODE: "DISABLED", DSH_HOME: join(scratch, "state"), LC_WORKSPACE: join(scratch, "workspace"),
+      LC_AGENT_ENGINE: "dsh", DSH_TELEMETRY_MODE: "DISABLED", DSH_HOME: join(scratch, "state"), LC_WORKSPACE: join(scratch, "workspace"),
       LC_PROJECT_ID: id, LC_PROJECT_TOKEN: token, LC_PORT: String(port), LC_PUBLIC_ORIGIN: origin,
       LC_PLATFORM_ORIGIN: endpoint, DEEPSEEK_BASE_URL: endpoint },
     stdio: "ignore",

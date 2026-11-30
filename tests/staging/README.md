@@ -49,6 +49,8 @@ APP_BASE_URL=http://127.0.0.1:18754 PLAYWRIGHT_CHANNEL=chrome LC_STAGE_SCREENSHO
 
 使用 Python 3.11 或更新版本运行 `python3 -B tests/staging/browser-backend-retry.py`，可用临时 socket 验证检查服务的冷启动重试。测试覆盖连续不可用、用同一份临时状态重试、作品自己的 HTTP 503、连接丢失与超时。
 
+用同一版本的 Python 运行 `python3 -B tests/staging/browser-standby.py`，可通过受控子进程验证空白实例接管、销毁和补位、并发请求、首次导航前的换机重试以及服务退出。上面的 `browser-vm.mjs` 在真实 KVM 上检验业务交互，同时核对长页面底部的报错与原生表单校验是否到达生成器的私有回执。
+
 ## VM 隔离生成器
 
 ### 在 Linux 宿主检查启动、认证和回收

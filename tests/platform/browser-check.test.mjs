@@ -289,10 +289,29 @@ test("private diagnostics need an active turn and explicit header; the old wire 
   assert.deepEqual(f.calls[0].body, f.calls[1].body);
   assert.equal(f.calls[0].headers["x-lc-diagnostics"], undefined);
   assert.equal(f.calls[1].headers["x-lc-diagnostics"], "1");
+  const long = "表单验证".repeat(400);
+  const requestPrivate = () => {
+    const request = f.request(actor);
+    request.headers.set("x-lingchuang-diagnostics", "1");
+    return f.route(actor, request);
+  };
+  for (const text of [long, long + "多"]) {
+    f.serve((_call, res) => {
+      // Split the payload as well as testing optional JSON unicode escaping.
+      const raw = JSON.stringify({ ...failure, diagnostic: text }).replace(/[\u3000-\uffff]/g, ch =>
+        "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+      res.write(raw.slice(0, 3000)); res.end(raw.slice(3000));
+    });
+    const response = await requestPrivate();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), text === long ? { ...failure, diagnostic: long } : failure);
+  }
+  f.serve((_call, res) => { res.write(" ".repeat(13 * 1024)); res.end(JSON.stringify(failure)); });
+  assert.equal((await requestPrivate()).status, 503);
   const unauthorized = f.request(actor, scenario, { token: "invalid" });
   unauthorized.headers.set("x-lingchuang-diagnostics", "1");
   assert.equal((await f.route(actor, unauthorized)).status, 403);
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 5);
 });
 
 test("private API diagnostics report the actual response and failed JSON field; legacy receipts stay exact", async t => {

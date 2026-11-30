@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { guardTool } from "./access.mjs";
-import { runAppCheck } from "./check-app.mjs";
+import { describeCheck, runAppCheck } from "./check-app.mjs";
 import { isolatedUnits } from "./isolated-units.mjs";
 import { sourceDigest } from "./source.mjs";
 
@@ -171,6 +171,11 @@ test("browser checks send the captured static or full-stack source to the bound 
   const bundle = { format: "lengchuang.web.v1", runtime: "python", files: { "index.html": html, "lengchuang.json": manifest, "server.py": backend } };
   assert.deepEqual(requests[1].payload, { ...mobile, bundle });
   assert.equal(digests.at(-1), sourceDigest(html, bundle));
+  const diagnostic = "表单验证".repeat(399) + "底部错误";
+  reply = { ...reply, diagnostic };
+  const privateResult = await runAppCheck(mobile, { ...context, diagnostics: true });
+  assert.equal(privateResult.diagnostic, diagnostic);
+  assert.ok(describeCheck("browser", privateResult).endsWith(diagnostic));
   for (const malformed of [
     null, { ...valid, viewport: "mobile" }, { ...valid, total: 4, passed: 4 }, { ...valid, passed: 4 },
     { ...valid, ok: false }, { ...valid, code: "browser" }, { ...valid, reason: "assertion" },

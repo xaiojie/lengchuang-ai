@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
-import { BROWSER_ACTIONS, BROWSER_VIEWPORTS, parseBrowserResult, parseBrowserScenario } from "../../shared/browser-check.mjs";
+import { BROWSER_ACTIONS, BROWSER_GATEWAY_TIMEOUT_MS, BROWSER_VIEWPORTS, MAX_PRIVATE_BROWSER_RECEIPT_BYTES,
+  parseBrowserResult, parseBrowserScenario } from "../../shared/browser-check.mjs";
 import { buildCompletionResult } from "./source.mjs";
 
 const modelDetails = {
@@ -49,15 +50,18 @@ function parseSources(files, signal) {
   });
 }
 
-async function readReceipt(response) {
+// Leave time for the gateway to receive the source and forward the measured result.
+const browserRequestMs = BROWSER_GATEWAY_TIMEOUT_MS + 20_000;
+
+async function readReceipt(response, maxBytes) {
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.byteLength;
-    if (size > 4096) throw Error("Invalid check receipt");
+    if (size > maxBytes) throw Error("Invalid check receipt");
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)));
 }
 
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
@@ -117,7 +121,7 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   try {
     // Only the unit configuration supplies the transport destination and credentials.
     const response = await fetch(endpoint, {
-      method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(browser ? 150_000 : 80_000)]),
+      method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(browser ? browserRequestMs : 80_000)]),
       headers: {
         Authorization: "Bearer " + token, "Content-Type": "application/json", "x-lingchuang-turn": messageId,
         ...(diagnostics && { "x-lingchuang-diagnostics": "1" }),
@@ -130,7 +134,7 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
       if (response.status === 400) return browser ? unavailable("browserInput") : failed("cases", "input");
       return unavailable();
     }
-    const result = await readReceipt(response);
+    const result = await readReceipt(response, browser && diagnostics ? MAX_PRIVATE_BROWSER_RECEIPT_BYTES : 4096);
     if (browser) {
       const receipt = parseBrowserResult(result, scenario, { allowDiagnostic: diagnostics });
       if (!receipt || (!response.ok && receipt.code !== "unavailable")) return unavailable();
@@ -194,11 +198,11 @@ export async function registerAppChecks(ctx, inbox) {
       steps: { type: "array", description: "Browser mode only. Provide 1–20 ordered steps using synthetic data. Include expectText, expectValue or layout. reload and layout take no arguments. layout checks horizontal overflow.",
         items: { type: "object", additionalProperties: false, properties: {
           action: { type: "string", required: true, enum: BROWSER_ACTIONS },
-          target: { type: "string", description: "Exact visible control name for click, exact field label for fill/select/expectValue, or exact visible text for expectText. Maximum 120 characters." },
+          target: { type: "string", description: "For click, use the name of a visible interactive control. For fill/select/expectValue use its label. expectText prefers exact visible text, then a substring of normalized visible text. Maximum 120 characters." },
           value: { type: "string", description: "Only fill, select and expectValue take a value. Use the visible option label for select and the actual field value for expectValue. Maximum 240 characters." },
         } } },
     },
-    timeoutMs: 155_000,
+    timeoutMs: browserRequestMs + 5000,
     output: { schema: { type: "object", additionalProperties: true }, render: (args, result) => [{ type: "text", text: describeCheck(args.mode, result) }] },
     async execute(args, execution) {
       const turn = inbox.current;

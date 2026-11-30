@@ -68,6 +68,16 @@ class BrowserBackendTest(unittest.IsolatedAsyncioTestCase):
 
 
 class DiagnosticTransportTest(unittest.IsolatedAsyncioTestCase):
+    def test_private_diagnostic_limit_matches_browser_utf16_units(self):
+        work = {"viewport": "mobile", "steps": [{"action": "layout"}]}
+        failure = {"ok": False, "code": "browser", "viewport": "mobile", "reason": "overflow", "passed": 0, "total": 1}
+        for text in ("汉" * 1600, "📱" * 800):
+            payload = {**failure, "diagnostic": text}
+            self.assertEqual(browser.receipt(payload, work, True), payload)
+            self.assertEqual(browser.receipt(payload, work), failure)
+        for invalid in ("汉" * 1601, "📱" * 801, "x\ud800", "\nprivate"):
+            self.assertEqual(browser.receipt({**failure, "diagnostic": invalid}, work, True), failure)
+
     async def test_only_the_opt_in_header_opens_private_browser_diagnostics(self):
         directory = self.enterContext(TemporaryDirectory(dir="/tmp"))
         address = str(Path(directory) / "browser.sock")
@@ -80,8 +90,9 @@ class DiagnosticTransportTest(unittest.IsolatedAsyncioTestCase):
             recorded.append(diagnostics)
             return browser.receipt({**failure, "diagnostic": "#results 520px"}, work, diagnostics)
 
-        self.enterContext(patch.object(browser, "verify", guest))
-        server = await asyncio.start_unix_server(browser.Verifier().accept, address)
+        service = browser.Verifier()
+        self.enterContext(patch.object(service, "run", guest))
+        server = await asyncio.start_unix_server(service.accept, address)
         await self.enterAsyncContext(server)
 
         async def check(payload, header):

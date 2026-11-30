@@ -98,6 +98,24 @@ try {
   await verify("手机发现横向溢出", fixedWidth, "mobile", layoutSteps, { passed: 1, reason: "overflow" });
   await verify("手机自适应宽度修复", width("min(740px, 100%)"), "mobile", layoutSteps);
 
+  const formJob = gateway.job();
+  const form = {
+    mode: "browser", viewport: "mobile", html:
+      '<main><h1>登记</h1><p>票价 <span>¥</span><span>129</span><span>元</span></p>' +
+      '<p>' + '报名说明 '.repeat(180) + '</p><form><label>联系电话<input required></label>' +
+      '<button>登记</button></form><p role="alert">请补全报名资料</p></main>',
+    steps:[text("129元"),click("登记"),text("报名成功"),layout],
+  };
+  const privateRequest = gateway.request(formJob, form);
+  privateRequest.headers.set("x-lingchuang-diagnostics", "1");
+  const failure = await gateway.route(formJob, privateRequest);
+  assert.equal(failure.status, 200);
+  const receipt = await failure.json();
+  assert.deepEqual([receipt.code,receipt.reason,receipt.passed,receipt.total], ["browser","assertion",2,4]);
+  for (const marker of ["联系电话","请补全报名资料","报名成功"]) assert.ok(receipt.diagnostic?.includes(marker), marker);
+  assert.ok(receipt.diagnostic.length <= 1600);
+  checked++;
+
   assert.ok(gateway.accessed.every(sql => /^\s*SELECT\b/i.test(sql) && !/app_states|app_requests|publications|versions/i.test(sql)));
   assert.equal(gateway.db.prepare("SELECT COUNT(*) AS n FROM app_states").get().n, 2);
   assert.equal(gateway.db.prepare("SELECT COUNT(*) AS n FROM app_requests").get().n, 1);

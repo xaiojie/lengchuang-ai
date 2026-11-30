@@ -77,9 +77,10 @@ start_service() {
         --tmpfs /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777 --log-opt max-size=1m --log-opt max-file=2 \
         --mount "type=bind,source=$root/socket,target=/run/lc" \
         --mount "type=bind,source=$app,target=/run/app,readonly" "$image"
-    for _ in {1..35}; do
+    # The ready event includes Chromium. Allow time for recovery from one failed cold boot.
+    for _ in {1..70}; do
         [[ $(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$name") = 'true 0' ]] || return 1
-        if [[ -S "$root/socket/browser.sock" ]] && docker logs "$name" 2>/dev/null | grep -q '"mode":"cold-vm"'; then
+        if [[ -S "$root/socket/browser.sock" ]] && docker logs "$name" 2>/dev/null | grep -q '"mode":"warm-vm"'; then
             smoke; return
         fi
         sleep 1
