@@ -3,8 +3,9 @@ import { validateSourcePath } from "../../shared/web-bundle.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const invalid = () => Error("模型返回了无效或不完整的结果，请重试。");
-const interrupted = () => Object.assign(Error("模型连接意外中断。"), { transient: true });
+const invalid = (reason = "protocol", recoverable = false) =>
+  Object.assign(Error("模型返回了无效或不完整的结果，请重试。"), { reason: "parse_" + reason, recoverable });
+const interrupted = () => Object.assign(Error("模型连接意外中断。"), { transient: true, reason: "stream_interrupted" });
 const maxResponseBytes = 8 * 1024 * 1024;
 const byteSize = value => Buffer.byteLength(JSON.stringify(value));
 
@@ -128,29 +129,34 @@ function mergeUsage(usage, data, anthropic) {
 
 // Only complete messages can leave the adapter. Each retry builds a fresh collector.
 function normalize(assistant, stopReason, usage, anthropic) {
-  if (!assistant || assistant.role !== "assistant" || !(anthropic ? ["end_turn", "tool_use", "stop_sequence"] :
-    ["stop", "end", "tool_calls"]).includes(stopReason)) throw invalid();
+  if (!assistant || assistant.role !== "assistant") throw invalid("missing_assistant");
+  const truncated = anthropic ? stopReason === "max_tokens" : stopReason === "length";
+  if (truncated) throw invalid("truncated_" + stopReason, true);
+  if (!(anthropic ? ["end_turn", "tool_use", "stop_sequence"] : ["stop", "end", "tool_calls"]).includes(stopReason))
+    throw invalid("stop_reason_" + String(stopReason));
   let toolCalls, text, wire;
   if (anthropic) {
     if (!Array.isArray(assistant.content) || !assistant.content.every(block => {
       if (!object(block)) return false;
       if (block.type === "text") return typeof block.text === "string";
       if (block.type === "thinking") return typeof block.thinking === "string" &&
-        (block.signature === undefined || typeof block.signature === "string");
+        (block.signature == null || typeof block.signature === "string");
       if (block.type === "redacted_thinking") return typeof block.data === "string";
       return block.type === "tool_use";
-    })) throw invalid();
-    toolCalls = assistant.content.filter(b => b.type === "tool_use").map(({ id, name, input }) => ({ id, name, input }));
-    text = assistant.content.filter(b => b.type === "text").map(b => b.text).join("");
-    wire = { role: "assistant", content: assistant.content };
+    })) throw invalid("anthropic_blocks");
+    const blocks = assistant.content.map(block => block.type === "thinking" && block.signature === null
+      ? { type: "thinking", thinking: block.thinking } : block);
+    toolCalls = blocks.filter(b => b.type === "tool_use").map(({ id, name, input }) => ({ id, name, input }));
+    text = blocks.filter(b => b.type === "text").map(b => b.text).join("");
+    wire = { role: "assistant", content: blocks };
   } else {
-    if (assistant.content != null && typeof assistant.content !== "string") throw invalid();
-    if (assistant.tool_calls != null && !Array.isArray(assistant.tool_calls)) throw invalid();
+    if (assistant.content != null && typeof assistant.content !== "string") throw invalid("chat_content");
+    if (assistant.tool_calls != null && !Array.isArray(assistant.tool_calls)) throw invalid("chat_tool_calls");
     const calls = assistant.tool_calls ?? [];
     toolCalls = calls.map(c => {
-      if (c.type !== "function" || typeof c.function?.arguments !== "string") throw invalid();
+      if (c.type !== "function" || typeof c.function?.arguments !== "string") throw invalid("chat_tool_shape");
       let input;
-      try { input = JSON.parse(c.function.arguments); } catch { throw invalid(); }
+      try { input = JSON.parse(c.function.arguments); } catch { throw invalid("tool_json", true); }
       return { id: c.id, name: c.function.name, input };
     });
     text = assistant.content ?? "";
@@ -160,9 +166,11 @@ function normalize(assistant, stopReason, usage, anthropic) {
       ...(typeof assistant.reasoning_content === "string" && { reasoning_content: assistant.reasoning_content }) };
   }
   if (toolCalls.length > 64 || toolCalls.some(c => typeof c.id !== "string" || !c.id || c.id.length > 256 ||
-      typeof c.name !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(c.name) || !object(c.input)) ||
-      new Set(toolCalls.map(c => c.id)).size !== toolCalls.length ||
-      (["tool_calls", "tool_use"].includes(stopReason) && !toolCalls.length) || (!text && !toolCalls.length)) throw invalid();
+      typeof c.name !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(c.name) || !object(c.input)))
+    throw invalid("tool_call_invalid", true);
+  if (new Set(toolCalls.map(c => c.id)).size !== toolCalls.length) throw invalid("duplicate_tool_id");
+  if ((["tool_calls", "tool_use"].includes(stopReason) && !toolCalls.length) || (!text && !toolCalls.length))
+    throw invalid("empty_response", true);
   return { assistant: wire, toolCalls, text, usage, stopReason };
 }
 
@@ -179,13 +187,17 @@ function collector(anthropic) {
         break;
       case "content_block_start": {
         const i = index(data.index), block = data.content_block;
-        if (!started || slots.has(i) || !object(block) || !["text","tool_use","thinking","redacted_thinking"].includes(block.type)) throw invalid();
-        slots.set(i, { block: { ...block }, json: "" }); active.add(i);
+        if (!started || slots.has(i) || !object(block) || !["text","tool_use","thinking","redacted_thinking"].includes(block.type))
+          throw invalid("block_start_" + String(block?.type));
+        const normalized = { ...block };
+        if (normalized.type === "text" && normalized.text == null) normalized.text = "";
+        if (normalized.type === "thinking" && normalized.thinking == null) normalized.thinking = "";
+        slots.set(i, { block: normalized, json: "" }); active.add(i);
         break;
       }
       case "content_block_delta": {
         const i = index(data.index), delta = data.delta;
-        if (!active.has(i) || !object(delta)) throw invalid();
+        if (!active.has(i) || !object(delta)) throw invalid("delta_missing");
         const slot = slots.get(i), block = slot.block;
         if (block.type === "tool_use" && delta.type === "input_json_delta" && typeof delta.partial_json === "string")
           slot.json += delta.partial_json;
@@ -193,14 +205,14 @@ function collector(anthropic) {
         else if (block.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") block.thinking = (block.thinking ?? "") + delta.thinking;
         else if (block.type === "thinking" && delta.type === "signature_delta" && typeof delta.signature === "string")
           block.signature = (block.signature ?? "") + delta.signature;
-        else throw invalid();
+        else throw invalid("delta_" + block.type + "_" + String(delta.type));
         break;
       }
       case "content_block_stop": {
         const i = index(data.index);
-        if (!active.delete(i)) throw invalid();
+        if (!active.delete(i)) throw invalid("block_stop");
         const slot = slots.get(i);
-        if (slot.json) { try { slot.block.input = JSON.parse(slot.json); } catch { throw invalid(); } }
+        if (slot.json) { try { slot.block.input = JSON.parse(slot.json); } catch { throw invalid("tool_json", true); } }
         break;
       }
       case "message_delta":

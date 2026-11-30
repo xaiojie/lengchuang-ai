@@ -64,6 +64,10 @@ async function fixture(t) {
       const next = plan.shift();
       if (next === held) { res.on("close", () => closed.add(message)); return; }
       const item = typeof next === "function" ? next(body) : next;
+      if (item && typeof item === "object" && !Array.isArray(item) && typeof item.rawStream === "string") {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end(item.rawStream);
+        return;
+      }
       const use = Array.isArray(item), usage = { input_tokens:2, output_tokens:1 };
       const value = anthropic ? {role:"assistant",stop_reason:use?"tool_use":"end_turn",usage, content:use?
         item.map((c,i)=>({type:"tool_use",id:"call-"+i,name:c.name,input:c.input})):[{type:"text",text:item}]} :
@@ -449,4 +453,39 @@ test("an invalid browser scenario must be corrected before a changed page can be
   assert.deepEqual(observed, ["desktop", "mobile"]);
   assert.equal(receipt.state, "ready");
   assert.equal(receipt.activity.checks.at(-1).status, "done");
+});
+
+test("lc-agent recovers automatically from a truncated or malformed tool call without blaming quota", async t => {
+  const f = await fixture(t);
+  await f.boot();
+  let calls = 0;
+  const job = f.job([
+    () => {
+      calls++;
+      return {
+        rawStream: [
+          { type: "message_start", message: { role: "assistant", usage: { input_tokens: 10 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "bad_call", name: "write_files", input: {} } },
+          { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{\"files\":[{\"path\":\"index.html\",\"content\":\"truncated" } },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 100 } },
+          { type: "message_stop" },
+        ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+      };
+    },
+    body => {
+      calls++;
+      const last = body.messages.at(-1);
+      assert.equal(last.role, "user");
+      assert.match(JSON.stringify(last.content), /截断|拆分/);
+      return [write("<h1>恢复后页面</h1>"), source, ...screens];
+    },
+    "已分批写入并完成检查。",
+  ]);
+  f.checks.set(job.messageId, body => ({ ok: true, code: "ok", viewport: body.viewport, passed: body.steps.length, total: body.steps.length }));
+  await f.json("managed-handoff", job);
+  const receipt = await f.result(job);
+  assert.equal(calls, 2);
+  assert.equal(receipt.state, "ready");
+  assert.equal(receipt.html, "<h1>恢复后页面</h1>");
 });

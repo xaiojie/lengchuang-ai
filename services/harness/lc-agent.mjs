@@ -14,6 +14,15 @@ const maxSteps = 48;
 const stopped = "本轮生成未完成，请检查模型额度或稍后重试。";
 const checkLabels = { source: "源码", api: "后端接口", desktop: "桌面浏览器", mobile: "手机浏览器" };
 
+function failureText(error) {
+  if (error?.status === 401 || error?.status === 403) return "模型密钥无效或无权限，请检查所选供应商密钥。";
+  if (error?.status === 402) return "模型供应商余额不足，请检查额度后重试。";
+  if (error?.status === 429) return "模型供应商请求过于频繁，请稍后重试。";
+  if (typeof error?.reason === "string" && error.reason.startsWith("parse_"))
+    return "模型单次返回内容过长或工具参数不完整，已保留当前工作副本，请再发送一次继续完成。";
+  return stopped;
+}
+
 function userMessage(prompt, goal) {
   const content = goal ? JSON.stringify({ 对话目标: goal.objective, 验收条件: goal.criteria, 本轮需求: prompt }) : prompt;
   return { role: "user", content };
@@ -63,8 +72,18 @@ export class WebAgentInbox extends ProjectInbox {
     if (!turn) return;
     this.current = turn;
     // Keep the admission durable before opening a single supplier connection.
-    this.running = this.drive(turn).catch(() => {
-      if (!turn.controller.signal.aborted) this.finish(turn, "failed", stopped);
+    this.running = this.drive(turn).catch((error) => {
+      if (turn.controller.signal.aborted) return;
+      console.error(JSON.stringify({
+        event: "lc_agent.turn_error",
+        turn: turn.id,
+        provider: turn.provider,
+        model: turn.model,
+        code: error?.code ?? error?.name ?? "Error",
+        status: error?.status ?? null,
+        reason: error?.reason ?? null,
+      }));
+      this.finish(turn, "failed", failureText(error));
     }).finally(() => {
       clearTimeout(turn.timer);
       this.current = null;
@@ -183,13 +202,41 @@ export class WebAgentInbox extends ProjectInbox {
     }, this.turnLimit).unref();
     const history = this.history();
     let messages = [turn.message];
-    let requestedRetest = false, requestedChecks = false;
+    let requestedRetest = false, requestedChecks = false, parseRecoveries = 0;
     for (let step = 0; step < maxSteps; step++) {
       signal.throwIfAborted();
       messages = compactMessages(messages);
-      const model = await callModel({ origin: process.env.LC_PLATFORM_ORIGIN, projectId: this.config.projectId,
-        token: process.env.LC_INFERENCE_TOKEN, messageId: turn.id, provider: turn.provider, model: turn.model,
-        system: buildSystemPrompt(), messages: [...history, ...messages], tools: toolDefinitions, signal });
+      let model;
+      try {
+        model = await callModel({ origin: process.env.LC_PLATFORM_ORIGIN, projectId: this.config.projectId,
+          token: process.env.LC_INFERENCE_TOKEN, messageId: turn.id, provider: turn.provider, model: turn.model,
+          system: buildSystemPrompt(), messages: [...history, ...messages], tools: toolDefinitions, signal });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error?.recoverable && parseRecoveries < 2) {
+          parseRecoveries++;
+          console.error(JSON.stringify({
+            event: "lc_agent.parse_recover",
+            turn: turn.id,
+            attempt: parseRecoveries,
+            reason: error.reason ?? null,
+          }));
+          const hint = "上一条回复因单次输出过长被截断或工具 JSON 参数不完整，未应用任何文件改动。请将剩余改动拆分为更小的文件或分批调用 write_files / edit_file（每次 1～2 个文件，避免单次输出过大）继续完成当前任务。";
+          const tail = messages.at(-1);
+          if (tail?.role === "user") {
+            const merged = Array.isArray(tail.content)
+              ? { ...tail, content: [...tail.content, { type: "text", text: hint }] }
+              : { ...tail, content: String(tail.content) + "\n\n" + hint };
+            messages[messages.length - 1] = merged;
+          } else {
+            const recovery = { role: "user", content: hint };
+            this.store(turn.id, recovery);
+            messages.push(recovery);
+          }
+          continue;
+        }
+        throw error;
+      }
       signal.throwIfAborted();
       this.store(turn.id, model.assistant);
       messages.push(model.assistant);
