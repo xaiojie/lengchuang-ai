@@ -936,6 +936,25 @@
 }
 
 /* Workspace Case Library: model chips & inline prompt box */
+.ws-case-card.is-real-case .ws-case-cover {
+  aspect-ratio: 16 / 9;
+  background: #f5f2eb;
+}
+
+.ws-case-card.is-real-case .ws-case-cover img {
+  object-fit: contain;
+}
+
+.ws-case-modal-media {
+  background: #f5f2eb;
+}
+
+.ws-case-modal-media img {
+  aspect-ratio: auto;
+  max-height: 460px;
+  object-fit: contain;
+}
+
 .ws-case-models {
   display: flex;
   align-items: center;
@@ -990,7 +1009,7 @@
   line-height: 1.55 !important;
   color: var(--w-ink) !important;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
