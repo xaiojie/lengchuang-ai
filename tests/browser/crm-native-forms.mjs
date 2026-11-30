@@ -26,7 +26,8 @@ async function fixtureSite(t, receiver) {
     readFile(new URL("../../public/lc-app-frame-v1.js", import.meta.url)),
     build({
       entryPoints: [fileURLToPath(new URL("../fixtures/native-form-studio.jsx", import.meta.url))],
-      write: false, bundle: true, format: "esm", jsx: "automatic", define: {"process.env.NODE_ENV": '"production"'},
+      outfile: "studio.js", write: false, bundle: true, format: "esm", jsx: "automatic",
+      define: {"process.env.NODE_ENV": '"production"', "process.env": "{}"},
     }),
   ]);
   const published = new Map(), customers = new Map(), saves = [];
@@ -43,13 +44,16 @@ async function fixtureSite(t, receiver) {
     const [, root, family, id, action] = url.pathname.split("/");
     const send = (type, body, headers = {}) => res.writeHead(200, {"Content-Type": type, "Cache-Control": "no-store", ...headers}).end(body);
     const json = value => send("application/json", JSON.stringify(value));
-    if (root === "studio.js") return send("text/javascript", bundle.outputFiles[0].contents);
+    if (root === "studio.js" || root === "studio.css") {
+      const asset = bundle.outputFiles.find(file => file.path.endsWith("/" + root));
+      return send(root === "studio.css" ? "text/css" : "text/javascript", asset.contents);
+    }
     if (root === "lc-app-frame-v1.js") return send("text/javascript", bridge);
     if (root === "fixture") return json(data(family));
     if (["workspace", "compare", "trial"].includes(root)) {
       // This header simulates a browser embedding the studio without permission for forms.
       const headers = url.searchParams.has("blockForms") ? {"Content-Security-Policy": "sandbox allow-scripts allow-same-origin"} : {};
-      return send("text/html; charset=utf-8", '<!doctype html><meta charset="utf-8"><div id="root"></div><script type="module" src="/studio.js"></script>', headers);
+      return send("text/html; charset=utf-8", '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/studio.css"><div id="root"></div><script type="module" src="/studio.js"></script>', headers);
     }
     if (root === "p" && published.has(family)) {
       const {source, bundle} = data(family);

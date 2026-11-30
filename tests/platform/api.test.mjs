@@ -12,7 +12,8 @@ if (!testUrl || !/^\/[A-Za-z0-9_]+_test$/.test(new URL(testUrl).pathname))
   throw Error("请配置独立的 TEST_DATABASE_URL，数据库名须以 _test 结尾。");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const built = await build({ absWorkingDir: root, entryPoints: ["tests/platform/api-worker.ts"], write: false,
-  platform: "node", target: "node24", format: "cjs", bundle: true, external: ["mysql2/promise"] });
+  platform: "node", target: "node24", format: "cjs", bundle: true, external: ["mysql2/promise"],
+  define: { "import.meta.url": JSON.stringify(new URL("./api-worker.ts", import.meta.url).href) } });
 const bundle = { exports: {} };
 new Function("require","module","exports",built.outputFiles[0].text)(createRequire(import.meta.url),bundle,bundle.exports);
 const { PlatformDatabase, synchronizeJobs, wakeQueue, default: site } = bundle.exports;

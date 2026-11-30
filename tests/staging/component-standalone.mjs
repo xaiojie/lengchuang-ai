@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { componentProject } from "../fixtures/component-project.mjs";
@@ -16,7 +16,8 @@ assert.match(db.pathname, /^\/[A-Za-z0-9_]+_test$/);
 const stage = await mkdtemp(join(tmpdir(), "lc-component-standalone-"));
 let site, browser;
 try {
-  await cp(".next/standalone", stage, {recursive: true});
+  // Next loads env files from its working directory. The fixture must see only its supplied test configuration.
+  await cp(".next/standalone", stage, {recursive: true, filter: path => !/^(?:\.env|\.dev\.vars)(?:\.|$)/.test(basename(path))});
   await cp(".next/static", join(stage, ".next/static"), {recursive: true});
   await cp("public", join(stage, "public"), {recursive: true});
   const listener = createServer().listen(0, "127.0.0.1");

@@ -16,9 +16,12 @@ test("turn and account usage distinguish pending, failed, unpriced and personal 
       {summaries.map((usage, index) => <TurnUsage key={index} usage={usage} />)}
       <div className="account-center"><UsageRecords projectId="demo" threadId="demo" /></div>
     </>);
-  `}, bundle: true, write: false, format: "esm", jsx: "automatic", define: {"process.env.NODE_ENV": '"production"'}});
+  `}, outfile: "test.js", bundle: true, write: false, format: "esm", jsx: "automatic",
+    define: {"process.env.NODE_ENV": '"production"', "process.env": "{}"}});
   const styles = await Promise.all(["workspace-models.css", "workspace-activity.css", "profile.css"].map(name =>
     readFile(new URL("../../components/studio/" + name, import.meta.url), "utf8")));
+  const script = code.outputFiles.find(file => file.path.endsWith("/test.js")).text;
+  styles.push(code.outputFiles.find(file => file.path.endsWith("/test.css")).text);
   const browser = await chromium.launch({channel: process.env.PLAYWRIGHT_CHANNEL || undefined});
   t.after(() => browser.close());
   const page = await browser.newPage({viewport: {width: 320, height: 760}});
@@ -43,7 +46,7 @@ test("turn and account usage distinguish pending, failed, unpriced and personal 
   // Every request is fulfilled locally, including the account usage API.
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === "/test.js") return route.fulfill({contentType: "application/javascript", body: code.outputFiles[0].text});
+    if (path === "/test.js") return route.fulfill({contentType: "application/javascript", body: script});
     if (path === "/style.css") return route.fulfill({contentType: "text/css", body: styles.join("\n")});
     if (path === "/fixture") return route.fulfill({json: summaries});
     if (path === "/api/account/usage") return route.fulfill({json: {usage, nextCursor: null}});

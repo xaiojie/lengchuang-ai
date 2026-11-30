@@ -50,7 +50,9 @@ export async function threadGoalCheck(t, fixture) {
 
   process.env.DSH_ORIGIN_TEMPLATE = "https://{projectId}.runner.example";
   process.env.DSH_PROJECT_SECRET = "goal-fixture-only".repeat(3);
-  const finish = Date.now() + 8000;
+  // Handoffs reserve slots and persist acknowledgements across multiple MySQL
+  // round trips. A remote test DB can take several seconds per reservation.
+  const finish = Date.now() + 60_000;
   while (deliveries.length < 3 && Date.now() < finish) {
     await call("/api/runner/" + id + "/dispatch", {cookie, body: {}});
     await sleep(30);

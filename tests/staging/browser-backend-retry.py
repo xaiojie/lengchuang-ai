@@ -67,5 +67,42 @@ class BrowserBackendTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.attempts), 1)
 
 
+class DiagnosticTransportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_the_opt_in_header_opens_private_browser_diagnostics(self):
+        directory = self.enterContext(TemporaryDirectory(dir="/tmp"))
+        address = str(Path(directory) / "browser.sock")
+        work = {"document": "<h1>页面</h1>", "bundle": None, "viewport": "mobile", "steps": [{"action": "layout"}]}
+        failure = {"ok": False, "code": "browser", "viewport": "mobile", "reason": "overflow", "passed": 0, "total": 1}
+        recorded = []
+
+        async def guest(payload, diagnostics):
+            self.assertEqual(payload, work)
+            recorded.append(diagnostics)
+            return browser.receipt({**failure, "diagnostic": "#results 520px"}, work, diagnostics)
+
+        self.enterContext(patch.object(browser, "verify", guest))
+        server = await asyncio.start_unix_server(browser.Verifier().accept, address)
+        await self.enterAsyncContext(server)
+
+        async def check(payload, header):
+            reader, writer = await asyncio.open_unix_connection(address)
+            try:
+                body = browser.encode(payload)
+                writer.write(b"POST /check HTTP/1.1\r\nContent-Type: application/json\r\n" +
+                             header + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+                await writer.drain()
+                headers, body = (await reader.read()).split(b"\r\n\r\n", 1)
+                return int(headers.split(b" ")[1]), json.loads(body)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        self.assertEqual(await check(work, b""), (200, failure))
+        self.assertEqual(await check(work, b"X-LC-Diagnostics: 0\r\n"), (200, failure))
+        self.assertEqual(await check(work, b"X-LC-Diagnostics: 1\r\n"), (200, {**failure, "diagnostic": "#results 520px"}))
+        self.assertEqual((await check({**work, "diagnostics": True}, b""))[0], 400)
+        self.assertEqual(recorded, [False, False, True])
+
+
 if __name__ == "__main__":
     unittest.main()
