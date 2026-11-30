@@ -213,3 +213,139 @@ test("a shared line in another block does not displace a closer multiline match,
   assert.match(report,/截断/);
   assert.ok(!report.includes("�"));
 });
+
+test("each tool rejects malformed arguments in Chinese and keeps raw inputs private", async t => {
+  const {bad,ok,events,plans,checks} = await setup(t);
+  for (const {name} of toolDefinitions) {
+    for (const input of [null, [], "private input", {unexpected: "private argument"}]) {
+      const message = await bad(name,input);
+      assert.match(message,/参数|字段/);
+      assert.doesNotMatch(message,/private|unexpected/);
+    }
+  }
+  await ok("write",{file_path:"keep.txt",content:"原文"});
+  for (const [name,input] of [
+    ["todo_write",{todos:[{content:[],status:"pending"}]}],
+    ["list_files",{path:42}],
+    ["search_files",{query:"查询",regex:"true"}],
+    ["read_files",{files:[{path:"keep.txt",start_line:"1"}]}],
+    ["write_files",{files:[{path:"keep.txt",content:null}]}],
+    ["write",{file_path:"keep.txt",content:5}],
+    ["edit_file",{path:"keep.txt",old_text:"原文",new_text:{}}],
+    ["delete_file",{path:["keep.txt"]}],
+    ["check_app",{mode:1}],
+  ]) assert.match(await bad(name,input),/\p{Script=Han}/u);
+  assert.match(await ok("read_files",{files:[{path:"keep.txt"}]}),/1: 原文/);
+  assert.doesNotMatch(JSON.stringify({events,plans,checks}),/private|unexpected|原文/);
+});
+
+test("a bad file does not hide the other read ranges or echo rejected paths", async t => {
+  const {workspace,ok,bad,events} = await setup(t);
+  await ok("write",{file_path:"keep.txt",content:"可读"});
+  await writeFile(join(workspace,"damaged.txt"),Buffer.from([0xff]));
+  const report = await bad("read_files",{files:[
+    {path:"missing.txt"},{path:"../private-location.html"},{path:"keep.txt"},
+    {path:"damaged.txt"},{path:"keep.txt",start_line:4},
+  ]});
+  assert.match(report,/第 1 项[^\n]*missing.txt[^\n]*不存在/);
+  assert.match(report,/第 2 项/);
+  assert.match(report,/keep.txt[^\n]*\n1: 可读/);
+  assert.match(report,/第 4 项[^\n]*damaged.txt[^\n]*UTF-8/);
+  assert.match(report,/第 5 项[^\n]*1 行/);
+  assert.doesNotMatch(report,/private-location|ENOENT|ERR_ENCODING/);
+  assert.ok(!JSON.stringify(events).includes("private-location"));
+  assert.deepEqual(events.filter(e => e.kind==="read" && e.status==="done").map(e => e.path),["keep.txt"]);
+});
+
+test("a committed write survives throwing activity callbacks and never announces failure or requests replay", async t => {
+  const {workspace,ok,bad} = await setup(t);
+  const recorded=[];
+  const result=await ok("write_files",{files:[{path:"a.txt",content:"first"},{path:"b.txt",content:"second"}]},{
+    onChanged:() => { throw null; },
+    onFile:async event => {
+      recorded.push(event);
+      if(event.path==="a.txt") throw Error("private activity failure");
+    },
+  });
+  assert.match(result,/已更新/);
+  assert.match(result,/进度|记录/);
+  assert.doesNotMatch(result,/private activity failure/);
+  assert.deepEqual(recorded.map(e => [e.path,e.status]),[["a.txt","done"],["b.txt","done"]]);
+  assert.equal(await readFile(join(workspace,"a.txt"),"utf8"),"first");
+  assert.equal(await readFile(join(workspace,"b.txt"),"utf8"),"second");
+  const rejected = await bad("write_files",{files:[{path:"a.txt",content:"overwrite"},{path:"../private",content:"x"}]},{
+    onFile:async () => { throw undefined; },
+  });
+  assert.match(rejected,/第 2 项/);
+  assert.doesNotMatch(rejected,/private/);
+  assert.equal(await readFile(join(workspace,"a.txt"),"utf8"),"first");
+});
+
+test("unexpected exceptions and rejected activity promises produce bounded messages, and explicit abort propagates",async t => {
+  const {ok,bad,call}=await setup(t);
+  const plan={todos:[{content:"核对页面",status:"pending"}]};
+  for (const value of [null,undefined,"private callback failure",{},Error("含有绝密数据")]) {
+    const message=await bad("todo_write",plan,{onPlan:async () => {throw value;}});
+    assert.match(message,/计划/);
+    assert.doesNotMatch(message,/private|绝密|undefined|object Object/);
+    const unreadable = new Proxy({}, { ownKeys() { throw value; } });
+    const fallback = await bad("list_files",unreadable);
+    assert.match(fallback,/工具/);
+    assert.doesNotMatch(fallback,/private|绝密|undefined|object Object/);
+  }
+  await ok("write",{file_path:"index.html",content:"<!doctype html><title>test</title>"});
+  const receipt=await bad("check_app",{mode:"source"},{onCheck:() => {throw "private check details";}});
+  assert.match(receipt,/检查|记录/);
+  assert.doesNotMatch(receipt,/private/);
+  const abort=new AbortController();
+  const reason=Error("cancelled by caller");
+  await assert.rejects(call("todo_write",plan,{signal:abort.signal,onPlan:() => {abort.abort(reason);}}),error => error===reason);
+});
+
+test("invalid API cases stay local and a transient check failure allows a new check on the same digest", async t => {
+  const {ctx,ok,bad,checks}=await setup(t);
+  await ok("write_files",{files:[{path:"index.html",content:"<title>test</title>"},
+    {path:"server.mjs",content:"export default () => ({body: true});"},
+    {path:"lengchuang.json",content:JSON.stringify({format:"lengchuang.web.v1",runtime:"node"})}]});
+  let requests=0;
+  const server=createServer((req,res) => {
+    ++requests;
+    req.resume();
+    if (requests===1) { res.destroy(); return; }
+    if (requests===2) { res.writeHead(200).end('{"ok":true,"code":"ok","passed":"1","total":1}'); return; }
+    res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({ok:true,code:"ok",passed:1,total:1}));
+  });
+  server.listen(0,"127.0.0.1"); await once(server,"listening");
+  t.after(()=>{server.closeAllConnections();server.close();});
+  ctx.origin="http://127.0.0.1:"+server.address().port;
+  const valid={method:"GET",path:"/api/status",expectStatus:200};
+  for (const item of [null,{...valid,method:[]},{...valid,path:"/private"},{...valid,expectStatus:"200"},
+    {...valid,other:"raw private"},{...valid,expect:{at:["ok"],equals:{}}}]) {
+    const report=await bad("check_app",{mode:"api",cases:[item]});
+    assert.match(report,/步骤|用例/);
+    assert.doesNotMatch(report,/raw private|\/private/);
+  }
+  assert.equal(requests,0);
+  for(let i=0;i<2;i++) assert.match(await bad("check_app",{mode:"api",cases:[valid]}),/服务|重试/);
+  await ok("check_app",{mode:"api",cases:[valid]});
+  assert.equal(requests,3);
+  assert.deepEqual(checks.slice(-3).map(c => c.public.status),["failed","failed","done"]);
+  assert.equal(new Set(checks.slice(-3).map(c => c.digest)).size,1);
+});
+
+test("the model can replace or remove a damaged file after a failed read without losing its neighbors", async t => {
+  const {ok,bad,workspace}=await setup(t);
+  await ok("write",{file_path:"keep.txt",content:"kept"});
+  const damaged=join(workspace,"corrupt.txt");
+  for (const bytes of [Buffer.from([0xff]),Buffer.from([0])]) {
+    await writeFile(damaged,bytes);
+    await bad("read_files",{files:[{path:"corrupt.txt"}]});
+    await bad("edit_file",{path:"corrupt.txt",old_text:"x",new_text:"y"});
+    await ok("write",{file_path:"corrupt.txt",content:"已修复"});
+    assert.equal(await readFile(damaged,"utf8"),"已修复");
+    await writeFile(damaged,bytes);
+    await ok("delete_file",{path:"corrupt.txt"});
+    assert.deepEqual(await readdir(workspace),["keep.txt"]);
+    assert.equal(await readFile(join(workspace,"keep.txt"),"utf8"),"kept");
+  }
+});

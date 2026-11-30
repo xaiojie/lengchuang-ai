@@ -4,23 +4,56 @@ import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { sanitizeActivity } from "../../shared/job-activity.mjs";
+import { upstreamFailures } from "../../shared/inference-failure.mjs";
 import { configuration, prepareProjectVolumes, ProjectInbox, projectHttp, reject } from "./project.mjs";
 import { buildCompletionResult, completionResult, sourceDigest } from "./source.mjs";
-import { callModel, compactMessages, toolResultMessages } from "./lc-llm.mjs";
+import { callModel, compactMessages, safeModelReason, toolResultMessages } from "./lc-llm.mjs";
 import { executeTool, toolDefinitions } from "./lc-tools.mjs";
 import { buildSystemPrompt } from "./lc-prompt.mjs";
 
 const maxSteps = 48;
-const stopped = "本轮生成未完成，请检查模型额度或稍后重试。";
+const maxConsecutiveInvalid = 4;
 const checkLabels = { source: "源码", api: "后端接口", desktop: "桌面浏览器", mobile: "手机浏览器" };
 
-function failureText(error) {
-  if (error?.status === 401 || error?.status === 403) return "模型密钥无效或无权限，请检查所选供应商密钥。";
-  if (error?.status === 402) return "模型供应商余额不足，请检查额度后重试。";
-  if (error?.status === 429) return "模型供应商请求过于频繁，请稍后重试。";
-  if (typeof error?.reason === "string" && error.reason.startsWith("parse_"))
-    return "模型单次返回内容过长或工具参数不完整，已保留当前工作副本，请再发送一次继续完成。";
-  return stopped;
+// Each reason comes from a closed vocabulary. Provider and model are catalog-validated at admission.
+function logTurn(turn, event, reason, status = null) {
+  console.error(JSON.stringify({ event, turn:turn.id, provider:turn.provider, model:turn.model,
+    status:Number.isInteger(status) ? status : null, reason, step:turn.step ?? 0 }));
+}
+
+function failureText(reason) {
+  if (Object.hasOwn(upstreamFailures, reason)) return upstreamFailures[reason].text;
+  switch (reason) {
+    case "gateway_rate_limit": return "模型请求持续受到限流，可以稍后在本对话继续。";
+    case "gateway_credit": return "推理网关拒绝了本次请求（HTTP 402），请核对供应商记录。";
+    case "platform_context":
+    case "parse_context_limit": return "这次请求超过可用的上下文长度。已写入的草稿可以在本对话继续修改。";
+    case "parse_refusal": return "所选模型未能回答本次请求，请调整需求后继续。";
+    case "transport_error":
+    case "stream_interrupted": return "生成器和模型网关之间的连接中断，可以在本对话继续。";
+    case "platform_auth":
+    case "platform_conflict":
+    case "platform_request":
+    case "platform_unavailable":
+    case "gateway_http": return "平台推理网关未能完成本轮请求，请在本对话继续或联系管理员。";
+    case "cancelled": return "本次模型请求已中止。";
+    default: return reason?.startsWith("parse_")
+      ? "模型连续返回了无法使用的答复。请在本对话继续，已写入的草稿可接着修改。"
+      : "生成器遇到内部错误，本轮未交付新版本。请在本对话继续或联系管理员。";
+  }
+}
+
+const formatHint = "上一条模型答复为空、被截断或格式不完整，本次答复没有执行。继续原任务，先核对已写入的文件，再用已列出的工具拆分修改，每次只提交一个小文件或一段精确编辑，并完整闭合工具参数。";
+
+// Never manufacture an assistant reply or separate a tool result from its call.
+// The hint exists only on the next request, not in the journal or future turns.
+function withRepairHint(messages, hint) {
+  if (!hint) return messages;
+  const tail = messages.at(-1);
+  const content = Array.isArray(tail.content)
+    ? [...tail.content, {type:"text",text:hint}]
+    : tail.content + "\n\n" + hint;
+  return [...messages.slice(0,-1), {...tail, content}];
 }
 
 function userMessage(prompt, goal) {
@@ -74,16 +107,9 @@ export class WebAgentInbox extends ProjectInbox {
     // Keep the admission durable before opening a single supplier connection.
     this.running = this.drive(turn).catch((error) => {
       if (turn.controller.signal.aborted) return;
-      console.error(JSON.stringify({
-        event: "lc_agent.turn_error",
-        turn: turn.id,
-        provider: turn.provider,
-        model: turn.model,
-        code: error?.code ?? error?.name ?? "Error",
-        status: error?.status ?? null,
-        reason: error?.reason ?? null,
-      }));
-      this.finish(turn, "failed", failureText(error));
+      const reason = safeModelReason(error) ?? "internal";
+      logTurn(turn, "lc_agent.turn_error", reason, error?.upstreamStatus ?? error?.status);
+      this.finish(turn, "failed", failureText(reason));
     }).finally(() => {
       clearTimeout(turn.timer);
       this.current = null;
@@ -101,24 +127,38 @@ export class WebAgentInbox extends ProjectInbox {
   cancelExecution(id) {
     this.pending = this.pending.filter(turn => turn.id !== id);
     this.db.prepare("DELETE FROM lc_draft WHERE owner=?").run(id);
-    if (this.current?.id === id) this.current.controller.abort();
+    if (this.current?.id === id) {
+      logTurn(this.current, "lc_agent.turn_cancelled", "cancelled");
+      this.current.controller.abort();
+    }
   }
   finish(turn, state, text, html = null, bundle = null) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.record(turn.id, state, text.slice(0, 16000), html, bundle);
-      this.db.prepare("DELETE FROM lc_draft WHERE owner=?").run(turn.id);
+      // Only the active work disk can be inherited, and only against the exact same base.
+      if (state !== "failed") this.db.prepare("DELETE FROM lc_draft WHERE owner=?").run(turn.id);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.recoveredDraftBase = this.draftBase();
   }
-  history() {
+  history(turn) {
     // Past user intent and the actual frozen delivery survive restarts and a
     // protocol/model change. Never present old source reads as the restored tree.
     const rows = this.db.prepare(`SELECT m.message,c.state,c.text FROM lc_messages m JOIN conclusions c ON c.id=m.turn_id
       WHERE m.role='user' AND m.seq=(SELECT MIN(seq) FROM lc_messages WHERE turn_id=m.turn_id)
       ORDER BY m.seq DESC LIMIT 8`).all().reverse();
-    return rows.flatMap(row => [JSON.parse(row.message), { role: "assistant",
-      content: row.state === "ready" ? row.text : "上一轮未交付可用版本。" + row.text }]);
+    return rows.flatMap(row => {
+      // A malformed legacy entry must not poison every later call in this conversation.
+      let message;
+      try { message = JSON.parse(row.message); } catch { /* Treat this pair as unavailable. */ }
+      if (message?.role !== "user" || typeof message.content !== "string" || !message.content.trim() || !row.text) {
+        logTurn(turn, "lc_agent.history_skipped", "invalid_history");
+        return [];
+      }
+      return [{ role:"user", content:message.content }, { role:"assistant",
+        content:row.state === "ready" ? row.text : "上一轮未交付可用版本。" + row.text }];
+    });
   }
   activity(turn, change) {
     turn.controller.signal.throwIfAborted();
@@ -136,6 +176,7 @@ export class WebAgentInbox extends ProjectInbox {
       messageId: turn.id, signal: turn.controller.signal,
       onPlan: plan => this.activity(turn, () => ({ plan })),
       onChanged: () => {
+        turn.changes = (turn.changes ?? 0) + 1;
         if (!turn.activity?.checks?.length) return;
         const snapshot = completionResult(this.config.workspace, "");
         const digest = snapshot.html != null ? sourceDigest(snapshot.html, snapshot.bundle) : null;
@@ -147,8 +188,12 @@ export class WebAgentInbox extends ProjectInbox {
         const key = check.kind === "browser" ? check.viewport : check.kind;
         if (key in checkLabels) {
           const prior = turn.checks.get(key);
-          const needsRepair = invalidScenario || (check.status === "failed" && check.code !== "unavailable");
-          turn.checks.set(key, { check, digest, failedBefore: Boolean(prior?.failedBefore || needsRepair) });
+          // Unavailability cannot erase a real defect on these bytes. A fresh check on
+          // a changed source may instead report that verification is temporarily pending.
+          let failedDigest = prior?.failedDigest;
+          if (check.status === "done") failedDigest = undefined;
+          else if (!invalidScenario && check.code !== "unavailable") failedDigest = digest;
+          turn.checks.set(key, { check, digest, failedDigest, invalidScenario });
         }
         if (digest) turn.sources[id] = digest;
         return { checks: [...(previous.checks ?? []), { ...check, id, ...(digest && { current: true }) }] };
@@ -159,7 +204,7 @@ export class WebAgentInbox extends ProjectInbox {
     const raw = completionResult(this.config.workspace, "");
     const digest = raw.html ? sourceDigest(raw.html, raw.bundle) : null;
     let source = turn.checks.get("source"), detail;
-    if (!source || !digest || source.digest !== digest) {
+    if (!source || !digest || source.digest !== digest || source.check.code === "unavailable") {
       // A final answer is not source evidence. Run the same checker that a model
       // tool call uses so syntax errors receive the same private repair details.
       const result = await executeTool("check_app", {mode:"source"}, this.toolContext(turn));
@@ -171,8 +216,8 @@ export class WebAgentInbox extends ProjectInbox {
       }
       source = turn.checks.get("source");
     }
-    if (!digest || source.check.status !== "done" || source.digest !== digest) {
-      return { failures:["源码"], pending:[], missing:[], detail };
+    if (!digest || source?.check.status !== "done" || source.digest !== digest) {
+      return { digest, failures:["源码"], pending:[], missing:[], detail };
     }
     const expected = ["desktop", "mobile"];
     if (["node","python"].includes(raw.bundle?.runtime)) expected.unshift("api");
@@ -181,13 +226,15 @@ export class WebAgentInbox extends ProjectInbox {
       const check = turn.checks.get(key);
       if (check?.digest === digest && check.check.status === "done") continue;
       pending.push(checkLabels[key]);
-      if (check?.failedBefore) failures.push(checkLabels[key]);
+      if (check?.failedDigest === digest || (check?.digest === digest && check.invalidScenario)) failures.push(checkLabels[key]);
       else if (turn.baseline !== digest && (!check || check.digest !== digest)) missing.push(checkLabels[key]);
     }
-    if (failures.length || missing.length) return { failures, pending, missing };
+    if (failures.length || missing.length) return { digest, failures, pending, missing };
     const snapshot = await buildCompletionResult(this.config.workspace, text);
     turn.controller.signal.throwIfAborted();
-    return { failures, pending, missing, snapshot };
+    if (snapshot.state !== "ready" || !snapshot.html?.trim())
+      return { digest, failures:["交付构建"], pending, missing:[], detail:snapshot.text };
+    return { digest, failures, pending, missing, snapshot };
   }
   async drive(turn) {
     const signal = turn.controller.signal;
@@ -197,48 +244,59 @@ export class WebAgentInbox extends ProjectInbox {
     const baseline = turn.base === undefined ? completionResult(this.config.workspace, "") : turn.base;
     turn.baseline = baseline?.html ? sourceDigest(baseline.html, baseline.bundle) : null;
     turn.timer = setTimeout(() => {
+      logTurn(turn, "lc_agent.turn_limit", "deadline");
       this.finish(turn, "failed", "本轮生成达到执行时间上限，已停止。");
       turn.controller.abort();
     }, this.turnLimit).unref();
-    const history = this.history();
-    let messages = [turn.message];
-    let requestedRetest = false, requestedChecks = false, parseRecoveries = 0;
-    for (let step = 0; step < maxSteps; step++) {
+    const history = this.history(turn);
+    let messages = [turn.message], invalidStreak = 0, hint = "", lastReview, reviewInstruction = "";
+    let contextBytes = 180_000, maxTokens = 16_384;
+    for (turn.step = 0; turn.step < maxSteps;) {
+      turn.step++;
       signal.throwIfAborted();
-      messages = compactMessages(messages);
+      // Keep the original active goal at position zero even after private review reminders.
+      // Bound retained memory between calls as well as the provider's wire context.
+      if (Buffer.byteLength(JSON.stringify(messages)) > 360_000) messages = compactMessages(messages, 180_000, 0);
       let model;
       try {
         model = await callModel({ origin: process.env.LC_PLATFORM_ORIGIN, projectId: this.config.projectId,
           token: process.env.LC_INFERENCE_TOKEN, messageId: turn.id, provider: turn.provider, model: turn.model,
-          system: buildSystemPrompt(), messages: [...history, ...messages], tools: toolDefinitions, signal });
+          system: buildSystemPrompt() + (hint ? "\n\n" + hint : ""),
+          messages: [...history, ...(turn.provider === "deepseek" ? withRepairHint(messages, hint) : messages)],
+          goalIndex:history.length, contextBytes, maxTokens, stream:invalidStreak < 2, tools: toolDefinitions, signal });
       } catch (error) {
         signal.throwIfAborted();
-        if (error?.recoverable && parseRecoveries < 2) {
-          parseRecoveries++;
-          console.error(JSON.stringify({
-            event: "lc_agent.parse_recover",
-            turn: turn.id,
-            attempt: parseRecoveries,
-            reason: error.reason ?? null,
-          }));
-          const hint = "上一条回复因单次输出过长被截断或工具 JSON 参数不完整，未应用任何文件改动。请将剩余改动拆分为更小的文件或分批调用 write_files / edit_file（每次 1～2 个文件，避免单次输出过大）继续完成当前任务。";
-          const tail = messages.at(-1);
-          if (tail?.role === "user") {
-            const merged = Array.isArray(tail.content)
-              ? { ...tail, content: [...tail.content, { type: "text", text: hint }] }
-              : { ...tail, content: String(tail.content) + "\n\n" + hint };
-            messages[messages.length - 1] = merged;
-          } else {
-            const recovery = { role: "user", content: hint };
-            this.store(turn.id, recovery);
-            messages.push(recovery);
-          }
-          continue;
+        const reason = safeModelReason(error);
+        const tooLong = reason === "upstream_context" || reason === "platform_context" ||
+          reason === "parse_context_limit" || (reason === "gateway_http" && error.status === 413);
+        if (!error?.recoverable && !tooLong) throw error;
+        if (tooLong) {
+          const previousBytes = Number.isSafeInteger(error.historyBytes) ? Math.min(contextBytes, error.historyBytes) : contextBytes;
+          contextBytes = Math.max(2048, Math.floor(previousBytes / 2));
+          maxTokens = Math.max(1024, Math.floor(maxTokens / 2));
         }
-        throw error;
+        logTurn(turn, "lc_agent.parse_recover", reason ?? "parse_protocol", error.status);
+        if (++invalidStreak >= maxConsecutiveInvalid) {
+          await this.finishAtLimit(turn, failureText(reason));
+          return;
+        }
+        if (reason === "upstream_response" && error.upstreamStatus === 400) {
+          // A compatible endpoint can accept the first request but reject its own
+          // previous tool/reasoning envelope. Resume from the actual files.
+          messages = [turn.message];
+          maxTokens = Math.max(1024, Math.floor(maxTokens / 2));
+          const paths = new Set(turn.activity?.events.filter(e => e.status === "done" && e.kind !== "read").map(e => e.path));
+          hint = ["模型供应商未接受上一组消息。请先核对工作区并继续本轮原始需求。",
+            paths.size ? "近期修改的文件：" + [...paths].join("、") : "",
+            reviewInstruction].filter(Boolean).join("\n");
+        } else {
+          hint = tooLong ? "本次推理请求过长，系统已缩短上下文。继续本轮原始目标，按需分段读取文件，只提交剩余的小步修改。" : formatHint;
+        }
+        continue;
       }
       signal.throwIfAborted();
-      this.store(turn.id, model.assistant);
+      invalidStreak = 0;
+      hint = "";
       messages.push(model.assistant);
       if (model.toolCalls.length) {
         const results = [];
@@ -246,45 +304,70 @@ export class WebAgentInbox extends ProjectInbox {
           signal.throwIfAborted();
           const result = await executeTool(call.name, call.input, this.toolContext(turn));
           signal.throwIfAborted();
+          if (result.isError) logTurn(turn, "lc_agent.tool_feedback", "tool_error");
           results.push({ id: call.id, ...result });
         }
-        for (const result of toolResultMessages(turn.provider, results)) {
-          this.store(turn.id, result);
-          messages.push(result);
+        const replies = toolResultMessages(turn.provider, results);
+        messages.push(...replies);
+        // A rejected operation still gets its exact tool response for this model turn.
+        // Never journal the malformed call or leave behind an unmatched result.
+        if (results.every(result => !result.isError)) {
+          this.store(turn.id, model.assistant);
+          for (const reply of replies) this.store(turn.id, reply);
         }
         continue;
       }
+      this.store(turn.id, model.assistant);
       const review = await this.reviewDelivery(turn, model.text);
       signal.throwIfAborted();
       if (review.failures.length || review.missing.length) {
         const failed = review.failures.join("、");
         const missing = review.missing.join("、");
-        if (failed && requestedRetest) { this.finish(turn, "failed", "以下检查仍需要修复并复测：" + failed + "。"); return; }
-        if (missing && requestedChecks && !failed) {
-          this.finish(turn, "failed", "以下检查尚未在修改后的源码上执行：" + missing + "。"); return;
+        // A new source revision or a resolved subset of checks earns its own repair attempt.
+        const key = JSON.stringify([review.digest ?? turn.changes ?? 0, failed, missing]);
+        if (lastReview === key) {
+          logTurn(turn, "lc_agent.review_incomplete", failed ? "check_failed" : "check_missing");
+          this.finish(turn, "failed", (failed ? "以下检查仍需要修复并复测：" + failed :
+            "以下检查尚未在修改后的源码上执行：" + missing) + "。可在本对话继续修改草稿。");
+          return;
         }
+        lastReview = key;
         let instruction = "";
         if (failed) {
-          requestedRetest = true;
           instruction += "实际检查尚未通过。请修复后在最终源码上重跑：" + failed + "。";
           if (review.detail) instruction += "\n检查工具返回的诊断数据：" + JSON.stringify(review.detail);
         }
         if (missing) {
-          requestedChecks = true;
           instruction += "\n请用 check_app 补测当前改动：" + missing + "。后端接口请用目标相关的 /api/ 请求和字段断言，浏览器请在指定宽度执行实际操作并断言结果和布局。";
         }
-        const reminder = { role:"user", content:turn.message.content + "\n\n" + instruction.trim() };
-        this.store(turn.id, reminder);
+        reviewInstruction = instruction.trim();
+        const reminder = { role:"user", content:reviewInstruction };
         messages.push(reminder);
         continue;
       }
       const source = review.snapshot;
-      if (source.state !== "ready" || !source.html?.trim()) { this.finish(turn, "failed", "当前工作副本未通过交付构建。"); return; }
       const note = review.pending.length ? "\n\n本轮在当前源码上尚无通过回执的检查：" + review.pending.join("、") + "。" : "";
       this.finish(turn, "ready", (source.text || "本轮修改已完成。").slice(0, 16000 - note.length) + note, source.html, source.bundle);
       return;
     }
-    this.finish(turn, "failed", "本轮达到模型调用次数上限，工作副本已保留。");
+    logTurn(turn, "lc_agent.turn_limit", "step_limit");
+    await this.finishAtLimit(turn, "本轮达到模型调用次数上限，工作副本已保留。");
+  }
+  async finishAtLimit(turn, message) {
+    // If only the final model summary is missing, deliver the checked change with an explicit caveat.
+    // An unchanged baseline, unfinished plan, or a failing/missing check cannot qualify.
+    if (turn.changes && !turn.activity?.plan?.some(item => item.status !== "done")) {
+      const review = await this.reviewDelivery(turn, "");
+      turn.controller.signal.throwIfAborted();
+      if (review.snapshot && review.digest !== turn.baseline) {
+        const verification = review.pending.length ? "当前修改已构建，尚无通过回执的检查：" + review.pending.join("、") + "。" :
+          "当前修改已构建并通过检查。";
+        this.finish(turn, "ready", verification + "模型未完成本轮总结，请在预览中核对需求。",
+          review.snapshot.html, review.snapshot.bundle);
+        return;
+      }
+    }
+    this.finish(turn, "failed", message);
   }
   async close() {
     this.closing = true;

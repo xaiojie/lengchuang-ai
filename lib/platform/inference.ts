@@ -3,7 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isProvider, validSelection, type Provider } from "@/lib/models";
 import { allowsInference } from "@/lib/runner/project-token";
 import { queueStart } from "@/lib/runner/eligibility";
-import { ApiError, readObject, withApi } from "./http";
+import type { UpstreamInferenceCode } from "@/shared/inference-failure.mjs";
+import { ApiError, readObject, reply, withApi } from "./http";
 import { emptyUsage, measureJson, meteredStream, type MeasuredUsage } from "./inference-meter";
 import { platformKey, projectModelKey } from "./model-key";
 import { priceUsage, readRateCard } from "./usage-cost";
@@ -20,6 +21,48 @@ const responseHeaders = {
   "X-Content-Type-Options": "nosniff",
   "X-Accel-Buffering": "no",
 };
+
+// Keep HTTP compatibility for deployed SDKs. Only this gateway sees whether a
+// rejection came from the provider or from our own request and permission checks.
+const upstreamMessages: Record<UpstreamInferenceCode, string> = {
+  upstream_context: "本次提交超过了模型供应商的上下文或请求大小上限。",
+  upstream_credentials: "模型供应商拒绝了本次调用使用的密钥或权限。",
+  upstream_credit: "模型供应商报告账号额度不足。",
+  upstream_rate_limit: "模型供应商请求过于频繁，请稍后继续。",
+  upstream_unavailable: "模型供应商服务暂时不可用，请稍后重试。",
+  upstream_network: "与模型供应商的连接中断，请稍后重试。",
+  upstream_response: "模型供应商未返回完整有效的结果。",
+};
+function upstreamCode(status: number, embedded?: UpstreamInferenceCode): UpstreamInferenceCode {
+  if (status === 401 || status === 403) return "upstream_credentials";
+  if (status === 402) return "upstream_credit";
+  if (status === 413) return "upstream_context";
+  if (status === 429) return embedded === "upstream_credit" ? embedded : "upstream_rate_limit";
+  if (status >= 500) return "upstream_unavailable";
+  return embedded ?? "upstream_response";
+}
+function platformError(error: ApiError) {
+  const status = error.status;
+  const inferenceCode = status === 401 || status === 403 ? "platform_auth"
+    : status === 409 ? "platform_conflict" : status === 413 ? "platform_context" : status === 499 ? "cancelled"
+    : status >= 500 ? "platform_unavailable" : "platform_request";
+  return reply({ error: error.message, inferenceCode }, status);
+}
+function upstreamError(code: UpstreamInferenceCode, upstreamStatus: number | null) {
+  const status = upstreamStatus && [400, 401, 402, 403, 413, 429].includes(upstreamStatus) ? upstreamStatus : 502;
+  return reply({ error: upstreamMessages[code], inferenceCode: code, upstreamStatus }, status);
+}
+function usageKind(code: UpstreamInferenceCode, status: number | null) {
+  switch (code) {
+    case "upstream_credentials": return "credentials";
+    case "upstream_credit": return "credit";
+    case "upstream_rate_limit": return "rate_limit";
+    case "upstream_network": return "network";
+    case "upstream_unavailable": return "provider";
+    case "upstream_context":
+    case "upstream_response": return status !== null && status >= 400 ? "provider" : "response";
+  }
+}
 
 async function effectiveSelection(db: PlatformDatabase, id: string, includeRunning = true) {
   // A queued preference can change while an earlier turn is still using a model.
@@ -114,11 +157,9 @@ export function inference(request: Request, runtimeId: string, provider: string)
     await db.prepare(`INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
       VALUES(?,?,?,?,?,?,?,'pending',?,'pending',?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
       personal ? "personal" : "platform", started, rates ? JSON.stringify(rates) : null).run();
-    let upstreamStatus: number|null = null;
-    const record = async (success: boolean, usage: MeasuredUsage, finalUsage = success) => {
-      const failure = success ? null : request.signal.aborted ? "cancelled" : upstreamStatus===429 ? "rate_limit"
-        : upstreamStatus===401 || upstreamStatus===403 ? "credentials" : upstreamStatus===402 ? "credit"
-        : upstreamStatus===null ? "network" : upstreamStatus>=400 ? "provider" : "response";
+    let upstreamStatus: number | null = null;
+    const record = async (success: boolean, usage: MeasuredUsage, finalUsage = success, code?: UpstreamInferenceCode) => {
+      const failure = success ? null : request.signal.aborted ? "cancelled" : usageKind(code ?? "upstream_response", upstreamStatus);
       // A completed refusal can still return billable tokens. A failed call with no established charge
       // must never appear as a verified zero-cost call.
       const quote = priceUsage(rates, usage, finalUsage);
@@ -134,10 +175,11 @@ export function inference(request: Request, runtimeId: string, provider: string)
         method: "POST", body: JSON.stringify(body), headers, redirect: "manual", signal: request.signal,
       });
     } catch {
-      await record(false, emptyUsage());
-      throw new ApiError(502, "暂时无法连接模型供应商。");
+      await record(false, emptyUsage(), false, "upstream_network");
+      if (request.signal.aborted) throw new ApiError(499, "生成请求已取消。");
+      return upstreamError("upstream_network", null);
     }
-    upstreamStatus=upstream.status;
+    upstreamStatus = upstream.status;
     const type = upstream.headers.get("Content-Type") || (body.stream ? "text/event-stream" : "application/json");
     const isStream = type.toLowerCase().split(";", 1)[0].trim() === "text/event-stream";
     if (upstream.ok && upstream.body && isStream) {
@@ -148,17 +190,19 @@ export function inference(request: Request, runtimeId: string, provider: string)
     let bytes: ArrayBuffer;
     try { bytes = await upstream.arrayBuffer(); }
     catch {
-      await record(false, emptyUsage());
-      throw new ApiError(502, "模型供应商的响应中断。");
+      const code = upstream.ok ? "upstream_network" : upstreamCode(upstream.status);
+      await record(false, emptyUsage(), false, code);
+      if (request.signal.aborted) throw new ApiError(499, "生成请求已取消。");
+      return upstreamError(code, upstreamStatus);
     }
     const measured = measureJson(bytes, protocol);
-    await record(upstream.ok && measured.success, measured.usage, upstream.ok && measured.finalUsage);
+    const code = upstreamCode(upstream.status, measured.failureCode);
+    await record(upstream.ok && measured.success, measured.usage, upstream.ok && measured.finalUsage, code);
     if (!upstream.ok || !measured.success) {
-      const status = [400, 401, 402, 403, 413, 429].includes(upstream.status) ? upstream.status : 502;
-      console.warn(JSON.stringify({event:"inference.failure",project:projectId,thread:runtimeId,task:jobId,provider,status}));
-      if (status===429) throw new ApiError(429,"模型供应商请求过于频繁，请稍后继续。");
-      throw new ApiError(status, "模型供应商未完成请求，请检查密钥、额度或稍后重试。");
+      if (request.signal.aborted) throw new ApiError(499, "生成请求已取消。");
+      console.warn(JSON.stringify({event:"inference.failure",project:projectId,thread:runtimeId,task:jobId,provider,upstreamStatus,code}));
+      return upstreamError(code, upstreamStatus);
     }
     return new Response(bytes, { headers: { ...responseHeaders, "Content-Type": type } });
-  });
+  }, platformError);
 }

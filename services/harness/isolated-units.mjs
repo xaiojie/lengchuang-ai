@@ -84,7 +84,12 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
       suffix !== "/deepseek/v1/chat/completions";
     if (req.method !== "POST" || (!messages && !chat && suffix !== "/check")) return res.writeHead(404).end();
     const auth = req.headers.authorization?.replace(/^Bearer /, "") || req.headers["x-api-key"];
-    if (!safeEqual(auth, credential)) return res.writeHead(401).end();
+    function rejectInference(status, inferenceCode, error) {
+      if (suffix === "/check") return res.writeHead(status).end();
+      res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ error, inferenceCode }));
+    }
+    if (!safeEqual(auth, credential)) return rejectInference(401, "platform_auth", "生成服务凭据无效。");
     const headers = { Host: site.host, "X-Forwarded-Host": site.host, "X-Forwarded-Proto": site.protocol.slice(0, -1) };
     for (const name of ["content-type","content-length","authorization","x-api-key","anthropic-version","anthropic-beta","x-lingchuang-turn"])
       if (typeof req.headers[name] === "string") headers[name] = req.headers[name];
@@ -97,7 +102,10 @@ export function isolatedUnits(channelRoot, platformUrl, tokenFor) {
       upstream.on("error", () => res.destroy());
       upstream.pipe(res);
     });
-    next.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    next.on("error", () => {
+      if (res.headersSent) res.destroy();
+      else rejectInference(502, "platform_unavailable", "暂时无法连接平台推理网关。");
+    });
     res.on("close", () => next.destroy());
     req.on("error", () => next.destroy());
     req.pipe(next);

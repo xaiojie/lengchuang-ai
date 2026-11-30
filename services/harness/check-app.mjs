@@ -60,6 +60,31 @@ async function readReceipt(response) {
   return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
 }
 
+const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
+function fields(value, keys, required) {
+  return value !== null && typeof value === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
+    Object.keys(value).every(key => keys.includes(key)) && required.every(key => Object.hasOwn(value, key));
+}
+function validApiCase(item) {
+  if (!fields(item, ["method","path","body","expectStatus","expect"], ["method","path","expectStatus"])) return false;
+  const {method, path, body, expectStatus, expect} = item;
+  if (!methods.includes(method) || typeof path !== "string" || path.length > 2048 || !path.startsWith("/api/") ||
+      /[\\#\x00-\x1f\x7f]/.test(path) || !new URL(path, "http://app.invalid").pathname.startsWith("/api/") ||
+      !Number.isInteger(expectStatus) || expectStatus < 200 || expectStatus > 599) return false;
+  if (Object.hasOwn(item, "body")) {
+    if ((method === "GET" || method === "HEAD") && body !== null) return false;
+    try {
+      const json = JSON.stringify(body);
+      if (typeof json !== "string" || Buffer.byteLength(json) > 64 * 1024) return false;
+    } catch { return false; }
+  }
+  if (!Object.hasOwn(item,"expect")) return true;
+  return fields(expect, ["at","equals"], ["at","equals"]) && Array.isArray(expect.at) && expect.at.length <= 12 &&
+    Array.from(expect.at).every(key => (Number.isSafeInteger(key) && key >= 0) ||
+      (typeof key === "string" && key.length <= 128 && !["__proto__","constructor","prototype"].includes(key))) &&
+    (expect.equals === null || ["string","boolean"].includes(typeof expect.equals) || Number.isFinite(expect.equals));
+}
+
 export async function runAppCheck(args, { workspace, endpoint, token, messageId, signal, onSnapshot, diagnostics = false }) {
   const { mode, cases } = args;
   const browser = mode === "browser";
@@ -84,7 +109,8 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   } else {
     if (mode !== "api") return unavailable();
     if (!source.bundle || source.bundle.runtime === "static") return failed("structure", "bundle");
-    if (!Array.isArray(cases) || !cases.length || cases.length > 4) return failed("cases", "input");
+    if (!Array.isArray(cases) || !cases.length || cases.length > 4 || !Array.from(cases).every(validApiCase))
+      return failed("cases", "input");
     body = { bundle: source.bundle, cases };
   }
   if (!endpoint || !token || !messageId) return unavailable();
@@ -125,7 +151,6 @@ export async function runAppCheck(args, { workspace, endpoint, token, messageId,
   } catch { return unavailable(); }
 }
 
-const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 export function describeCheck(kind, result) {
   const note = result.diagnostic || result.hint;
   const suffix = note ? `\n诊断详情：${note}` : "";

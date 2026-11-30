@@ -1,4 +1,5 @@
 import { queueStart } from "./eligibility";
+import { failedReceiptDetail } from "./receipt-failure";
 import type { PlatformDatabase } from "@/db";
 import type { ModelSelection } from "@/lib/models";
 import { readThread, writeGeneratedVersion } from "@/lib/platform/threads";
@@ -173,19 +174,7 @@ async function finish(db: PlatformDatabase, job: Job, receipt: Receipt) {
     let status = receipt.state === "ready" ? "ready" : cancelled && !timeout ? "cancelled" : "failed";
     let detail = timeout ? "本轮生成超时，已停止。" : cancelled ? "本轮已取消。" : receipt.text;
     let cause = timeout ? "timeout" : cancelled ? "cancelled" : null;
-    if (status === "failed" && !timeout) {
-      const usage = await tx
-        .prepare(
-          `SELECT failure_kind AS kind FROM model_usage
-        WHERE job_id=? AND project_id=? AND thread_id=? ORDER BY created_at DESC,id DESC LIMIT 1`,
-        )
-        .bind(job.id, job.projectId, job.threadId)
-        .first<{ kind: string | null }>();
-      cause = usage?.kind ?? "runtime";
-      if (cause === "rate_limit") detail = "模型供应商正在限流，本轮已停止。稍后可以重新发送。";
-      if (cause === "credentials") detail = "模型供应商拒绝了密钥，请检查个人中心的配置。";
-      if (cause === "credit") detail = "模型供应商余额不足，请检查使用的供应商账号。";
-    }
+    if (status === "failed" && !timeout) ({ cause, detail } = await failedReceiptDetail(tx, job, detail));
     if (
       status === "ready" &&
       receipt.html != null &&
