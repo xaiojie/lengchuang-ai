@@ -918,7 +918,9 @@
 .ws-log {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: clamp(18px, 2.1vw, 32px) var(--chat-gutter);
 }
 .ws-turn {

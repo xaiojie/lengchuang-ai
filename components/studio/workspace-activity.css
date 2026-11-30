@@ -1,13 +1,24 @@
 .ws-conversation-turn {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   margin-bottom: 24px;
 }
 .ws-conversation-turn.ws-task { padding: 0; border: 0; }
-.ws-conversation-turn .ws-turn { min-width: 0; margin: 0; }
+.ws-conversation-turn .ws-turn { min-width: 0; max-width: 100%; margin: 0; }
 .ws-turn-meta time { font-size: 11px; }
-.ws-turn-progress { display: grid; gap: 6px; min-width: 0; scroll-margin: 12px; }
+.ws-turn-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  scroll-margin: 12px;
+}
 .ws-task-status { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; }
 .ws-task-status .ws-task-detail { flex-basis: 100%; }
 .ws-generation-activity {
@@ -51,10 +62,36 @@
 .ws-file-activity [data-state="failed"] small { color: light-dark(#a03026, #ffb5a9); }
 .ws-check-results { margin: 8px 0; }
 .ws-check-results li { grid-template-columns: 16px minmax(0, 1fr) auto; }
-.ws-turn-usage { margin: 8px 0; font-size: 12px; color: var(--w-muted); overflow-wrap: anywhere; }
-.ws-turn-usage summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+.ws-turn-usage {
+  margin: 4px 0 2px;
+  font-size: 12px;
+  color: var(--w-muted);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.ws-turn-usage summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+  color: var(--w-muted);
+  font-size: 12px;
+  list-style: none;
+}
+.ws-turn-usage summary strong {
+  color: var(--w-ink);
+  font-weight: 600;
+}
+.ws-turn-usage summary:hover {
+  border-color: color-mix(in srgb, var(--brand-selected) 35%, var(--w-line));
+  color: var(--w-ink);
+}
 .ws-turn-usage summary:focus-visible { outline: 2px solid var(--w-accent); outline-offset: 3px; }
-.ws-turn-usage p { margin: 3px 0; line-height: 1.6; }
+.ws-turn-usage p { margin: 6px 0 2px 4px; line-height: 1.6; }
 .ws-version-checks { display: block; color: var(--w-muted); font-size: 12px; margin-top: 8px; }
 .ws-current-progress {
   min-height: 36px; margin-bottom: 7px; padding: 6px 10px; border-radius: 8px;

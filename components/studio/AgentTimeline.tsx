@@ -44,6 +44,11 @@ function FileActionIcon({ action }: { action: Extract<AgentStep, { kind: "file" 
   }
 }
 
+function compactCommandLabel(cmd: string): string {
+  const singleLine = cmd.replace(/\s+/g, " ").trim();
+  return singleLine.length > 90 ? singleLine.slice(0, 90) + "…" : singleLine;
+}
+
 function StepCard({
   step,
   onOpenFile,
@@ -87,7 +92,7 @@ function StepCard({
   if (step.kind === "file") {
     const expandable = Boolean((step.diff && step.diff.length > 0) || step.error);
     return (
-      <div className="sbx-card" data-kind="file" data-status={step.status}>
+      <div className="sbx-card" data-kind="file" data-action={step.action} data-status={step.status}>
         <button
           type="button"
           className="sbx-card-head"
@@ -96,7 +101,7 @@ function StepCard({
         >
           <span className="sbx-card-left">
             <FileActionIcon action={step.action} />
-            <span>{fileActionLabel(step.action)}</span>
+            <span className="sbx-card-verb">{fileActionLabel(step.action)}</span>
             <code className="sbx-card-path" title={step.path}>{step.path}</code>
           </span>
           <span className="sbx-card-right">
@@ -107,7 +112,7 @@ function StepCard({
               </span>
             )}
             {step.status === "running" ? (
-              <Loader2 size={13} className="animate-spin" />
+              <Loader2 size={13} />
             ) : step.status === "error" ? (
               <XCircle size={13} color="#ef4444" />
             ) : (
@@ -147,14 +152,15 @@ function StepCard({
       step.status === "running"
         ? "执行中…"
         : step.status === "done"
-          ? `退出码 ${step.exitCode ?? 0}${step.durationMs ? ` · ${(step.durationMs / 1000).toFixed(1)}s` : ""}`
+          ? `成功${step.durationMs ? ` · ${(step.durationMs / 1000).toFixed(1)}s` : ""}`
           : `失败 (${step.exitCode ?? 1})`;
+    const isMultilineOrLong = step.command.includes("\n") || step.command.length > 90;
     return (
       <div className="sbx-card" data-kind="command" data-status={step.status}>
         <button type="button" className="sbx-card-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
           <span className="sbx-card-left">
             <Terminal size={14} />
-            <code className="sbx-card-path" title={step.command}>$ {step.command}</code>
+            <code className="sbx-card-path" title={step.command}>$ {compactCommandLabel(step.command)}</code>
           </span>
           <span className="sbx-card-right">
             <span className="sbx-badge" data-tone={tone}>{statusText}</span>
@@ -163,6 +169,7 @@ function StepCard({
         </button>
         {open && (
           <div className="sbx-card-body">
+            {isMultilineOrLong && <pre className="sbx-cmd-full">$ {step.command}</pre>}
             <pre className="sbx-terminal-pre">{step.output || (step.status === "running" ? "等待终端输出…" : "(无输出)")}</pre>
           </div>
         )}
@@ -201,8 +208,11 @@ export function AgentTimeline({
   onOpenPreview?: () => void;
   onOpenFile?: (path: string) => void;
 }) {
+  const isRunning = snapshot.status === "running" || snapshot.status === "queued";
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const stepsOpen = userExpanded ?? (isRunning || snapshot.steps.length <= 8);
+
   const visibleSteps = snapshot.steps.filter((step, idx) => {
-    // Avoid duplicating the final reply message that is already shown right below the timeline
     if (
       replyContent &&
       step.kind === "text" &&
@@ -224,11 +234,11 @@ export function AgentTimeline({
       <div className="sbx-timeline-head">
         <div className="sbx-timeline-phase">
           <i className="sbx-dot" data-state={snapshot.status} aria-hidden="true" />
-          <span>{snapshot.phase}</span>
+          <span title={snapshot.phase}>{snapshot.phase}</span>
         </div>
         <div className="sbx-timeline-meta">
-          {fileChanges > 0 && <span>修改 {fileChanges} 个文件</span>}
-          {cmdCount > 0 && <span>执行 {cmdCount} 条命令</span>}
+          {fileChanges > 0 && <span className="sbx-meta-pill">改了 {fileChanges} 个文件</span>}
+          {cmdCount > 0 && <span className="sbx-meta-pill">跑了 {cmdCount} 条命令</span>}
           {snapshot.previewUrl && onOpenPreview && (
             <button type="button" className="sbx-preview-chip" onClick={onOpenPreview}>
               <MonitorPlay size={12} />
@@ -246,10 +256,21 @@ export function AgentTimeline({
               <ExternalLink size={12} />
             </a>
           )}
+          {visibleSteps.length > 0 && (
+            <button
+              type="button"
+              className="sbx-collapse-btn"
+              onClick={() => setUserExpanded(!stepsOpen)}
+              aria-expanded={stepsOpen}
+            >
+              {stepsOpen ? "收起过程" : `查看 ${visibleSteps.length} 步`}
+              {stepsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+          )}
         </div>
       </div>
 
-      {visibleSteps.length > 0 && (
+      {stepsOpen && visibleSteps.length > 0 && (
         <div className="sbx-step-list">
           {visibleSteps.map((step) => (
             <StepCard key={step.id} step={step} onOpenFile={onOpenFile} />
