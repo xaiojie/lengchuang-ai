@@ -197,7 +197,22 @@ class AgentRunManager {
       return;
     }
 
+    // Strict per-workspace concurrency lock: abort any earlier active job on the same thread
+    // so two agents NEVER overwrite each other's files or hold duplicate upstream concurrency slots!
+    let cancelledPrev = false;
+    for (const existing of this.runs.values()) {
+      if (!existing.done && existing.projectId === params.projectId && existing.threadId === params.threadId && existing.jobId !== params.jobId) {
+        existing.controller.abort();
+        cancelledPrev = true;
+      }
+    }
+
     const controller = new AbortController();
+    // Safety wall-clock cap (10 min) to prevent zombie runs holding upstream concurrency slots forever
+    const wallTimeout = setTimeout(() => {
+      controller.abort();
+    }, 10 * 60_000);
+
     const run: ActiveRun = {
       jobId: params.jobId,
       projectId: params.projectId,
@@ -210,7 +225,7 @@ class AgentRunManager {
         version: 2,
         jobId: params.jobId,
         status: "running",
-        phase: "正在启动全栈 Docker 沙箱…",
+        phase: cancelledPrev ? "已停止上一轮未结束任务，正在启动新一轮…" : "正在启动全栈 Docker 沙箱…",
         previewUrl: null,
         steps: [],
         updatedAt: Date.now(),
@@ -218,7 +233,12 @@ class AgentRunManager {
     };
     this.runs.set(params.jobId, run);
 
-    void this.executeRun(run, params).finally(() => {
+    void (async () => {
+      // Give cancelled upstream stream a short breath so Moonshot/DeepSeek releases its concurrency slot
+      if (cancelledPrev) await new Promise((r) => setTimeout(r, 1200));
+      await this.executeRun(run, params);
+    })().finally(() => {
+      clearTimeout(wallTimeout);
       run.done = true;
       // Keep finished run in memory briefly so late SSE reconnects get final state cleanly
       setTimeout(() => {
@@ -355,6 +375,10 @@ class AgentRunManager {
             messages,
             tools: AGENT_TOOLS,
             signal: run.controller.signal,
+            onRetryWait: ({ status, attempt, delayMs }) => {
+              run.snapshot.phase = `模型服务限流（HTTP ${status}），${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次重试…`;
+              this.emit(run, false, db);
+            },
             onReasoningDelta: (chunk) => {
               if (!liveSteps.thinking) {
                 liveSteps.thinking = {

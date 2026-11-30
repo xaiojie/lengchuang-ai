@@ -76,6 +76,7 @@ export async function streamChatCompletion(params: {
   signal?: AbortSignal;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
+  onRetryWait?: (info: { status: number; attempt: number; delayMs: number }) => void;
 }): Promise<StreamTurnResult> {
   const key = platformKey(params.provider);
   if (!key) {
@@ -94,20 +95,14 @@ export async function streamChatCompletion(params: {
   };
 
   const extra = effortPayload(params.provider, params.reasoningEffort);
-  let res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify({ ...baseBody, ...extra }),
-    signal: params.signal,
-  });
+  let useExtra = Object.keys(extra).length > 0;
+  let res!: Response;
+  const MAX_RETRIES = 4;
 
-  // Fallback without provider-specific thinking parameter if upstream rejects it with 400
-  if (res.status === 400 && Object.keys(extra).length > 0) {
-    await res.text().catch(() => "");
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (params.signal?.aborted) {
+      throw new Error("任务已取消。");
+    }
     res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -115,9 +110,39 @@ export async function streamChatCompletion(params: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify(baseBody),
+      body: JSON.stringify(useExtra ? { ...baseBody, ...extra } : baseBody),
       signal: params.signal,
     });
+
+    // Fallback without provider-specific thinking parameter if upstream rejects it with 400
+    if (res.status === 400 && useExtra) {
+      await res.text().catch(() => "");
+      useExtra = false;
+      continue;
+    }
+
+    // Auto exponential backoff on HTTP 429 (rate limit / concurrency) or transient 502/503/504
+    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
+      const retryAfter = Number(res.headers.get("retry-after") || "0");
+      await res.text().catch(() => "");
+      const backoffMs = retryAfter > 0 && retryAfter <= 30
+        ? retryAfter * 1000
+        : Math.min(15_000, 2000 * Math.pow(2, attempt));
+      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs });
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          params.signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, backoffMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new Error("任务已取消。"));
+        };
+        params.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      continue;
+    }
+    break;
   }
 
   if (!res.ok) {

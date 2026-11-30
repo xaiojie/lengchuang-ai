@@ -60,7 +60,8 @@ async function resolveTitleCredential(
   _projectId: string,
   selection: ModelSelection,
 ): Promise<KeyCandidate | null> {
-  const candidates: Provider[] = [selection.provider, "deepseek", "moonshotai"];
+  // Always prefer DeepSeek for lightweight background naming so it never consumes Kimi's strict concurrency=1 slot!
+  const candidates: Provider[] = ["deepseek", selection.provider, "moonshotai"];
   const order = candidates.filter((item, idx, arr) => arr.indexOf(item) === idx);
   for (const provider of order) {
     const key = platformKey(provider);

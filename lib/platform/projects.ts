@@ -65,8 +65,10 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
   await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
     .bind(id, projectId, threadId, turn.prompt, turn.requestId, at).run();
   const goal = await readThreadGoal(tx, projectId, threadId, true);
-  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,provider,model,reasoning_effort,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?,?)")
-    .bind(jobId, projectId, threadId, id, selected.provider, selected.model, selected.reasoningEffort ?? null, JSON.stringify(goal), at, at).run();
+  // In Sandbox Agent v2 mode, mark as 'running' immediately so any remote legacy scheduler sharing MySQL never hijacks or flips it to waiting_key.
+  const isSandbox = process.env.LC_SANDBOX_AGENT === "1";
+  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,started_at,provider,model,reasoning_effort,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(jobId, projectId, threadId, id, isSandbox ? "running" : "queued", isSandbox ? at : null, selected.provider, selected.model, selected.reasoningEffort ?? null, JSON.stringify(goal), at, at).run();
   return { jobId, messageId: id };
 }
 
