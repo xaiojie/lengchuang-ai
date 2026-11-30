@@ -186,8 +186,10 @@ test("eight project routes open concurrently and keep their selected model, prev
     return page;
   }));
   const page=pages[0];
+  await page.evaluate(() => { window.__lcNoReload = "kept"; });
   await page.getByRole("complementary",{name:"工作台导航"}).getByRole("link",{name:"项目 8",exact:true}).click();
   await heading(page,"项目 8").waitFor();
+  assert.equal(await page.evaluate(() => window.__lcNoReload), "kept", "switching projects must not reload the browser");
   assert.equal(await page.getByLabel("补充需求").inputValue(),"");
   await page.goto(url(projects[0].id,projects[0].id));
   assert.equal(await page.getByLabel("补充需求").inputValue(),"未发出的想法 1");
@@ -211,9 +213,12 @@ test("two tabs branch from a version, keep both drafts through a publishing conf
   await b.getByLabel("补充需求").fill("备选未发送内容");
   await chooseModel(b,"下一轮模型",encoded(models[1]));
   await panel(b,"源码").click(); await b.getByLabel("网页源码").fill(html("乙方案"));
-  await b.getByLabel("切换对话").selectOption(project); await b.waitForURL(url(project,project));
+  const nav = p => p.getByRole("complementary", { name: "工作台导航" });
+  await b.evaluate(() => { window.__lcNoReload = "kept"; });
+  await nav(b).getByRole("link", { name: "默认对话", exact: true }).click(); await b.waitForURL(url(project,project));
+  assert.equal(await b.evaluate(() => window.__lcNoReload), "kept", "switching threads must not reload the browser");
   assert.equal(await b.getByLabel("补充需求").inputValue(),"");
-  await b.getByLabel("切换对话").selectOption(branch); await b.waitForURL(url(project,branch));
+  await nav(b).getByRole("link", { name: "备选方案", exact: true }).click(); await b.waitForURL(url(project,branch));
   await b.reload(); assert.equal(await b.getByLabel("补充需求").inputValue(),"备选未发送内容");
   assert.equal(await modelPicker(b,"下一轮模型").getAttribute("value"),encoded(models[1]));
   await panel(b,"源码").click(); assert.equal(await b.getByLabel("网页源码").inputValue(),html("乙方案"));
@@ -291,7 +296,7 @@ test("mobile queues, cancels and explicitly resumes the original job after its v
   await button(page,"应用为新版本").click(); await page.getByText(/已恢复为新版本/).waitFor();
   await panel(page,"应用预览").click(); await heading(page.frameLocator('iframe[title="网页运行预览"]'),"冲突后保留的页面").waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
-  await button(page,"返回项目对话").click(); await page.getByLabel("切换对话").waitFor();
+  await button(page,"返回项目对话").click(); await page.getByLabel("补充需求").waitFor();
 });
 
 test("two editors of one conversation can compare and reapply unsaved source against a newer head",async t=>{
@@ -394,12 +399,15 @@ test("a running branch opens its own live preview, native session and sign-in re
   assert.equal(await preview.getByLabel("笔记").inputValue(),"只属于备选方案");
   assert.equal(threads.get(id).projectId,project); assert.ok(calls.some(c=>c.path===`/api/runner/${project}/preview` && c.thread===id));
   const open=page.waitForEvent("popup"); await page.getByRole("link",{name:"在新标签页打开此对话"}).click();
-  const shared=await open; await shared.waitForURL(url(project,id)); assert.equal(await shared.getByLabel("切换对话").inputValue(),id);
-  await shared.getByLabel("切换对话").selectOption(project); await shared.waitForURL(url(project,project));
+  const shared=await open; await shared.waitForURL(url(project,id));
+  const sharedNav = shared.getByRole("complementary", { name: "工作台导航" });
+  await sharedNav.getByRole("link", { name: "实时预览方案", exact: true }).waitFor();
+  assert.equal(await sharedNav.getByRole("link", { name: "实时预览方案", exact: true }).getAttribute("aria-current"), "page");
+  await sharedNav.getByRole("link", { name: "默认对话", exact: true }).click(); await shared.waitForURL(url(project,project));
   await openTool(shared,"应用预览");
   const mainPreview=shared.frameLocator('iframe[title="网页运行预览"]'); await heading(mainPreview,"作品 1").waitFor();
   assert.equal(await mainPreview.getByLabel("笔记").inputValue(),"默认对话自己的笔记");
-  await shared.getByLabel("切换对话").selectOption(id); await shared.waitForURL(url(project,id));
+  await sharedNav.getByRole("link", { name: "实时预览方案", exact: true }).click(); await shared.waitForURL(url(project,id));
   await panel(page,"运行状态").click(); await page.getByText(/在工作台对话区发送需求、切换模型或取消任务/).waitFor();
   await button(page,"查看原生会话").click(); await page.waitForURL(base+"/runtime/fixture/"+id);
   assert.ok(calls.some(c=>c.path===`/api/runner/${project}/launch` && c.thread===id));
@@ -418,7 +426,7 @@ test("a delayed create keeps its unnamed thread and request ID through a concurr
   await button(dialog,"创建对话").click(); await interrupted.committed;
   // The server has committed. Refocusing the tab fetches the new thread while its create reply is still missing.
   await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
-  await page.waitForFunction(()=>document.querySelector('[aria-label="切换对话"]').options.length===2);
+  await page.waitForFunction(()=>document.querySelectorAll('.ws-folder.is-active .ws-thread-item').length===2);
   interrupted.disconnect();
   assert.equal(await dialog.getByRole("alert").textContent(),"网络连接中断，请重新尝试。");
   assert.equal(await title.getAttribute("placeholder"),original);

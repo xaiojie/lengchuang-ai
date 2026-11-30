@@ -82,7 +82,10 @@
 .ws-sidebar-head,
 .ws-brand,
 .ws-nav a,
-.ws-recent a,
+.ws-folder-row,
+.ws-folder-link,
+.ws-thread-item,
+.ws-thread-new,
 .ws-price-link,
 .ws-account-trigger,
 .ws-buttons,
@@ -148,7 +151,6 @@
   margin-top: 4px;
 }
 .ws-nav a,
-.ws-recent a,
 .ws-price-link,
 .ws-account-trigger {
   border-radius: 9px;
@@ -160,7 +162,9 @@
   height: 17px;
 }
 .ws-nav a:hover,
-.ws-recent a:hover,
+.ws-folder-row:hover,
+.ws-thread-item:hover,
+.ws-thread-new:hover,
 .ws-account-trigger:hover,
 .ws-price-link:hover,
 .ws-account-menu :is(a, button):hover {
@@ -169,35 +173,135 @@
 .ws-recent {
   overflow: auto;
   flex: 1;
-  padding-top: 20px;
+  padding-top: 18px;
 }
 .ws-recent > small,
 .ws-recent > p {
   display: block;
-  margin: 0 9px 10px;
+  margin: 0 9px 8px;
   color: var(--w-muted);
   font-size: 12px;
 }
 .ws-recent > p {
   opacity: 0.82;
 }
-.ws-recent a[aria-current="page"] {
+.ws-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-folder-row {
+  gap: 2px;
+  border-radius: 9px;
+  padding: 2px 4px;
+  min-height: 35px;
+}
+.ws-folder.is-active > .ws-folder-row {
+  background: color-mix(in srgb, var(--brand-selected-bg) 52%, transparent);
+}
+.ws-folder.is-active:not(.is-expanded) > .ws-folder-row {
   background: var(--brand-selected-bg);
   color: var(--brand-selected);
 }
-.ws-recent a svg:first-child {
+.ws-folder-toggle,
+.ws-folder-add {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--w-muted);
+  border-radius: 6px;
+  padding: 0;
+}
+.ws-folder-toggle:hover,
+.ws-folder-add:hover {
+  background: color-mix(in srgb, var(--w-ink) 8%, transparent);
+  color: var(--w-ink);
+}
+.ws-folder-add {
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.ws-folder-row:hover .ws-folder-add,
+.ws-folder-row:focus-within .ws-folder-add,
+.ws-folder.is-active .ws-folder-add {
+  opacity: 1;
+}
+.ws-folder-link {
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.ws-folder-link svg:first-child {
   box-sizing: content-box;
   background: var(--w-soft);
-  padding: 4px;
+  padding: 3px;
   border-radius: 5px;
   flex: none;
+  color: var(--w-muted);
 }
-.ws-recent a span {
+.ws-folder.is-active .ws-folder-link svg:first-child {
+  color: var(--brand-selected);
+}
+.ws-folder-link span,
+.ws-thread-item span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.ws-recent a svg:last-child,
+.ws-folder-threads {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 6px 15px;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid var(--w-line);
+}
+.ws-thread-item,
+.ws-thread-new {
+  gap: 7px;
+  min-height: 31px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--w-muted);
+  text-align: left;
+  border: 0;
+  background: transparent;
+  width: 100%;
+}
+.ws-thread-item svg,
+.ws-thread-new svg {
+  flex: none;
+  opacity: 0.78;
+}
+.ws-thread-item[aria-current="page"] {
+  background: var(--brand-selected-bg);
+  color: var(--brand-selected);
+  font-weight: 550;
+}
+.ws-thread-item[aria-current="page"] svg {
+  opacity: 1;
+}
+.ws-thread-new {
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+.ws-thread-new:hover {
+  color: var(--w-accent);
+}
+.ws-thread-loading {
+  font-size: 12px;
+  color: var(--w-muted);
+  padding: 4px 8px;
+}
 .ws-price-link > svg,
 .ws-account-trigger > svg {
   margin-left: auto;
@@ -521,6 +625,53 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ws-chat-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+}
+.ws-chat-thread-tag {
+  flex: none;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--w-muted);
+  background: var(--w-soft);
+  padding: 2px 8px;
+  border-radius: 99px;
+}
+.ws-chat-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ws-head-action {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--w-muted);
+  padding: 0;
+}
+.ws-head-action:hover {
+  background: var(--w-soft);
+  color: var(--w-accent);
+}
+.ws-copy-badge {
+  font-size: 12px;
+  color: var(--w-accent);
+  white-space: nowrap;
+  margin-right: 2px;
 }
 .ws-project-index,
 .ws-register-note {
@@ -1190,24 +1341,6 @@
   }
 }
 
-.ws-thread-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  padding: 5px 13px; border-bottom: 1px solid var(--w-line); background: var(--w-card);
-}
-.ws-thread-choice {
-  display: flex; align-items: center; gap: 6px; min-width: 0;
-  position: relative; color: var(--w-muted); flex: 1;
-}
-.ws-thread-choice select {
-  min-width: 0; width: 100%; appearance: none; background: transparent; border: 0;
-  padding: 6px 18px 6px 0; color: var(--w-ink); font-size: 13px; text-overflow: ellipsis; cursor: pointer;
-}
-.ws-thread-choice option { color: CanvasText; background: Canvas; }
-.ws-thread-choice > svg:first-child { flex: none; }
-.ws-thread-choice > svg:last-child { position: absolute; right: 3px; pointer-events: none; }
-.ws-thread-bar :is(button, a) { min-height: 32px; font-size: 12px; padding: 4px 6px; border-radius: 6px; }
-.ws-thread-bar :is(button, a):hover { color: var(--w-accent); background: var(--w-soft); }
-.ws-thread-bar > small { flex-basis: 100%; color: var(--w-muted); }
 .ws-thread-form label { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; }
 .ws-thread-form :is(input, select) { width: 100%; border: 1px solid var(--w-line); border-radius: 8px; padding: 8px; background: var(--w-bg); }
 .ws-tasks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
@@ -1222,7 +1355,6 @@
 .ws-compare-frame { width: 100%; height: clamp(160px, 37dvh, 420px); border: 1px solid var(--w-line); border-radius: 9px; background: white; }
 .ws-version .ws-buttons { flex-wrap: wrap; }
 @media (max-width: 660px) {
-  .ws-thread-bar { padding: 4px 11px; }
-  .ws-thread-bar :is(button, a), .ws-thread-choice select { min-height: 37px; }
+  .ws-chat-thread-tag { display: none; }
   .ws-task-actions .ws-link { min-height: 36px; }
 }

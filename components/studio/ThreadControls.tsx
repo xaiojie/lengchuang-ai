@@ -1,32 +1,39 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown, ExternalLink, GitBranch, Link2, MessageCircle, Plus, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Check, ExternalLink, GitBranch, Link2, SlidersHorizontal, X } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
 import { modelGroups } from "@/lib/models";
 import { keySettingsLink } from "@/lib/destination";
 import { taskLabel, useTabDraft, workspaceLink, type Task, type Thread, type Versions } from "./thread-state";
 
-export function ThreadPicker({project, current, threads, onCreate}: {
-  project: string; current: Thread; threads: Thread[]; onCreate: () => void;
+export function ChatHeadActions({ project, threadId, settingsOpen, onOpenSettings }: {
+  project: string; threadId: string; settingsOpen: boolean; onOpenSettings: () => void;
 }) {
   const [copyState, setCopyState] = useState("");
-  const list = threads.some(item => item.id === current.id) ? threads : [current, ...threads];
+  useEffect(() => {
+    if (!copyState) return;
+    const timer = setTimeout(() => setCopyState(""), 2200);
+    return () => clearTimeout(timer);
+  }, [copyState]);
   async function copy() {
-    try { await navigator.clipboard.writeText(location.origin + workspaceLink(project, current.id)); setCopyState("对话链接已复制"); }
-    catch { setCopyState("请从地址栏复制当前对话的网址。"); }
+    try {
+      await navigator.clipboard.writeText(location.origin + workspaceLink(project, threadId));
+      setCopyState("已复制");
+    } catch {
+      setCopyState("请从地址栏复制");
+    }
   }
-  return <div className="ws-thread-bar">
-    <label className="ws-thread-choice" title="切换对话"><MessageCircle size={15}/>
-      <select aria-label="切换对话" value={current.id} onChange={e => location.assign(workspaceLink(project, e.target.value))}>
-        {list.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-      </select><ChevronDown size={13}/>
-    </label>
-    <button type="button" className="ws-plain" onClick={onCreate}><Plus size={15}/> 新建对话</button>
-    <a className="ws-plain" href={workspaceLink(project, current.id)} target="_blank" rel="noreferrer"
+  return <div className="ws-chat-actions">
+    {copyState && <small className="ws-copy-badge" role="status">{copyState}</small>}
+    <a className="ws-head-action" href={workspaceLink(project, threadId)} target="_blank" rel="noreferrer"
       title="在新标签页打开此对话" aria-label="在新标签页打开此对话"><ExternalLink size={15}/></a>
-    <button type="button" className="ws-plain" aria-label="复制对话链接" title="复制对话链接" onClick={() => void copy()}><Link2 size={15}/></button>
-    {copyState && <small role="status">{copyState}</small>}
+    <button type="button" className="ws-head-action" aria-label="复制对话链接" title="复制对话链接" onClick={() => void copy()}>
+      {copyState === "已复制" ? <Check size={15}/> : <Link2 size={15}/>}
+    </button>
+    <button type="button" className="ws-head-action" aria-label="打开会话设置" aria-controls="ws-tool-panel"
+      aria-expanded={settingsOpen} onClick={onOpenSettings}><SlidersHorizontal size={16}/></button>
   </div>;
 }
 
@@ -38,9 +45,11 @@ function readAttempt(value: string) {
   } catch {}
   return null;
 }
-export function NewThread({root, project, versions, starting, count, close}: {
-  root: string; project: string; versions: Versions; starting: string | null; count: number; close: () => void;
+export function NewThread({root, project, versions, starting, count, close, onCreated}: {
+  root: string; project: string; versions: Versions; starting: string | null; count: number;
+  close: () => void; onCreated?: (thread: Thread) => void;
 }) {
+  const router = useRouter();
   const [attempt, storeAttempt] = useTabDraft("lc:workspace:" + project + ":" + versions.thread.id + ":new-thread");
   const [prior] = useState(() => readAttempt(attempt));
   const [suggestion] = useState(() => `对话 ${count + 1}`);
@@ -61,7 +70,9 @@ export function NewThread({root, project, versions, starting, count, close}: {
       const {thread} = await api<{thread: Thread}>(root + "/threads", {title: name, requestId,
         ...(base === "published" ? {} : {baseVersionId: base === "blank" ? null : base})});
       storeAttempt("");
-      location.assign(workspaceLink(project, thread.id));
+      onCreated?.(thread);
+      close();
+      router.push(workspaceLink(project, thread.id));
     } catch (e) { setError(errorText(e)); lock.current = false; setBusy(false); }
   }
   return <dialog ref={dialog} className="ws-dialog ws-thread-dialog" aria-labelledby="new-thread-title" onCancel={e => { e.preventDefault(); if (!busy) dismiss(); }}>

@@ -3,7 +3,7 @@ import { FileArchive, GitFork, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/lib/browser-api";
 
-export function ImportSource({ onClose }: { onClose: () => void }) {
+export function ImportSource({ onClose, onImported }: { onClose: () => void; onImported?: (id: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<"file" | "git">("file"),
     [file, setFile] = useState<File | null>(null),
@@ -56,9 +56,12 @@ export function ImportSource({ onClose }: { onClose: () => void }) {
         ...(bundle && {bundle}),
         requestId: pending.current.id,
       });
-      // Load the new project using the session cookie returned by the import.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign("/workspace/" + encodeURIComponent(result.id));
+      if (onImported) {
+        onImported(result.id);
+      } else {
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+        window.location.assign("/workspace/" + encodeURIComponent(result.id));
+      }
     } catch (ex) {
       setError(ex instanceof Error ? ex.message : "导入失败，请重试。");
     } finally {

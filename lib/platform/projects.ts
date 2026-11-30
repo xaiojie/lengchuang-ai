@@ -89,8 +89,28 @@ export async function listProjects(db: PlatformDatabase, request: Request) {
   const token = await requestTokenHash(request);
   if (!token) return reply({ projects: [] });
   const rows = await db.prepare(`SELECT id,title,updated_at AS updatedAt,provider,model FROM projects
-    WHERE owner_id IN (${accessibleOwners}) ORDER BY updated_at DESC,seq DESC`).bind(token, Date.now()).all();
-  return reply({ projects: rows.results });
+    WHERE owner_id IN (${accessibleOwners}) ORDER BY updated_at DESC,seq DESC`).bind(token, Date.now()).all<
+      { id: string; title: string; updatedAt: string; provider: string; model: string }
+    >();
+  if (!rows.results.length) return reply({ projects: [] });
+  const ids = rows.results.map((project) => project.id);
+  const placeholders = ids.map(() => "?").join(",");
+  const threadRows = await db.prepare(`SELECT id, project_id AS projectId, title, updated_at AS updatedAt
+    FROM project_threads WHERE project_id IN (${placeholders})
+    ORDER BY (id = project_id) DESC, updated_at DESC, id`).bind(...ids).all<
+      { id: string; projectId: string; title: string; updatedAt: string }
+    >();
+  const byProject = new Map<string, { id: string; projectId: string; title: string; updatedAt: string }[]>();
+  for (const row of threadRows.results) {
+    const list = byProject.get(row.projectId) ?? [];
+    list.push(row);
+    byProject.set(row.projectId, list);
+  }
+  const projects = rows.results.map((project) => ({
+    ...project,
+    threads: byProject.get(project.id) ?? [{ id: project.id, projectId: project.id, title: "默认对话", updatedAt: project.updatedAt }],
+  }));
+  return reply({ projects });
 }
 
 type TaskRow = ModelSelection & {

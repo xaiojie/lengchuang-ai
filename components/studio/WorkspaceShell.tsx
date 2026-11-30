@@ -1,0 +1,26 @@
+"use client";
+
+import { useParams, useSearchParams } from "next/navigation";
+import { isProvider } from "@/lib/models";
+import { Workspace } from "./Workspace";
+
+export function WorkspaceShell() {
+  const params = useParams<{ id?: string | string[] }>();
+  const search = useSearchParams();
+  const rawId = Array.isArray(params?.id) ? params.id[0] : params?.id;
+  let projectId: string | undefined;
+  if (rawId) {
+    try {
+      projectId = decodeURIComponent(rawId);
+    } catch {
+      projectId = rawId;
+    }
+  }
+  const threadValues = search.getAll("thread");
+  const threadId = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
+  const rawView = search.get("view");
+  const view = rawView === "profile" || rawView === "projects" ? rawView : "new";
+  const rawProvider = search.get("provider") ?? undefined;
+  const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
+  return <Workspace projectId={projectId} threadId={threadId} view={view} keyProvider={keyProvider} />;
+}

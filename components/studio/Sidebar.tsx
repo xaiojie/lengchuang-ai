@@ -1,21 +1,26 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccountLink } from "./AccountDialog";
 import { validDestination } from "@/lib/destination";
 import { BrandMark } from "@/components/BrandMark";
+import { workspaceLink } from "./thread-state";
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   CircleUserRound,
   Folder,
+  FolderOpen,
   Folders,
   Globe,
   Grid2X2,
   KeyRound,
   LogOut,
   Menu,
+  MessageCircle,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -24,7 +29,9 @@ import {
   Sun,
   Wallet,
 } from "lucide-react";
-export type ProjectSummary = { id: string; title: string; updatedAt: string };
+
+export type ThreadSummary = { id: string; projectId: string; title: string; updatedAt: string };
+export type ProjectSummary = { id: string; title: string; updatedAt: string; threads?: ThreadSummary[] };
 export type Appearance = { theme: "light" | "system" | "dark"; color: "indigo" | "blue" | "green" | "violet" };
 const colors = [
   ["indigo", "品牌靛蓝"],
@@ -36,6 +43,11 @@ const colors = [
 export function Sidebar({
   projects,
   id,
+  activeThreadId,
+  threadsByProject,
+  loadingThreads,
+  onExpandProject,
+  onCreateThread,
   user,
   name,
   appearance,
@@ -50,6 +62,11 @@ export function Sidebar({
 }: {
   projects: ProjectSummary[];
   id?: string;
+  activeThreadId?: string;
+  threadsByProject: Record<string, ThreadSummary[]>;
+  loadingThreads: Record<string, boolean>;
+  onExpandProject: (projectId: string) => void;
+  onCreateThread: (projectId: string) => void;
   user: { email: string } | null;
   name: string;
   appearance: Appearance;
@@ -63,8 +80,11 @@ export function Sidebar({
   onOpen: (v: boolean) => void;
 }) {
   const [accountReturn, setAccountReturn] = useState<string | null>(null);
+  const [manuallyOpened, setManuallyOpened] = useState<Record<string, boolean>>({});
+  const [collapsedForActive, setCollapsedForActive] = useState<Record<string, string>>({});
   const foot = useRef<HTMLDivElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     if (!accountReturn) return;
     function click(e: PointerEvent) {
@@ -80,6 +100,39 @@ export function Sidebar({
       document.removeEventListener("keydown", escape);
     };
   }, [accountReturn]);
+
+  function isFolderExpanded(projectId: string) {
+    if (projectId === id) return collapsedForActive[projectId] !== id;
+    return Boolean(manuallyOpened[projectId]);
+  }
+
+  function toggleFolder(projectId: string) {
+    const currentlyExpanded = isFolderExpanded(projectId);
+    const nextOpen = !currentlyExpanded;
+    if (nextOpen) onExpandProject(projectId);
+    if (projectId === id) {
+      setCollapsedForActive((prev) => {
+        const next = { ...prev };
+        if (nextOpen) delete next[projectId];
+        else next[projectId] = id;
+        return next;
+      });
+    }
+    setManuallyOpened((prev) => ({ ...prev, [projectId]: nextOpen }));
+  }
+
+  function openFolder(projectId: string) {
+    setCollapsedForActive((prev) => {
+      if (!(projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+    setManuallyOpened((prev) => (prev[projectId] ? prev : { ...prev, [projectId]: true }));
+    onExpandProject(projectId);
+    onOpen(false);
+  }
+
   const label = name || user?.email.split("@")[0] || "访客";
   return (
     <>
@@ -116,30 +169,107 @@ export function Sidebar({
           <a href="/#cases" title="案例库">
             <Grid2X2 /> <span>案例库</span>
           </a>
-          <a href="/workspace" title="新建应用">
+          <Link href="/workspace" prefetch={false} title="新建应用" onClick={() => onOpen(false)}>
             <Plus /> <span>新建应用</span>
-          </a>
-          <a href="/workspace?view=projects" title="项目列表">
+          </Link>
+          <Link href="/workspace?view=projects" prefetch={false} title="项目列表" onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
-          </a>
+          </Link>
         </nav>
         <div className="ws-recent">
           <small>最近项目</small>
           {projects.length === 0 ? (
             <p>创建的网页会出现在这里。</p>
           ) : (
-            projects.map((project) => (
-              <a
-                key={project.id}
-                href={"/workspace/" + project.id}
-                title={project.title}
-                aria-current={project.id === id ? "page" : undefined}
-              >
-                <Folder size={15} />
-                <span>{project.title}</span>
-                <ChevronRight size={13} />
-              </a>
-            ))
+            <div className="ws-folder-list" role="list" aria-label="项目与对话">
+              {projects.map((project) => {
+                const isActiveProject = project.id === id;
+                const isExpanded = isFolderExpanded(project.id);
+                const rawThreads = threadsByProject[project.id] ?? project.threads;
+                const folderThreads = rawThreads?.length
+                  ? rawThreads
+                  : [{ id: project.id, projectId: project.id, title: "默认对话", updatedAt: project.updatedAt }];
+                const currentThreadId = isActiveProject ? (activeThreadId || project.id) : undefined;
+                return (
+                  <div
+                    key={project.id}
+                    role="listitem"
+                    className={"ws-folder" + (isExpanded ? " is-expanded" : "") + (isActiveProject ? " is-active" : "")}
+                  >
+                    <div className="ws-folder-row">
+                      <button
+                        type="button"
+                        className="ws-folder-toggle"
+                        aria-expanded={isExpanded}
+                        aria-label={isExpanded ? `收起 ${project.title} 的对话` : `展开 ${project.title} 的对话`}
+                        onClick={() => toggleFolder(project.id)}
+                      >
+                        {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
+                      <Link
+                        className="ws-folder-link"
+                        href={"/workspace/" + encodeURIComponent(project.id)}
+                        prefetch={false}
+                        title={project.title}
+                        aria-current={isActiveProject && !isExpanded ? "page" : undefined}
+                        onClick={() => openFolder(project.id)}
+                      >
+                        {isExpanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                        <span>{project.title}</span>
+                      </Link>
+                      <button
+                        type="button"
+                        className="ws-folder-add"
+                        title="新建对话"
+                        aria-label={`在 ${project.title} 新建对话`}
+                        onClick={() => {
+                          openFolder(project.id);
+                          onCreateThread(project.id);
+                        }}
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                    {isExpanded && (
+                      <div className="ws-folder-threads" role="group" aria-label={`${project.title} 的对话`}>
+                        {loadingThreads[project.id] && !rawThreads?.length ? (
+                          <span className="ws-thread-loading">正在读取对话…</span>
+                        ) : (
+                          folderThreads.map((thread) => {
+                            const isCurrentThread = isActiveProject && thread.id === currentThreadId;
+                            return (
+                              <Link
+                                key={thread.id}
+                                className="ws-thread-item"
+                                href={workspaceLink(project.id, thread.id)}
+                                prefetch={false}
+                                title={thread.title}
+                                aria-current={isCurrentThread ? "page" : undefined}
+                                onClick={() => onOpen(false)}
+                              >
+                                <MessageCircle size={13} />
+                                <span>{thread.title}</span>
+                              </Link>
+                            );
+                          })
+                        )}
+                        <button
+                          type="button"
+                          className="ws-thread-new"
+                          onClick={() => {
+                            onOpen(false);
+                            onCreateThread(project.id);
+                          }}
+                        >
+                          <Plus size={13} />
+                          <span>新建对话</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
         <div className="ws-side-foot" ref={foot}>
@@ -157,14 +287,14 @@ export function Sidebar({
             <div className="ws-account-menu">
               <strong>{label}</strong>
               <small>{user?.email || "本机访客"}</small>
-              <a href="/workspace?view=profile">
+              <Link href="/workspace?view=profile" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
                 <CircleUserRound />
                 个人中心
-              </a>
-              <a href="/workspace?view=profile#keys">
+              </Link>
+              <Link href="/workspace?view=profile#keys" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
                 <KeyRound />
                 模型密钥
-              </a>
+              </Link>
               <button className="ws-account-item" aria-haspopup="dialog" onClick={() => {
                 accountButton.current?.focus({preventScroll: true});
                 setAccountReturn(null);

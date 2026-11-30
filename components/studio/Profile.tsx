@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, CircleAlert,
   CircleUserRound, HardDrive, KeyRound, LockKeyhole, Pencil, Trash2, Wallet,
@@ -61,7 +62,7 @@ function ProjectStats({ counts }: { counts?: Counts }) {
     <section className="profile-stats" aria-labelledby="profile-stat-heading">
       <header>
         <h2 id="profile-stat-heading"><HardDrive size={17} aria-hidden="true" />项目与存储</h2>
-        <a className="profile-text-action" href="/workspace?view=projects">项目列表<ArrowRight size={14} aria-hidden="true" /></a>
+        <Link className="profile-text-action" href="/workspace?view=projects" prefetch={false}>项目列表<ArrowRight size={14} aria-hidden="true" /></Link>
       </header>
       <dl>
         <div><dt>项目总数</dt><dd>{counts?.projects == null ? "—" : countFormat.format(Number(counts.projects))}</dd></div>

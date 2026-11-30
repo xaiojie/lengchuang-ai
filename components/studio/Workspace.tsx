@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -13,7 +15,6 @@ import {
   MessageCircle,
   Monitor,
   Plus,
-  SlidersHorizontal,
   Users,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
@@ -21,14 +22,14 @@ import { ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
 import type { ModelSelection, Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
-import { Sidebar, type Appearance, type ProjectSummary } from "./Sidebar";
+import { Sidebar, type Appearance, type ProjectSummary, type ThreadSummary } from "./Sidebar";
 import { ProjectTools, type Tool } from "./ProjectTools";
-import { NewThread, ThreadPicker } from "./ThreadControls";
+import { ChatHeadActions, NewThread } from "./ThreadControls";
 import { ConversationTurn } from "./ConversationTurn";
 import { ThreadGoal } from "./ThreadGoal";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
-import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail } from "./thread-state";
-import { useThreadData } from "./useThreadData";
+import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
+import { clearThreadDataCache, useThreadData } from "./useThreadData";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
@@ -80,19 +81,23 @@ export function Workspace({
   keyProvider?: Provider;
   view?: "new" | "projects" | "profile";
 }) {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
     [name, setName] = useState(""),
     [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [threadsByProject, setThreadsByProject] = useState<Record<string, ThreadSummary[]>>({});
+  const [loadingThreads, setLoadingThreads] = useState<Record<string, boolean>>({});
+  const [pendingNewThread, setPendingNewThread] = useState<string | null>(null);
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
-    [sendError, setSendError] = useState(""),
+    [sendErrorState, setSendErrorState] = useState<{ scope: string; text: string }>({ scope: "", text: "" }),
     [retry, setRetry] = useState(0);
   const [sending, setSending] = useState(false),
     [savingGoal, setSavingGoal] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
   const [tool, setTool] = useState<Tool | null>(null),
-    [previewVersion, setPreviewVersion] = useState<string | null>(null),
+    [previewState, setPreviewState] = useState<{ scope: string; version: string | null }>({ scope: "", version: null }),
     [toolsOpen, setToolsOpen] = useState(false),
     [showPricing, setShowPricing] = useState(false),
     [drawer, setDrawer] = useState(false);
@@ -116,11 +121,91 @@ export function Workspace({
   const [prompt, setPrompt] = useTabDraft(scope + "prompt");
   const [choice, setChoice] = useTabDraft(scope + "model");
   const [previousRequest, setPreviousRequest] = useTabDraft(scope + "send");
-  const [newThread, setNewThread] = useState<{base: string | null} | null>(null);
+  const [newThreadState, setNewThreadState] = useState<{ scope: string; base: string | null } | null>(null);
   const [taskBusy, setTaskBusy] = useState<string[]>([]);
-  const [taskNotice, setTaskNotice] = useState("");
+  const [taskNoticeState, setTaskNoticeState] = useState<{ scope: string; text: string }>({ scope: "", text: "" });
+  const sendError = sendErrorState.scope === scope ? sendErrorState.text : "";
+  const setSendError = useCallback((text: string) => setSendErrorState({ scope, text }), [scope]);
+  const taskNotice = taskNoticeState.scope === scope ? taskNoticeState.text : "";
+  const setTaskNotice = useCallback((text: string) => setTaskNoticeState({ scope, text }), [scope]);
+  const previewVersion = previewState.scope === scope ? previewState.version : null;
+  const setPreviewVersion = useCallback((version: string | null) => setPreviewState({ scope, version }), [scope]);
+  const newThread = newThreadState?.scope === scope ? { base: newThreadState.base } : null;
+  const setNewThread = useCallback((next: { base: string | null } | null) => setNewThreadState(next ? { scope, base: next.base } : null), [scope]);
+
   const {detail, versions, threads, runner, live, error: threadError, warning, root, runnerRoot, query, accept,
     refreshDetail, loadVersions} = useThreadData(projectId, selected, retry);
+
+  const effectiveThreadsByProject = useMemo(() => {
+    if (!projectId || !threads.length) return threadsByProject;
+    return {
+      ...threadsByProject,
+      [projectId]: threads.map((t) => ({ id: t.id, projectId: t.projectId, title: t.title, updatedAt: t.updatedAt })),
+    };
+  }, [threadsByProject, projectId, threads]);
+
+  const activeNewThread = newThread ?? (pendingNewThread && pendingNewThread === projectId && versions ? { base: null } : null);
+
+  const loadProjectThreads = useCallback((targetId: string) => {
+    if (effectiveThreadsByProject[targetId]?.length || loadingThreads[targetId]) return;
+    const fromProjects = projects.find((p) => p.id === targetId)?.threads;
+    if (fromProjects?.length) {
+      setThreadsByProject((prev) => ({ ...prev, [targetId]: fromProjects }));
+      return;
+    }
+    setLoadingThreads((prev) => ({ ...prev, [targetId]: true }));
+    void api<{ threads: Thread[] }>("/api/projects/" + encodeURIComponent(targetId) + "/threads")
+      .then((res) => {
+        setThreadsByProject((prev) => ({
+          ...prev,
+          [targetId]: res.threads.map((t) => ({ id: t.id, projectId: t.projectId, title: t.title, updatedAt: t.updatedAt })),
+        }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoadingThreads((prev) => {
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+      });
+  }, [effectiveThreadsByProject, loadingThreads, projects]);
+
+  const handleCreateThread = useCallback((targetProjectId: string) => {
+    if (targetProjectId === projectId && versions) {
+      setPendingNewThread(null);
+      setNewThread({ base: null });
+      return;
+    }
+    setPendingNewThread(targetProjectId);
+    if (targetProjectId !== projectId) {
+      router.push("/workspace/" + encodeURIComponent(targetProjectId));
+    }
+  }, [projectId, versions, router, setNewThread]);
+
+  const handleThreadCreated = useCallback((created: Thread) => {
+    setThreadsByProject((prev) => {
+      const existing = prev[created.projectId] ?? [];
+      if (existing.some((t) => t.id === created.id)) return prev;
+      const summary: ThreadSummary = { id: created.id, projectId: created.projectId, title: created.title, updatedAt: created.updatedAt };
+      const defaultThread = existing.find((t) => t.id === created.projectId);
+      const rest = existing.filter((t) => t.id !== created.projectId);
+      return { ...prev, [created.projectId]: defaultThread ? [defaultThread, summary, ...rest] : [summary, ...rest] };
+    });
+  }, []);
+
+  const refreshProjectsList = useCallback(async (signal?: AbortSignal) => {
+    const list = await api<{ projects: ProjectSummary[] }>("/api/projects", undefined, signal);
+    if (signal?.aborted) return;
+    setProjects(list.projects);
+    setThreadsByProject((prev) => {
+      const next = { ...prev };
+      for (const p of list.projects) {
+        if (p.threads?.length) next[p.id] = p.threads;
+      }
+      return next;
+    });
+  }, []);
   const model = readModelChoice(choice) ?? detail?.thread ?? catalog.default;
   function selectModel(selection: ModelSelection) { setChoice(selection.provider + ":" + selection.model); }
   const appearance: Appearance = {
@@ -141,8 +226,7 @@ export function Workspace({
       try {
         const session = await api<{ user: User | null }>("/api/session", undefined, signal);
         setUser(session.user);
-        const list = await api<{ projects: ProjectSummary[] }>("/api/projects", undefined, signal);
-        setProjects(list.projects);
+        await refreshProjectsList(signal);
         if (session.user) {
           void api<{ account: { displayName: string | null } | null }>(
             "/api/account/model",
@@ -167,7 +251,7 @@ export function Workspace({
     }
     void boot();
     return () => c.abort();
-  }, [retry]);
+  }, [retry, refreshProjectsList]);
   const tasks = useMemo(() => detail ? visibleTasks(detail) : [], [detail]);
   const conversation = useMemo(() => detail && conversationTurns(detail, tasks), [detail, tasks]);
   const versionNumbers = useMemo(() => new Map(versions?.versions.map((item, i) => [item.id, versions.versions.length - i])), [versions]);
@@ -175,21 +259,21 @@ export function Workspace({
   const foreground = tasks.find(task => task.status === "running") ?? tasks.find(working);
   const progress = foreground && conversation?.byJob.get(foreground.id);
   const focusJob = foreground?.id ?? detail?.task?.id;
-  const [disclosure, setDisclosure] = useState<{focusJob?: string; open: string | null} | null>(null);
-  const expandedActivity = disclosure && disclosure.focusJob === focusJob ? disclosure.open : foreground?.id;
+  const [disclosure, setDisclosure] = useState<{scope: string; focusJob?: string; open: string | null} | null>(null);
+  const expandedActivity = disclosure && disclosure.scope === scope && disclosure.focusJob === focusJob ? disclosure.open : foreground?.id;
   const status = tasks.length ? taskLabel(foreground ?? tasks[0])
     : versions?.thread.headVersionId ? "当前草稿已就绪" : "等待项目需求";
   const chatReady = Boolean(!loading && detail && versions && !error && !threadError);
   useLayoutEffect(() => {
     if (log.current && followLog.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [chatReady, detail?.messages.length, progress?.activity?.revision]);
+  }, [scope, chatReady, detail?.messages.length, progress?.activity?.revision]);
   function toggleActivity(id: string) {
     followLog.current = false;
-    setDisclosure({focusJob, open: expandedActivity === id ? null : id});
+    setDisclosure({scope, focusJob, open: expandedActivity === id ? null : id});
   }
   function revealProgress(id: string) {
     followLog.current = false;
-    setDisclosure({focusJob, open: id});
+    setDisclosure({scope, focusJob, open: id});
     requestAnimationFrame(() => {
       const element = document.getElementById(taskAnchor(id));
       element?.scrollIntoView({block: "start"});
@@ -221,9 +305,13 @@ export function Workspace({
       if (!projectId) {
         const result = await api<{ project: ProjectSummary }>("/api/projects", data);
         setPrompt(""); setChoice(""); setPreviousRequest("");
-        // A new project must load with the current session cookie, including in the built Vinext app.
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.assign("/workspace/" + result.project.id);
+        const created: ProjectSummary = {
+          ...result.project,
+          threads: [{ id: result.project.id, projectId: result.project.id, title: "默认对话", updatedAt: result.project.updatedAt }],
+        };
+        setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+        setThreadsByProject((prev) => ({ ...prev, [created.id]: created.threads! }));
+        router.push("/workspace/" + encodeURIComponent(result.project.id));
         return;
       }
       const d = await api<Detail>(root + "/messages" + query, data);
@@ -322,7 +410,12 @@ export function Workspace({
     >
       <Sidebar
         id={projectId}
+        activeThreadId={detail?.thread.id ?? selected}
         projects={projects}
+        threadsByProject={effectiveThreadsByProject}
+        loadingThreads={loadingThreads}
+        onExpandProject={loadProjectThreads}
+        onCreateThread={handleCreateThread}
         user={user}
         name={name}
         appearance={appearance}
@@ -333,11 +426,12 @@ export function Workspace({
         onCollapse={() => setFold(String(!collapsed))}
         onOpenPricing={() => setShowPricing(true)}
         divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
-        onLogout={() =>
+        onLogout={() => {
+          clearThreadDataCache();
           void api("/api/auth/logout", {})
             .then(() => location.replace("/"))
-            .catch((ex) => setError(errorText(ex)))
-        }
+            .catch((ex) => setError(errorText(ex)));
+        }}
       />
       <div className="ws-main">
         {error || threadError ? (
@@ -358,10 +452,10 @@ export function Workspace({
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <h1>我的项目</h1>
-            <a className="ws-primary" href="/workspace">
+            <Link className="ws-primary" href="/workspace" prefetch={false}>
               <Plus size={15} />
               新建应用
-            </a>
+            </Link>
             {loading ? (
               <p>正在读取…</p>
             ) : !projects.length ? (
@@ -372,11 +466,11 @@ export function Workspace({
             ) : (
               <div className="ws-project-grid">
                 {projects.map((p) => (
-                  <a className="project-card" key={p.id} href={"/workspace/" + p.id}>
+                  <Link className="project-card" key={p.id} href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
                     <Folder size={23} />
                     <h2>{p.title}</h2>
                     <small>更新于 {new Date(p.updatedAt).toLocaleDateString("zh-CN")}</small>
-                  </a>
+                  </Link>
                 ))}
               </div>
             )}
@@ -415,16 +509,21 @@ export function Workspace({
           <div className={"ws-project" + (toolsOpen ? " show-tools" : "")}>
             <section className="ws-chat" aria-label="项目对话">
               <div className="ws-chat-head">
-                <a href="/workspace?view=projects" className="ws-project-index">
+                <Link href="/workspace?view=projects" prefetch={false} className="ws-project-index">
                   <ChevronLeft size={13} />
                   我的项目
-                </a>
-                <h1 title={detail.project.title}>{detail.project.title}</h1>
-                <button aria-label="打开会话设置" aria-controls="ws-tool-panel" aria-expanded={toolsOpen && tool === "settings"} onClick={() => selectTool("settings")}>
-                  <SlidersHorizontal size={17} />
-                </button>
+                </Link>
+                <div className="ws-chat-title">
+                  <h1 title={detail.project.title}>{detail.project.title}</h1>
+                  <span className="ws-chat-thread-tag" title={detail.thread.title}>{detail.thread.title}</span>
+                </div>
+                <ChatHeadActions
+                  project={projectId}
+                  threadId={detail.thread.id}
+                  settingsOpen={toolsOpen && tool === "settings"}
+                  onOpenSettings={() => selectTool("settings")}
+                />
               </div>
-              <ThreadPicker project={projectId} current={detail.thread} threads={threads} onCreate={() => setNewThread({base: null})}/>
               {detail.goal && <ThreadGoal goal={detail.goal} endpoint={root + "/goal" + query} onSaving={setSavingGoal}/>}
               <div className="ws-mobile-tools">
                 <button ref={mobileToolsButton} aria-controls="ws-tool-panel" aria-expanded={toolsOpen} onClick={() => selectTool(tool ?? "preview")}>
@@ -502,9 +601,13 @@ export function Workspace({
           </div>
         )}
       </div>
-      {newThread && projectId && versions && <NewThread root={root} project={projectId} versions={versions} starting={newThread.base}
-        count={threads.length} close={() => setNewThread(null)}/>}
-      {showImport && <ImportSource onClose={() => setShowImport(false)} />}
+      {activeNewThread && projectId && versions && <NewThread root={root} project={projectId} versions={versions} starting={activeNewThread.base}
+        count={(effectiveThreadsByProject[projectId] ?? threads).length} close={() => { setNewThread(null); setPendingNewThread(null); }} onCreated={handleThreadCreated}/>}
+      {showImport && <ImportSource onClose={() => setShowImport(false)} onImported={(newId) => {
+        setShowImport(false);
+        void refreshProjectsList().catch(() => {});
+        router.push("/workspace/" + encodeURIComponent(newId));
+      }} />}
       {showPricing && <PricingDialog onClose={() => setShowPricing(false)} />}
     </main>
   );
