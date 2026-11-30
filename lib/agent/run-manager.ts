@@ -7,7 +7,7 @@ import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } 
 import { buildSandboxSystemPrompt } from "./prompt";
 import { compactSnapshotForDb, type AgentRunSnapshot, type AgentStep } from "./types";
 
-const MAX_AGENT_ITERATIONS = 18;
+const MAX_AGENT_ITERATIONS = 36;
 
 const AGENT_TOOLS: ChatToolDefinition[] = [
   {
@@ -328,6 +328,7 @@ class AgentRunManager {
       messages.push({ role: "user", content: params.prompt });
 
       let finalAssistantText = "";
+      let completedNaturally = false;
       let stepCounter = 0;
       const nextStepId = () => `${params.jobId}-s${++stepCounter}`;
 
@@ -335,6 +336,12 @@ class AgentRunManager {
       for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
         if (run.controller.signal.aborted) {
           throw new Error("任务已由用户取消。");
+        }
+        if (iter === MAX_AGENT_ITERATIONS - 3) {
+          messages.push({
+            role: "system",
+            content: "提示：本轮剩余工具调用步数不多，请尽快完成剩余核心文件写入并运行 npm run build 验证后收尾总结。",
+          });
         }
 
         run.snapshot.phase = iter === 0 ? "正在思考并规划实现…" : `第 ${iter + 1} 轮：继续编写与验证…`;
@@ -470,6 +477,7 @@ class AgentRunManager {
 
         // If no tool calls, agent is finished!
         if (turnResult.toolCalls.length === 0) {
+          completedNaturally = true;
           break;
         }
 
@@ -720,7 +728,9 @@ class AgentRunManager {
         .first<{ headVersionId: string | null; publishedBaseVersionId: string | null }>();
 
       const fallbackHtml = buildFallbackHtml(projectRow?.title || "棱创AI 全栈应用", run.snapshot.previewUrl);
-      const replyContent = finalAssistantText || "已完成代码编写与构建检查，右侧可实时预览并体验前后端功能。";
+      const replyContent = completedNaturally
+        ? finalAssistantText || "已完成代码编写与构建检查，右侧可实时预览并体验前后端功能。"
+        : `${finalAssistantText ? finalAssistantText + "\n\n" : ""}⚠️ 本轮已达到单次最大执行步数（${MAX_AGENT_ITERATIONS} 步），当前已完成的文件已自动保存，请直接回复「继续」接着完成剩余页面与构建检查。`;
 
       await db.transaction(async (tx) => {
         await tx
