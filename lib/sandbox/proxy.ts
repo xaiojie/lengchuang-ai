@@ -29,6 +29,13 @@ function rewriteHtml(html: string, basePath: string, rewriteDevAssets: boolean):
   const cleanBase = basePath.replace(/\/+$/, "");
   let out = html;
   if (rewriteDevAssets) {
+    // 1. Rewrite inline <script type="module"> blocks (e.g. Vite React Refresh preamble `/@react-refresh`)
+    out = out.replace(
+      /(<script\b[^>]*\btype=["']module["'][^>]*>)([\s\S]*?)(<\/script>)/gi,
+      (_match, openTag: string, body: string, closeTag: string) =>
+        openTag + (body ? rewriteDevJs(body, cleanBase) : body) + closeTag,
+    );
+    // 2. Rewrite root-relative HTML src="/..." and href="/..." attributes
     out = out.replace(
       /(<(?:script|link|img|source|a)\b[^>]*?\s(?:src|href)=["'])\/(?!\/)/gi,
       `$1${cleanBase}/`,
@@ -43,10 +50,10 @@ function rewriteHtml(html: string, basePath: string, rewriteDevAssets: boolean):
   return out;
 }
 
-function rewriteDevJs(code: string, basePath: string): string {
+function rewriteDevJs(code: string, basePath: string, isViteClient = false): string {
   const cleanBase = basePath.replace(/\/+$/, "");
   // Rewrite Vite dev-server root-relative module specifiers (`from "/src/..."`, `import "/@vite/client"`, etc.)
-  return code
+  let out = code
     .replace(
       /(\b(?:from|import)\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
       `$1${cleanBase}/`,
@@ -55,6 +62,13 @@ function rewriteDevJs(code: string, basePath: string): string {
       /(\bimport\s*\(\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
       `$1${cleanBase}/`,
     );
+
+  // Neutralize HMR WebSocket handshake inside `/@vite/client` when served over HTTP proxy
+  // (keeps `updateStyle`, `removeStyle`, and `createHotContext` 100% functional with zero console WS errors).
+  if (isViteClient) {
+    out = out.replace(/async connect\(handlers\)\s*\{/, "async connect(handlers) { return;");
+  }
+  return out;
 }
 
 export async function proxyToContainer(params: {
@@ -126,7 +140,7 @@ export async function proxyToContainer(params: {
     (contentType.includes("javascript") || contentType.includes("ecmascript") || normalizedSub.endsWith(".tsx") || normalizedSub.endsWith(".ts"))
   ) {
     const js = await upstream.text();
-    const rewritten = rewriteDevJs(js, basePath);
+    const rewritten = rewriteDevJs(js, basePath, normalizedSub === "/@vite/client");
     respHeaders.set("Cache-Control", "no-store");
     return new Response(rewritten, { status: upstream.status, headers: respHeaders });
   }
