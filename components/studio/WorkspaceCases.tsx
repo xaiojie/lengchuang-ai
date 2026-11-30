@@ -43,6 +43,18 @@ const workspaceCases: WorkspaceCaseItem[] = [
     ],
     stack: "React + Recharts + Express + SQLite",
   },
+  {
+    id: "soundfield-mixer",
+    title: "声境 SOUNDFIELD · 拟物氛围音景与专注混音台",
+    category: "交互创意",
+    summary: "参考 Teenage Engineering 硬件美学的交互混音台，内置 Canvas 实时声学画布、6 轨纯 Web Audio 白噪音合成、专注番茄钟与持久化配方库。",
+    prompt:
+      "做一个极具工业设计美学的交互创意全栈应用：「声境 SOUNDFIELD · 拟物氛围音景与专注混音台」。\n\n【视觉与美学风格】\n参考 Teenage Engineering 与博朗（Dieter Rams）的实体音频硬件美学：\n- 整体采用温润的哑光机身灰白底色（#F3F2EE）、精密 1px 金属接缝边框、细微拟物立体按键阴影，搭配标志性的信号橙（#FF4F17）指示灯与深炭黑（#18181B）主显示屏；\n- 布局干净克制，具备强烈的高级仪器感，数字与刻度使用等宽字体，确保 1440px 宽屏首屏一眼惊艳、信息层次清晰。\n\n【核心交互创意功能】\n1. 实时声学可视化舞台（HTML5 Canvas）：顶部宽屏暗色示波器/流体声景画布，根据当前开启的音轨音量与频率实时呈现柔和流动的地形波纹与微光粒子，并随场景切换色温氛围，左上角显示当前场景名、活跃音轨数与总输出电平表；\n2. 6 轨纯代码合成白噪音混音台（原生 Web Audio API，严禁依赖外部 mp3 链接）：\n   - 内置 6 个独立拟物音轨模块：梅雨屋檐、冬夜壁炉、林间山风、夜行电车、海岸潮汐、冥想颂钵；\n   - 每个音轨都有带橙色 LED 指示灯的实体开关、可拖拽调节的垂直推子（实时显示 0-100 刻度与音轨活性）以及音色明暗/空间氛围微调旋钮；\n   - 点击顶部主播放键即可真实发声并实时混音（妥善处理浏览器 AudioContext 自动播放解锁与平滑淡入淡出，无爆音）；\n3. 沉浸式专注番茄钟：集成在硬件面板中的极简数字计时器（支持 25 / 45 / 60 分钟切换、开始/暂停/重置），倒计时结束时用 Web Audio 合成一声轻柔的颂钵余韵提示；\n4. 氛围配方库与全栈持久化（Express + SQLite）：\n   - 底部展示「灵感音景配方库」，首次启动自动预置 6 套高氛围感中文场景预设（如“梅雨书房”、“雪夜炉火”、“京都竹林”、“深夜末班车”、“海边独白”、“晨光冥想”），支持按标签筛选、一键平滑载入所有推子参数、点赞收藏；\n   - 支持将当前自定义混音参数命名、打标签并保存为新配方到 SQLite 数据库，刷新页面后完整保留，也支持删除自定义配方。",
+    image: "/cases/soundfield-mixer.jpg",
+    coverBg: "#f3f2ee",
+    models: [{ provider: "deepseek", name: "DeepSeek V4.1 Flash" }],
+    stack: "React + Web Audio API + Canvas + Express + SQLite",
+  },
 ];
 
 const groups = [
