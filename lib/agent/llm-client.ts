@@ -67,6 +67,36 @@ function effortPayload(provider: Provider, effort?: ReasoningEffort | null): Rec
   return {};
 }
 
+function parseResetDelayMs(res: Response, errBody: string, attempt: number): number {
+  const retryAfter = res.headers.get("retry-after");
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(65_000, Math.ceil(secs * 1000) + 500);
+  }
+  const resetHeader =
+    res.headers.get("x-ratelimit-reset-requests") ||
+    res.headers.get("x-ratelimit-reset") ||
+    res.headers.get("ratelimit-reset");
+  if (resetHeader) {
+    const trimmed = resetHeader.trim();
+    const secMatch = /^(\d+(?:\.\d+)?)s$/i.exec(trimmed);
+    if (secMatch) {
+      return Math.min(65_000, Math.ceil(Number(secMatch[1]) * 1000) + 500);
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) {
+      // Epoch timestamp vs relative seconds
+      const deltaMs = num > 1_000_000_000 ? num * 1000 - Date.now() : num * 1000;
+      if (deltaMs > 0) return Math.min(65_000, Math.ceil(deltaMs) + 500);
+    }
+  }
+  // RPM rate limits reset across a 60s rolling window; waiting ~22s per retry safely crosses the window
+  if (/rpm|requests per minute/i.test(errBody)) {
+    return Math.min(35_000, 18_000 + attempt * 4_000);
+  }
+  return Math.min(20_000, 3_000 * Math.pow(2, attempt));
+}
+
 export async function streamChatCompletion(params: {
   provider: Provider;
   model: string;
@@ -76,7 +106,7 @@ export async function streamChatCompletion(params: {
   signal?: AbortSignal;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
-  onRetryWait?: (info: { status: number; attempt: number; delayMs: number }) => void;
+  onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
 }): Promise<StreamTurnResult> {
   const key = platformKey(params.provider);
   if (!key) {
@@ -97,7 +127,7 @@ export async function streamChatCompletion(params: {
   const extra = effortPayload(params.provider, params.reasoningEffort);
   let useExtra = Object.keys(extra).length > 0;
   let res!: Response;
-  const MAX_RETRIES = 4;
+  const MAX_RETRIES = 5;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (params.signal?.aborted) {
@@ -121,14 +151,16 @@ export async function streamChatCompletion(params: {
       continue;
     }
 
-    // Auto exponential backoff on HTTP 429 (rate limit / concurrency) or transient 502/503/504
+    // Auto backoff on HTTP 429 (RPM / concurrency) or transient 502/503/504
     if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
-      const retryAfter = Number(res.headers.get("retry-after") || "0");
-      await res.text().catch(() => "");
-      const backoffMs = retryAfter > 0 && retryAfter <= 30
-        ? retryAfter * 1000
-        : Math.min(15_000, 2000 * Math.pow(2, attempt));
-      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs });
+      const errBody = await res.text().catch(() => "");
+      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      const reason = /rpm/i.test(errBody)
+        ? "每分钟请求上限 (RPM)"
+        : /concurrency/i.test(errBody)
+          ? "并发上限"
+          : `HTTP ${res.status}`;
+      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           params.signal?.removeEventListener("abort", onAbort);

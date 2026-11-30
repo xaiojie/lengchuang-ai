@@ -375,8 +375,8 @@ class AgentRunManager {
             messages,
             tools: AGENT_TOOLS,
             signal: run.controller.signal,
-            onRetryWait: ({ status, attempt, delayMs }) => {
-              run.snapshot.phase = `模型服务限流（HTTP ${status}），${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次重试…`;
+            onRetryWait: ({ status, attempt, delayMs, reason }) => {
+              run.snapshot.phase = `触发上游${reason || `限流 (${status})`}，${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次续跑…`;
               this.emit(run, false, db);
             },
             onReasoningDelta: (chunk) => {
