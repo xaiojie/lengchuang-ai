@@ -751,8 +751,21 @@ export function Workspace({
             <div className="ws-reply">{composer}</div>
           </section>
         ) : loading || !detail || !versions || !conversation ? (
-          <div role="status" className="ws-empty">
-            正在打开项目…
+          <div role="status" className="ws-project-loader" aria-live="polite">
+            <div className="ws-loader-orbit" aria-hidden="true">
+              <span className="ws-loader-ring" />
+              <span className="ws-loader-ring is-inner" />
+              <span className="ws-loader-core">
+                <BrandMark className="ws-loader-mark" />
+              </span>
+            </div>
+            <div className="ws-loader-title">
+              <span>正在打开项目</span>
+              <span className="ws-loader-dots" aria-hidden="true">
+                <i /><i /><i />
+              </span>
+            </div>
+            <p className="ws-loader-sub">正在加载对话记录与全栈沙箱工作区</p>
           </div>
         ) : (
           <div className={"ws-project" + (toolsOpen ? " show-tools" : "")}>
