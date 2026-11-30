@@ -1,18 +1,28 @@
 "use client";
 
 import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Eye,
   ExternalLink,
   FileCode2,
+  Folder,
+  FolderOpen,
   Monitor,
+  Pencil,
   Play,
   RefreshCw,
   Save,
+  Search,
   Smartphone,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, errorText } from "@/lib/browser-api";
 import type { SandboxFileEntry, SandboxInfo } from "@/lib/sandbox/types";
+import { CodeHighlight, detectLanguage } from "./CodeHighlight";
 
 export function SandboxPreviewPane({
   projectId,
@@ -120,6 +130,123 @@ export function SandboxPreviewPane({
   );
 }
 
+type TreeNode =
+  | { kind: "dir"; name: string; path: string; children: TreeNode[] }
+  | { kind: "file"; name: string; path: string; lines: number };
+
+function buildFileTree(entries: SandboxFileEntry[]): TreeNode[] {
+  const root: { children: TreeNode[] } = { children: [] };
+
+  for (const entry of entries) {
+    const parts = entry.path.split("/").filter(Boolean);
+    let current = root.children;
+    let prefix = "";
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const isFile = i === parts.length - 1;
+      if (isFile) {
+        current.push({ kind: "file", name: part, path: entry.path, lines: entry.lines });
+      } else {
+        let dir = current.find((n): n is Extract<TreeNode, { kind: "dir" }> => n.kind === "dir" && n.name === part);
+        if (!dir) {
+          dir = { kind: "dir", name: part, path: prefix, children: [] };
+          current.push(dir);
+        }
+        current = dir.children;
+      }
+    }
+  }
+
+  const sortNodes = (nodes: TreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const node of nodes) {
+      if (node.kind === "dir") sortNodes(node.children);
+    }
+  };
+  sortNodes(root.children);
+  return root.children;
+}
+
+function FileTreeRows({
+  nodes,
+  depth,
+  selected,
+  collapsed,
+  onToggleDir,
+  onSelectFile,
+}: {
+  nodes: TreeNode[];
+  depth: number;
+  selected: string;
+  collapsed: Set<string>;
+  onToggleDir: (path: string) => void;
+  onSelectFile: (path: string) => void;
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        if (node.kind === "dir") {
+          const isOpen = !collapsed.has(node.path);
+          return (
+            <div key={node.path} className="sbx-tree-group">
+              <button
+                type="button"
+                className="sbx-tree-dir"
+                style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                onClick={() => onToggleDir(node.path)}
+                aria-expanded={isOpen}
+                title={node.path}
+              >
+                <span className="sbx-tree-chevron" aria-hidden="true">
+                  {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </span>
+                <span className="sbx-tree-folder-icon" aria-hidden="true">
+                  {isOpen ? <FolderOpen size={14} /> : <Folder size={14} />}
+                </span>
+                <span className="sbx-tree-name">{node.name}</span>
+              </button>
+              {isOpen && (
+                <div className="sbx-tree-children">
+                  <FileTreeRows
+                    nodes={node.children}
+                    depth={depth + 1}
+                    selected={selected}
+                    collapsed={collapsed}
+                    onToggleDir={onToggleDir}
+                    onSelectFile={onSelectFile}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const lang = detectLanguage(node.path);
+        return (
+          <button
+            key={node.path}
+            type="button"
+            className="sbx-tree-file"
+            style={{ paddingLeft: `${depth * 14 + 22}px` }}
+            data-active={selected === node.path}
+            onClick={() => onSelectFile(node.path)}
+            title={`${node.path} (${node.lines} 行)`}
+          >
+            <span className="sbx-ext-tag" data-tone={lang.tone}>
+              {lang.label}
+            </span>
+            <span className="sbx-tree-name">{node.name}</span>
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
 export function SandboxCodePane({
   projectId,
   threadId,
@@ -131,7 +258,11 @@ export function SandboxCodePane({
 }) {
   const [files, setFiles] = useState<SandboxFileEntry[]>([]);
   const [selectedState, setSelectedState] = useState<{ focus?: string | null; path: string }>({ path: "" });
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const [query, setQuery] = useState("");
   const [content, setContent] = useState<string>("");
+  const [editing, setEditing] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -145,6 +276,14 @@ export function SandboxCodePane({
       : selectedState.path;
 
   const base = `/api/sandbox/${encodeURIComponent(projectId)}/files?thread=${encodeURIComponent(threadId)}`;
+
+  const filteredFiles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return files;
+    return files.filter((f) => f.path.toLowerCase().includes(q));
+  }, [files, query]);
+
+  const tree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
 
   useEffect(() => {
     let cancelled = false;
@@ -180,6 +319,7 @@ export function SandboxCodePane({
           setContent(res.content);
           setDirty(false);
           setMsg("");
+          setEditing(false);
         }
       })
       .catch((e) => {
@@ -195,6 +335,26 @@ export function SandboxCodePane({
     setRefreshTick((t) => t + 1);
   };
 
+  const toggleDir = (dirPath: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
+
+  async function copyCode() {
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   async function saveFile() {
     if (!selected || saving) return;
     setSaving(true);
@@ -203,6 +363,7 @@ export function SandboxCodePane({
     try {
       await api(base, { path: selected, content }, undefined, "PUT");
       setDirty(false);
+      setEditing(false);
       setMsg("已保存到沙箱，Vite / 后端会自动热更新。");
     } catch (e) {
       setErr(errorText(e));
@@ -211,12 +372,15 @@ export function SandboxCodePane({
     }
   }
 
+  const lang = selected ? detectLanguage(selected) : null;
+  const lineCount = content ? content.split("\n").length : 0;
+
   return (
-    <div className="ws-code-view">
+    <div className="sbx-code-shell">
       <div className="ws-panel-title">
         <FileCode2 size={16} />
         <h2>沙箱源码（{files.length} 个文件）</h2>
-        <button type="button" className="sbx-icon-btn" onClick={() => void refreshFiles()} disabled={loading}>
+        <button type="button" className="sbx-icon-btn" onClick={refreshFiles} disabled={loading}>
           <RefreshCw size={13} /> 刷新
         </button>
       </div>
@@ -230,38 +394,90 @@ export function SandboxCodePane({
         </div>
       ) : (
         <div className="sbx-code-layout">
-          <div className="sbx-file-tree" role="list" aria-label="项目文件列表">
-            {files.map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                className="sbx-file-item"
-                data-active={selected === item.path}
-                onClick={() => setSelectedState({ focus: focusFile, path: item.path })}
-                title={item.path}
-              >
-                <span>{item.path}</span>
-              </button>
-            ))}
-          </div>
-          <div className="sbx-code-editor">
-            <textarea
-              aria-label={`编辑 ${selected}`}
-              spellCheck={false}
-              value={content}
-              onChange={(e) => {
-                setContent(e.target.value);
-                setDirty(true);
-                setMsg("");
-              }}
-            />
-            <div className="ws-code-actions">
-              <small style={{ marginRight: "auto", color: "var(--w-muted)" }}>{selected}</small>
-              <button type="button" className="ws-primary" disabled={!dirty || saving} onClick={() => void saveFile()}>
-                <Save size={14} />
-                {saving ? "保存中…" : "保存并热更新"}
-              </button>
+          <aside className="sbx-file-tree" aria-label="项目目录树">
+            <div className="sbx-tree-search">
+              <Search size={12} aria-hidden="true" />
+              <input
+                type="search"
+                placeholder="筛选文件…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="筛选源码文件"
+              />
             </div>
+            <div className="sbx-tree-scroll" role="tree">
+              {tree.length > 0 ? (
+                <FileTreeRows
+                  nodes={tree}
+                  depth={0}
+                  selected={selected}
+                  collapsed={collapsedDirs}
+                  onToggleDir={toggleDir}
+                  onSelectFile={(path) => setSelectedState({ focus: focusFile, path })}
+                />
+              ) : (
+                <p className="sbx-tree-empty">没有匹配的文件</p>
+              )}
+            </div>
+          </aside>
+
+          <div className="sbx-code-stage">
+            <div className="sbx-code-topbar">
+              <div className="sbx-code-breadcrumb" title={selected}>
+                {lang && (
+                  <span className="sbx-ext-tag" data-tone={lang.tone}>
+                    {lang.label}
+                  </span>
+                )}
+                <span className="sbx-breadcrumb-text">
+                  {selected ? selected.split("/").join(" / ") : "未选择文件"}
+                </span>
+                <span className="sbx-code-lines">{lineCount} 行</span>
+              </div>
+              <div className="sbx-code-toolbar">
+                <button type="button" className="sbx-code-btn" onClick={() => void copyCode()} disabled={!content}>
+                  {copied ? <Check size={12} /> : <Copy size={12} />}
+                  {copied ? "已复制" : "复制"}
+                </button>
+                <button
+                  type="button"
+                  className="sbx-code-btn"
+                  data-active={editing}
+                  onClick={() => setEditing((v) => !v)}
+                  disabled={!selected}
+                >
+                  {editing ? <Eye size={12} /> : <Pencil size={12} />}
+                  {editing ? "高亮视图" : "编辑"}
+                </button>
+                {editing && (
+                  <button
+                    type="button"
+                    className="sbx-code-btn is-save"
+                    disabled={!dirty || saving}
+                    onClick={() => void saveFile()}
+                  >
+                    <Save size={12} />
+                    {saving ? "保存中…" : "保存热更新"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {editing ? (
+              <textarea
+                className="sbx-editor-textarea"
+                aria-label={`编辑 ${selected}`}
+                spellCheck={false}
+                value={content}
+                onChange={(e) => {
+                  setContent(e.target.value);
+                  setDirty(true);
+                  setMsg("");
+                }}
+              />
+            ) : (
+              <CodeHighlight code={content} path={selected || "index.tsx"} />
+            )}
           </div>
         </div>
       )}
