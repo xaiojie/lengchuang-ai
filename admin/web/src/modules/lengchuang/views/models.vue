@@ -16,6 +16,14 @@
 				</div>
 			</template>
 
+			<div v-if="list.length" class="mb-4 p-3 rounded border border-gray-200 dark:border-gray-700">
+				<div class="flex items-center justify-between mb-2">
+					<span class="text-xs font-semibold text-gray-500">模型对外售价 (¥/百万Token) 与毛利率对比</span>
+					<el-tag size="small" type="info">共 {{ list.length }} 个模型 · 已启用 {{ list.filter(m => m.enabled).length }} 个</el-tag>
+				</div>
+				<v-chart class="lc-model-chart" :option="modelPriceChartOption" autoresize />
+			</div>
+
 			<div v-if="selectedIds.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
 				<span class="text-xs font-medium">已勾选 {{ selectedIds.length }} 个模型：</span>
 				<el-button size="small" type="success" plain @click="batchPatch({ enabled: true })">批量启用</el-button>
@@ -241,7 +249,14 @@
 <script lang="ts" setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { use } from 'echarts/core';
+import { CanvasRenderer } from 'echarts/renderers';
+import { BarChart, LineChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import VChart from 'vue-echarts';
 import { lcApi } from '../service';
+
+use([CanvasRenderer, BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent]);
 
 const ALL_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 const list = ref<any[]>([]);
@@ -363,6 +378,22 @@ const previewSellIn = computed(() => (Number(form.officialInputCny) || 0) * prev
 const previewSellCache = computed(() => (Number(form.officialCacheReadCny) || 0) * previewMult.value);
 const previewSellOut = computed(() => (Number(form.officialOutputCny) || 0) * previewMult.value);
 
+const modelPriceChartOption = computed(() => {
+	const rows = list.value.slice(0, 12);
+	return {
+		tooltip: { trigger: 'axis' },
+		legend: { data: ['输入售价(¥/1M)', '输出售价(¥/1M)', '毛利率(%)'] },
+		grid: { left: 46, right: 48, top: 32, bottom: 32 },
+		xAxis: { type: 'category', data: rows.map(r => r.modelId), axisLabel: { interval: 0, rotate: rows.length > 5 ? 16 : 0 } },
+		yAxis: [{ type: 'value', name: '¥/1M' }, { type: 'value', name: '%', min: 0, max: 100 }],
+		series: [
+			{ name: '输入售价(¥/1M)', type: 'bar', data: rows.map(r => Number(((Number(r.officialInputCny) || 0) * effectiveMultOf(r)).toFixed(2))), itemStyle: { color: '#6366f1' } },
+			{ name: '输出售价(¥/1M)', type: 'bar', data: rows.map(r => Number(((Number(r.officialOutputCny) || 0) * effectiveMultOf(r)).toFixed(2))), itemStyle: { color: '#10b981' } },
+			{ name: '毛利率(%)', type: 'line', yAxisIndex: 1, smooth: true, data: rows.map(r => Number(marginPctOf(effectiveMultOf(r)))), itemStyle: { color: '#f59e0b' } }
+		]
+	};
+});
+
 async function load() {
 	loading.value = true;
 	try {
@@ -453,4 +484,5 @@ onMounted(load);
 
 <style scoped>
 .lc-page { padding: 14px; }
+.lc-model-chart { height: 220px; width: 100%; }
 </style>

@@ -87,6 +87,21 @@
 			<v-chart class="lc-chart" :option="chartOption" autoresize />
 		</el-card>
 
+		<el-row :gutter="14" class="mb-4" v-if="data">
+			<el-col :xs="24" :lg="10">
+				<el-card shadow="never">
+					<template #header><strong>近 30 天大模型调用次数占比</strong></template>
+					<v-chart class="lc-chart-sm" :option="modelPieOption" autoresize />
+				</el-card>
+			</el-col>
+			<el-col :xs="24" :lg="14">
+				<el-card shadow="never">
+					<template #header><strong>近 30 天各模型成本 vs 应收金额 (¥)</strong></template>
+					<v-chart class="lc-chart-sm" :option="modelBarOption" autoresize />
+				</el-card>
+			</el-col>
+		</el-row>
+
 		<el-card shadow="never" v-if="data">
 			<template #header>
 				<div class="flex items-center justify-between">
@@ -132,12 +147,12 @@ import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { use } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
-import { BarChart, LineChart } from 'echarts/charts';
+import { BarChart, LineChart, PieChart } from 'echarts/charts';
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import VChart from 'vue-echarts';
 import { lcApi } from '../service';
 
-use([CanvasRenderer, BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent]);
+use([CanvasRenderer, BarChart, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
 
 const router = useRouter();
 const loading = ref(false);
@@ -156,6 +171,40 @@ const chartOption = computed(() => {
 			{ name: '实付营收(元)', type: 'bar', data: trend.map((i: any) => i.revenueCny), itemStyle: { color: '#7853ce' } },
 			{ name: '上游成本(元)', type: 'bar', data: trend.map((i: any) => i.officialCostCny), itemStyle: { color: '#f59e0b' } },
 			{ name: '净毛利(元)', type: 'line', smooth: true, data: trend.map((i: any) => i.grossProfitCny), itemStyle: { color: '#15844a' } }
+		]
+	};
+});
+
+const modelPieOption = computed(() => {
+	const items = data.value?.modelLeaderboard || [];
+	return {
+		tooltip: { trigger: 'item', formatter: '{b}: {c} 次 ({d}%)' },
+		legend: { bottom: 0, type: 'scroll' },
+		series: [
+			{
+				name: '调用次数',
+				type: 'pie',
+				radius: ['42%', '68%'],
+				center: ['50%', '44%'],
+				itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
+				data: items.map((i: any) => ({ name: i.model, value: i.calls }))
+			}
+		]
+	};
+});
+
+const modelBarOption = computed(() => {
+	const items = (data.value?.modelLeaderboard || []).slice(0, 8);
+	return {
+		tooltip: { trigger: 'axis' },
+		legend: { data: ['官方成本(¥)', '应收金额(¥)', '毛利(¥)'] },
+		grid: { left: 48, right: 16, top: 34, bottom: 36 },
+		xAxis: { type: 'category', data: items.map((i: any) => i.model), axisLabel: { interval: 0, rotate: items.length > 4 ? 18 : 0 } },
+		yAxis: { type: 'value' },
+		series: [
+			{ name: '官方成本(¥)', type: 'bar', data: items.map((i: any) => i.officialCostCny), itemStyle: { color: '#f59e0b' } },
+			{ name: '应收金额(¥)', type: 'bar', data: items.map((i: any) => i.billedCostCny), itemStyle: { color: '#7853ce' } },
+			{ name: '毛利(¥)', type: 'bar', data: items.map((i: any) => i.profitCny), itemStyle: { color: '#15844a' } }
 		]
 	};
 });
@@ -181,4 +230,5 @@ onMounted(load);
 .lc-kpi-val { font-size: 24px; font-weight: 700; line-height: 1.25; margin-bottom: 4px; }
 .lc-kpi-sub { font-size: 12px; color: #9ca3af; }
 .lc-chart { height: 290px; width: 100%; }
+.lc-chart-sm { height: 260px; width: 100%; }
 </style>

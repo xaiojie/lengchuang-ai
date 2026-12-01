@@ -1,5 +1,14 @@
 <template>
 	<div class="lc-page">
+		<el-card shadow="never" class="mb-4" v-if="leaderboard.length">
+			<template #header>
+				<div class="flex items-center justify-between">
+					<strong>近 30 天大模型调用量与成本/应收分布</strong>
+					<el-tag size="small" type="info">Top {{ leaderboard.length }} 模型</el-tag>
+				</div>
+			</template>
+			<v-chart class="lc-usage-chart" :option="usageChartOption" autoresize />
+		</el-card>
 		<el-card shadow="never">
 			<template #header>
 				<div class="flex flex-wrap items-center justify-between gap-2">
@@ -42,21 +51,49 @@
 </template>
 
 <script lang="ts" setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { use } from 'echarts/core';
+import { CanvasRenderer } from 'echarts/renderers';
+import { BarChart, LineChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import VChart from 'vue-echarts';
 import { lcApi } from '../service';
 
+use([CanvasRenderer, BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent]);
+
 const list = ref<any[]>([]);
+const leaderboard = ref<any[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const query = reactive({ page: 1, size: 25, keyWord: '' });
 
+const usageChartOption = computed(() => {
+	const items = leaderboard.value.slice(0, 10);
+	return {
+		tooltip: { trigger: 'axis' },
+		legend: { data: ['官方成本(¥)', '应收金额(¥)', '调用次数'] },
+		grid: { left: 48, right: 48, top: 34, bottom: 32 },
+		xAxis: { type: 'category', data: items.map(i => i.model), axisLabel: { interval: 0, rotate: items.length > 5 ? 16 : 0 } },
+		yAxis: [{ type: 'value', name: '金额(¥)' }, { type: 'value', name: '次数' }],
+		series: [
+			{ name: '官方成本(¥)', type: 'bar', data: items.map(i => i.officialCostCny), itemStyle: { color: '#f59e0b' } },
+			{ name: '应收金额(¥)', type: 'bar', data: items.map(i => i.billedCostCny), itemStyle: { color: '#7853ce' } },
+			{ name: '调用次数', type: 'line', yAxisIndex: 1, smooth: true, data: items.map(i => i.calls), itemStyle: { color: '#10b981' } }
+		]
+	};
+});
+
 async function load() {
 	loading.value = true;
 	try {
-		const res = await lcApi.post('/business/usage', query);
+		const [res, dash] = await Promise.all([
+			lcApi.post('/business/usage', query),
+			lcApi.post('/dashboard/summary').catch(() => null)
+		]);
 		list.value = res.list || [];
 		total.value = res.pagination?.total || 0;
+		if (dash?.modelLeaderboard) leaderboard.value = dash.modelLeaderboard;
 	} catch (err: any) {
 		ElMessage.error(err?.message || '加载失败');
 	} finally {
@@ -69,4 +106,5 @@ onMounted(load);
 
 <style scoped>
 .lc-page { padding: 14px; }
+.lc-usage-chart { height: 240px; width: 100%; }
 </style>
