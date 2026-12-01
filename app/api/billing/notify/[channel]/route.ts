@@ -11,8 +11,9 @@ type Context = { params: Promise<{ channel: string }> };
  * External payment gateway async webhook endpoint.
  * Intentionally bypasses browser Same-Origin checks and relies on strict cryptographic
  * signature verification implemented by each PaymentProvider.
+ * Supports both GET (Z-Pay / Epay standard) and POST (WeChat / Alipay / Epay POST).
  */
-export async function POST(request: Request, { params }: Context) {
+async function handleNotify(request: Request, { params }: Context) {
   const { channel } = await params;
   const provider = getPaymentProvider(channel);
   if (!provider || channel === "redemption") {
@@ -43,4 +44,12 @@ export async function POST(request: Request, { params }: Context) {
     console.error("Payment notify webhook error", channel, error instanceof Error ? error.message : "");
     return reply({ error: "支付回调处理失败。" }, 500);
   }
+}
+
+export async function GET(request: Request, context: Context) {
+  return handleNotify(request, context);
+}
+
+export async function POST(request: Request, context: Context) {
+  return handleNotify(request, context);
 }

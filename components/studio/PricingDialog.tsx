@@ -5,6 +5,7 @@ import {
   CircleAlert,
   Coins,
   CreditCard,
+  ExternalLink,
   Gift,
   LoaderCircle,
   QrCode,
@@ -61,6 +62,7 @@ interface CreatedOrder {
   amountFen: number;
   planName: string;
   mode: "instant" | "qrcode" | "redirect";
+  qrImageUrl?: string;
   codeUrl?: string;
   payUrl?: string;
   expiresAt: string;
@@ -480,10 +482,37 @@ export function PricingDialog({
             ) : (
               <>
                 <div className="lc-order-qr">
-                  <QrCode size={42} aria-hidden="true" />
+                  {activeOrder.qrImageUrl ? (
+                    <div style={{ background: "#fff", padding: 10, borderRadius: 12, border: "1px solid rgba(15,23,42,0.1)" }}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={activeOrder.qrImageUrl}
+                        alt={`${activeOrder.channel === "wechat" ? "微信" : "支付宝"}付款二维码`}
+                        width={200}
+                        height={200}
+                        style={{ display: "block", width: 200, height: 200, objectFit: "contain" }}
+                      />
+                    </div>
+                  ) : (
+                    <QrCode size={42} aria-hidden="true" />
+                  )}
                   <strong>{activeOrder.planName} · ¥{formatFen(activeOrder.amountFen)}</strong>
-                  <span>订单号：{activeOrder.orderNo}</span>
-                  {activeOrder.codeUrl && (
+                  <span>
+                    {activeOrder.channel === "wechat" ? "请使用微信扫码完成支付" : "请使用支付宝扫码完成支付"} · 订单号：{activeOrder.orderNo}
+                  </span>
+                  {activeOrder.payUrl && (
+                    <a
+                      href={activeOrder.payUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ws-pricing-purchase"
+                      style={{ textDecoration: "none", marginTop: 4 }}
+                    >
+                      <ExternalLink size={15} aria-hidden="true" />
+                      打开收银台页面支付
+                    </a>
+                  )}
+                  {!activeOrder.qrImageUrl && !activeOrder.payUrl && activeOrder.codeUrl && (
                     <code className="lc-order-codeurl">{activeOrder.codeUrl}</code>
                   )}
                   <small>支付完成后页面将每 3 秒自动核验并刷新积分余额…</small>

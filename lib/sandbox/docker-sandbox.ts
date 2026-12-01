@@ -494,7 +494,7 @@ class DockerSandboxManager implements SandboxProvider {
 
     // 2. Replace production container with fresh lightweight Express + SQLite process
     await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
-    const runtime = await this.ensurePublished(projectId);
+    const runtime = await this.doEnsurePublished(projectId);
     return { runtime, buildOutput: buildRes.output };
   }
 

@@ -5,20 +5,33 @@ import { applyBenefitGrantTx, isCommercialSchemaMissing, type WalletRecord } fro
 import { AlipayProvider } from "./providers/alipay";
 import { generateOrderNo, RedemptionCodeProvider } from "./providers/redemption";
 import { WechatPayProvider } from "./providers/wechat";
+import { isZpayConfigured, ZpayProvider } from "./providers/zpay";
 import type { PaymentChannel, PaymentOrderStatus, PaymentProvider } from "./types";
 
-const PROVIDERS: Record<string, PaymentProvider> = {
-  redemption: new RedemptionCodeProvider(),
-  wechat: new WechatPayProvider(),
-  alipay: new AlipayProvider(),
-};
+const REDEMPTION_PROVIDER = new RedemptionCodeProvider();
+const WECHAT_OFFICIAL = new WechatPayProvider();
+const ALIPAY_OFFICIAL = new AlipayProvider();
+const ZPAY_WECHAT = new ZpayProvider("wechat");
+const ZPAY_ALIPAY = new ZpayProvider("alipay");
 
 export function getPaymentProvider(channel: string): PaymentProvider | null {
-  return Object.hasOwn(PROVIDERS, channel) ? PROVIDERS[channel] : null;
+  if (channel === "redemption") return REDEMPTION_PROVIDER;
+  if (channel === "wechat") {
+    return isZpayConfigured("wechat") ? ZPAY_WECHAT : WECHAT_OFFICIAL;
+  }
+  if (channel === "alipay") {
+    return isZpayConfigured("alipay") ? ZPAY_ALIPAY : ALIPAY_OFFICIAL;
+  }
+  return null;
 }
 
 export function listPaymentChannels() {
-  return Object.values(PROVIDERS).map((provider) => ({
+  const activeProviders: PaymentProvider[] = [
+    REDEMPTION_PROVIDER,
+    getPaymentProvider("wechat")!,
+    getPaymentProvider("alipay")!,
+  ];
+  return activeProviders.map((provider) => ({
     channel: provider.channel,
     name: provider.displayName,
     description: provider.description,
@@ -50,6 +63,7 @@ export async function createCheckoutOrder(
     planId: string;
     channel: PaymentChannel;
     origin: string;
+    clientIp?: string;
   },
 ): Promise<{
   orderNo: string;
@@ -58,6 +72,7 @@ export async function createCheckoutOrder(
   amountFen: number;
   planName: string;
   mode: "instant" | "qrcode" | "redirect";
+  qrImageUrl?: string;
   codeUrl?: string;
   payUrl?: string;
   expiresAt: string;
@@ -95,7 +110,8 @@ export async function createCheckoutOrder(
     plan,
     amountFen: plan.priceFen,
     notifyUrl,
-    returnUrl: `${params.origin.replace(/\/$/, "")}/workspace?view=profile`,
+    returnUrl: `${params.origin.replace(/\/$/, "")}/workspace`,
+    clientIp: params.clientIp,
     expiresAt,
   });
 
@@ -132,6 +148,7 @@ export async function createCheckoutOrder(
     amountFen: plan.priceFen,
     planName: plan.name,
     mode: payment.mode,
+    qrImageUrl: payment.qrImageUrl,
     codeUrl: payment.codeUrl,
     payUrl: payment.payUrl,
     expiresAt,

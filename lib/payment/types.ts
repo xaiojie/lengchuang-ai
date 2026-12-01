@@ -10,6 +10,7 @@ export interface CreatePaymentInput {
   amountFen: number;
   notifyUrl: string;
   returnUrl?: string;
+  clientIp?: string;
   expiresAt: string;
 }
 
@@ -17,6 +18,7 @@ export interface CreatePaymentOutput {
   orderNo: string;
   channel: PaymentChannel;
   mode: "instant" | "qrcode" | "redirect";
+  qrImageUrl?: string;
   codeUrl?: string;
   payUrl?: string;
   expiresAt: string;

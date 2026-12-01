@@ -1876,6 +1876,10 @@
   padding: 7px 10px;
   font-size: 12.5px;
   justify-content: center;
+  text-decoration: none;
+}
+.ws-case-action-full {
+  grid-column: 1 / -1;
 }
 .ws-spin {
   animation: ws-spin 1s linear infinite;
