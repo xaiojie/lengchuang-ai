@@ -58,11 +58,7 @@ const ENDPOINTS: Record<string, string> = {
 
 function effortPayload(provider: Provider, effort?: ReasoningEffort | null): Record<string, unknown> {
   if (!effort) return {};
-  if (provider === "deepseek") {
-    if (effort === "none") return { thinking: { type: "disabled" } };
-    return { thinking: { type: "enabled" } };
-  }
-  if (provider === "moonshotai") {
+  if (provider === "deepseek" || provider === "moonshotai" || provider === "zhipu") {
     if (effort === "none") return { thinking: { type: "disabled" } };
     return { thinking: { type: "enabled" } };
   }
@@ -108,6 +104,7 @@ export async function streamChatCompletion(params: {
   signal?: AbortSignal;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
+  onToolDelta?: (toolName: string) => void;
   onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
 }): Promise<StreamTurnResult> {
   const runtime = await resolveProviderRuntime(getDb(), params.provider).catch(() => null);
@@ -120,25 +117,27 @@ export async function streamChatCompletion(params: {
   }
 
   const endpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
-  const baseBody: Record<string, unknown> = {
-    model: params.model,
-    messages: params.messages,
-    tools: params.tools,
-    tool_choice: "auto",
-    stream: true,
-    stream_options: { include_usage: true },
-    max_tokens: 16384,
-  };
+  const maxTokenTiers = [32768, 16384, 8192];
+  let maxTokenIdx = 0;
 
   const extra = effortPayload(params.provider, params.reasoningEffort);
   let useExtra = Object.keys(extra).length > 0;
   let res!: Response;
-  const MAX_RETRIES = 5;
+  const MAX_RETRIES = 6;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (params.signal?.aborted) {
       throw new Error("任务已取消。");
     }
+    const baseBody: Record<string, unknown> = {
+      model: params.model,
+      messages: params.messages,
+      tools: params.tools,
+      tool_choice: "auto",
+      stream: true,
+      stream_options: { include_usage: true },
+      max_tokens: maxTokenTiers[maxTokenIdx],
+    };
     res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -150,11 +149,19 @@ export async function streamChatCompletion(params: {
       signal: params.signal,
     });
 
-    // Fallback without provider-specific thinking parameter if upstream rejects it with 400
-    if (res.status === 400 && useExtra) {
-      await res.text().catch(() => "");
-      useExtra = false;
-      continue;
+    // Fallback on HTTP 400: step down max_tokens if rejected, or drop provider-specific thinking param
+    if (res.status === 400 && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      if (/max_tokens|max_completion_tokens|output.*token|token.*limit/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
+        maxTokenIdx++;
+        continue;
+      }
+      if (useExtra) {
+        useExtra = false;
+        continue;
+      }
+      const brief = errBody.slice(0, 300).replace(/\s+/g, " ");
+      throw new Error(`模型服务请求失败（HTTP 400）：${brief || res.statusText}`);
     }
 
     // Auto backoff on HTTP 429 (RPM / concurrency) or transient 502/503/504
@@ -203,8 +210,26 @@ export async function streamChatCompletion(params: {
   const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
   const toolCallsMap = new Map<number, ToolCallItem>();
 
+  const STREAM_IDLE_MS = 180_000;
+  const readNextChunk = async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            void reader.cancel().catch(() => {});
+            reject(new Error("模型流式响应超过 180 秒无新数据，已自动断开。"));
+          }, STREAM_IDLE_MS);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readNextChunk();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -274,7 +299,10 @@ export async function streamChatCompletion(params: {
           const fn = tc.function as Record<string, unknown> | undefined;
           if (fn) {
             if (typeof fn.name === "string") existing.function.name += fn.name;
-            if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
+            if (typeof fn.arguments === "string") {
+              existing.function.arguments += fn.arguments;
+              if (existing.function.name) params.onToolDelta?.(existing.function.name);
+            }
           }
         }
       }

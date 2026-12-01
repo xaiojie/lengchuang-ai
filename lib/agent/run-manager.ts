@@ -45,14 +45,14 @@ const AGENT_TOOLS: ChatToolDefinition[] = [
     type: "function",
     function: {
       name: "write_files",
-      description: "一次性批量创建或覆盖 1 至 6 个关联源码文件（推荐用于新建后端或成组前端组件，大幅减少轮次耗时）。",
+      description: "一次性批量创建或覆盖 1 至 3 个中小型关联源码文件（单次总代码量建议 ≤ 400 行，适合 types/api/样式/小组件；超过 250 行的大页面或完整后端文件请改用单个 write_file 逐个写入，防止输出超长截断）。",
       parameters: {
         type: "object",
         properties: {
           files: {
             type: "array",
             minItems: 1,
-            maxItems: 6,
+            maxItems: 4,
             items: {
               type: "object",
               properties: {
@@ -349,10 +349,10 @@ class AgentRunManager {
     }
 
     const controller = new AbortController();
-    // Safety wall-clock cap (10 min) to prevent zombie runs holding upstream concurrency slots forever
+    // Safety wall-clock cap (20 min; stalled streams are aborted independently after 180s idle in llm-client)
     const wallTimeout = setTimeout(() => {
-      controller.abort(new Error("本轮生成已超时，工作区文件已保留。"));
-    }, 10 * 60_000);
+      controller.abort(new Error("本轮生成已超过 20 分钟总时长上限，工作区文件已保留。"));
+    }, 20 * 60_000);
 
     const run: ActiveRun = {
       jobId: params.jobId,
@@ -476,12 +476,32 @@ class AgentRunManager {
       const history = [...historyRows.results].reverse();
       const files = await sandboxManager.listFiles(wsKey);
       const fileOverview = files.map((f) => `- ${f.path} (${f.lines} 行)`).join("\n");
+      const starterPaths = new Set([
+        "index.html",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "vite.config.ts",
+        "server/db.ts",
+        "server/index.ts",
+        "src/App.tsx",
+        "src/index.css",
+        "src/main.tsx",
+      ]);
+      const isFreshTemplate =
+        files.length > 0 &&
+        files.every((f) => starterPaths.has(f.path)) &&
+        (files.find((f) => f.path === "server/index.ts")?.lines ?? 0) <= 40 &&
+        (files.find((f) => f.path === "src/App.tsx")?.lines ?? 0) <= 30;
+      const workspaceHint = isFreshTemplate
+        ? "\n提示：当前工作区为默认空白全栈模板（server/index.ts 仅含 /api/health，src/App.tsx 为空白占位，tsconfig 为 strict 模式，构建命令为 tsc --noEmit && vite build），无需逐个 read_file 查看模板文件，可直接开始写入业务代码。"
+        : "";
 
       const messages: ChatMessageParam[] = [
         { role: "system", content: buildSandboxSystemPrompt() },
         {
           role: "system",
-          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n实时预览地址：${info.previewUrl ?? "启动中"}`,
+          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}`,
         },
       ];
 
@@ -578,6 +598,20 @@ class AgentRunManager {
                 run.snapshot.steps = [...run.snapshot.steps, liveSteps.thinking];
               }
               liveSteps.thinking.text += chunk;
+              this.emit(run, false, db);
+            },
+            onToolDelta: (toolName) => {
+              const label =
+                toolName === "write_file" || toolName === "write_files"
+                  ? "正在编写源码文件…"
+                  : toolName === "edit_file"
+                    ? "正在生成局部修改…"
+                    : toolName === "run_command"
+                      ? "正在准备执行命令…"
+                      : `正在准备调用 ${toolName}…`;
+              if (run.snapshot.phase !== label) {
+                run.snapshot.phase = label;
+              }
               this.emit(run, false, db);
             },
             onContentDelta: (chunk) => {
@@ -775,10 +809,13 @@ class AgentRunManager {
           try {
             args = call.function.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
           } catch {
+            const truncated = turnResult.finishReason === "length";
             messages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: "工具参数 JSON 解析失败，请检查参数格式后重试。",
+              content: truncated
+                ? "工具参数 JSON 解析失败：本次响应触及 max_tokens 输出上限被截断！切勿将多个大文件打包进同一次 write_files，请立即改为逐个调用 write_file 分别写入每个文件。"
+                : "工具参数 JSON 解析失败（可能内容过长或转义错误）。如正在批量写入多个文件，请拆分为单个 write_file 逐个写入。",
             });
             continue;
           }
