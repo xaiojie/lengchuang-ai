@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MembershipBadge } from "@/components/MembershipBadge";
-import { PricingDialog } from "@/components/studio/PricingDialog";
+import { PricingDialog, type PricingView, type PublicPricingPlan, type PublicPricingResponse } from "@/components/studio/PricingDialog";
+import { api } from "@/lib/browser-api";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -220,14 +221,89 @@ const guides = [
   },
 ];
 
-const plans = [
-  { name: "免费版", tier: "free", price: 0, icon: Layers3, description: "先做出第一个完整应用，发给朋友或客户试用。", credits: "注册赠 100 积分", projects: 1, tasks: 1, minutes: 30, sites: "1 个在线作品，体验 7 天" },
-  { name: "个人版", tier: "vip", price: 29, icon: Sparkles, description: "适合持续打磨多个项目，长期托管线上作品。", credits: "每月 500 积分", projects: 10, tasks: 1, minutes: 300, sites: "3 个在线作品" },
-  { name: "专业版", tier: "pro", price: 99, icon: Wallet, description: "多项目并行开发，更充裕的云端生成时长与托管配额。", credits: "每月 2,000 积分", projects: 30, tasks: 2, minutes: 1200, sites: "10 个在线作品" },
-] as const;
+const fallbackSubscriptions: PublicPricingPlan[] = [
+  {
+    id: "plan_free",
+    kind: "subscription",
+    tier: "free",
+    name: "免费版",
+    description: "先做出第一个完整应用，发给朋友或客户试用。",
+    badge: null,
+    priceFen: 0,
+    originalPriceFen: null,
+    durationDays: 0,
+    grantCredits: 300,
+    discountMultiplier: "1",
+    maxProjects: 3,
+    maxSandboxes: 1,
+    features: ["注册即赠 300 体验积分", "最多 3 个可编辑项目", "同时运行 1 个云端沙箱", "1 个公开在线作品与完整源码导出"],
+    isFeatured: false,
+  },
+  {
+    id: "plan_vip_monthly",
+    kind: "subscription",
+    tier: "vip",
+    name: "个人版",
+    description: "适合持续打磨多个项目，长期托管线上作品。",
+    badge: "最受欢迎",
+    priceFen: 2900,
+    originalPriceFen: 3900,
+    durationDays: 30,
+    grantCredits: 3500,
+    discountMultiplier: "0.9",
+    maxProjects: 15,
+    maxSandboxes: 2,
+    features: ["开通立赠 3,500 积分（约 ¥35 额度）", "调用全系模型享 9 折会员优惠", "最多 15 个可编辑项目", "支持 5 个长期在线公开作品"],
+    isFeatured: true,
+  },
+  {
+    id: "plan_pro_monthly",
+    kind: "subscription",
+    tier: "pro",
+    name: "专业版",
+    description: "多项目并行开发，更充裕的云端生成时长与托管配额。",
+    badge: "高阶推荐",
+    priceFen: 9900,
+    originalPriceFen: 12900,
+    durationDays: 30,
+    grantCredits: 12500,
+    discountMultiplier: "0.8",
+    maxProjects: 50,
+    maxSandboxes: 4,
+    features: ["开通立赠 12,500 积分（约 ¥125 额度）", "调用全系模型享 8 折尊享优惠", "最多 50 个项目与 4 个并发沙箱", "支持 20 个长期在线公开作品与优先队列"],
+    isFeatured: false,
+  },
+];
+
+function planIconFor(tier: PublicPricingPlan["tier"]): LucideIcon {
+  if (tier === "pro") return Wallet;
+  if (tier === "vip") return Sparkles;
+  return Layers3;
+}
 
 export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
-  const [recharge, setRecharge] = useState(false);
+  const [dialogState, setDialogState] = useState<{ view: PricingView; planId?: string } | null>(null);
+  const [subscriptions, setSubscriptions] = useState<PublicPricingPlan[]>(fallbackSubscriptions);
+  const [pricingSettings, setPricingSettings] = useState({ creditsPerYuan: 100, trialFreeMode: true });
+
+  useEffect(() => {
+    let cancelled = false;
+    api<PublicPricingResponse>("/api/pricing")
+      .then((res) => {
+        if (cancelled) return;
+        if (res.subscriptions?.length) setSubscriptions(res.subscriptions);
+        if (res.settings) {
+          setPricingSettings({
+            creditsPerYuan: res.settings.creditsPerYuan,
+            trialFreeMode: res.settings.trialFreeMode,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   return (
     <>
       <section className="mk-section mk-services" id="services">
@@ -344,46 +420,60 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
         <div className="mk-container">
           <Chapter code="07 / PRICING" title="价格与用量" />
           <div className="mk-split-head">
-            <h2 className="mk-heading">会员方案<span>与用量预览</span></h2>
-            <p>试运营期间暂未开放付费订阅与充值。<br />默认即可体验平台内置 DeepSeek 与 Kimi，支持全栈沙箱实时预览、透明构建日志和源码下载。</p>
+            <h2 className="mk-heading">会员方案<span>与积分套餐</span></h2>
+            <p>
+              {pricingSettings.trialFreeMode ? (
+                <>试运营期间默认开启免费体验，暂不扣积分。<br />支持在线套餐预览、兑换码激活及全系国产模型与全栈沙箱能力。</>
+              ) : (
+                <>按实际模型 Token 消耗精准计费，1 元 = {pricingSettings.creditsPerYuan} 积分。<br />会员立赠大额通用积分并享模型调用折扣与更高沙箱并发配额。</>
+              )}
+            </p>
           </div>
           <div className="mk-plans">
-            {plans.map(({ name, tier, price, icon: Icon, description, credits, projects, tasks, minutes, sites }) => {
-              const featured = tier === "vip";
+            {subscriptions.map((plan) => {
+              const Icon = planIconFor(plan.tier);
+              const priceYuan = plan.priceFen / 100;
+              const priceLabel = Number.isInteger(priceYuan) ? String(priceYuan) : priceYuan.toFixed(2);
               return (
-                <article key={name} className={featured ? "mk-plan mk-plan--featured" : "mk-plan"}>
+                <article key={plan.id} className={plan.isFeatured ? "mk-plan mk-plan--featured" : "mk-plan"}>
                   <div className="mk-plan-top">
                     <span className="mk-plan-icon" aria-hidden="true">
                       <Icon size={20} />
                     </span>
-                    {featured && <span className="mk-plan-pill">热门方案</span>}
+                    {plan.badge && <span className="mk-plan-pill">{plan.badge}</span>}
                   </div>
                   <h3>
-                    <span>{name}</span>
-                    <MembershipBadge tier={tier} />
+                    <span>{plan.name}</span>
+                    {plan.tier && <MembershipBadge tier={plan.tier} />}
                   </h3>
                   <div className="mk-plan-price">
                     <strong>
                       <span className="mk-plan-currency">¥</span>
-                      {price}
-                      <small> / 月</small>
+                      {priceLabel}
+                      <small>{plan.durationDays > 0 ? ` / ${plan.durationDays} 天` : " / 月"}</small>
                     </strong>
                   </div>
-                  <p>{description}</p>
+                  <p>{plan.description || ""}</p>
                   <ul>
-                    {[credits, projects + " 个可编辑项目", "同时运行 " + tasks + " 个生成任务", "每月 " + minutes.toLocaleString("zh-CN") + " 分钟云端生成", sites].map(item => (
+                    {plan.features.map((item) => (
                       <li key={item}>
                         <span className="mk-plan-check" aria-hidden="true"><Check size={12} /></span>
                         <span>{item}</span>
                       </li>
                     ))}
                   </ul>
-                  {price === 0 ? (
+                  {plan.priceFen === 0 ? (
                     <a className="mk-plan-cta" href="#create">
                       开始体验 <ArrowUpRight size={16} />
                     </a>
                   ) : (
-                    <span className="mk-plan-status">订阅即将开放</span>
+                    <button
+                      type="button"
+                      className="mk-plan-cta"
+                      onClick={() => setDialogState({ view: "plans", planId: plan.id })}
+                    >
+                      选择{plan.name} <ArrowRight size={15} />
+                    </button>
                   )}
                 </article>
               );
@@ -391,14 +481,31 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
           </div>
           <div className="mk-credit-note">
             <div className="mk-credit-copy">
-              <span className="mk-credit-badge">试运营免扣积分</span>
+              <span className="mk-credit-badge">
+                {pricingSettings.trialFreeMode ? "试运营免扣积分" : `1 元 = ${pricingSettings.creditsPerYuan} 积分`}
+              </span>
               <h3>模型积分怎么用？</h3>
-              <p>试运营期间，使用平台内置 DeepSeek 和 Kimi 的费用由棱创AI承担，暂不扣积分。充值开放后，计划按 1 元兑换 100 积分。</p>
+              <p>
+                {pricingSettings.trialFreeMode
+                  ? `试运营期间，平台内置 DeepSeek 和 Kimi 暂不扣积分。正式计费按 1 元 = ${pricingSettings.creditsPerYuan} 积分结算，已支持兑换码立即激活权益。`
+                  : `按实际 Token 消耗折算积分（1 元 = ${pricingSettings.creditsPerYuan} 积分），可随时按需加购永久有效积分包或使用兑换码激活。`}
+              </p>
             </div>
-            <button type="button" className="mk-credit-action" aria-haspopup="dialog" onClick={() => setRecharge(true)}>
-              积分充值 <ArrowRight size={15} />
+            <button
+              type="button"
+              className="mk-credit-action"
+              aria-haspopup="dialog"
+              onClick={() => setDialogState({ view: "credits" })}
+            >
+              积分充值与兑换 <ArrowRight size={15} />
             </button>
-            {recharge && <PricingDialog initialView="credits" onClose={() => setRecharge(false)} />}
+            {dialogState && (
+              <PricingDialog
+                initialView={dialogState.view}
+                initialPlanId={dialogState.planId}
+                onClose={() => setDialogState(null)}
+              />
+            )}
           </div>
         </div>
       </section>

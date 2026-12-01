@@ -11,14 +11,16 @@ import { PROVIDER_LABELS } from "./model-key";
 import { deriveInitialTitle, scheduleAiProjectTitle } from "./project-title";
 import { ensureVisitor, requestTokenHash } from "./sessions";
 import { ensureDefaultThread, type ProjectThread } from "./threads";
+import { getCommercialConfig } from "./commercial-config";
 import { sanitizeActivity } from "@/shared/job-activity.mjs";
 import { getTurnUsage } from "./usage-cost";
 import { readThreadGoal } from "./thread-goal";
+import { assertCanStartGeneration } from "./wallet";
 
 interface Turn { prompt: string; requestId: string; selection?: ModelSelection; title?: string }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
-async function readTurn(request: Request): Promise<Turn> {
+async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
   const { prompt, requestId, provider, model, reasoningEffort, title } = await readObject(request);
   if (typeof prompt !== "string" || !prompt.trim()) throw new ApiError(400, "请输入你的想法。");
   if (prompt.length > 8000) throw new ApiError(400, "每条消息最多可输入 8000 个字符。");
@@ -31,9 +33,14 @@ async function readTurn(request: Request): Promise<Turn> {
     customTitle = normalized;
   }
   if (provider === undefined && model === undefined && reasoningEffort === undefined) return { prompt, requestId, title: customTitle };
-  if (!isProvider(provider) || typeof model !== "string" || !validSelection(provider, model))
+  const config = await getCommercialConfig(db);
+  const dynamicModel = typeof provider === "string" && typeof model === "string"
+    ? config.models.find((item) => item.providerId === provider && item.modelId === model && item.enabled)
+    : undefined;
+  if (!isProvider(provider) || typeof model !== "string" || (!dynamicModel && !validSelection(provider, model)))
     throw new ApiError(400, "这个模型当前不可选，请重新选择。");
-  const effort = effortOptions(provider, model).find(value => value === reasoningEffort);
+  const allowedEfforts = dynamicModel ? dynamicModel.effortOptions : effortOptions(provider, model);
+  const effort = allowedEfforts.find(value => value === reasoningEffort);
   if (reasoningEffort !== undefined && !effort)
     throw new ApiError(400, "此模型不支持所选推理强度，请重新选择。");
   return { prompt, requestId, title: customTitle, selection: { provider, model, reasoningEffort: effort } };
@@ -73,7 +80,7 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
 }
 
 export async function createProject(db: PlatformDatabase, request: Request) {
-  const turn = await readTurn(request);
+  const turn = await readTurn(db, request);
   const visitor = await ensureVisitor(db, request);
   let autoTitleSeed: { id: string; title: string; selected: ModelSelection } | null = null;
   let sandboxStart: { jobId: string; projectId: string; threadId: string; messageId: string; selected: ModelSelection } | null = null;
@@ -96,6 +103,7 @@ export async function createProject(db: PlatformDatabase, request: Request) {
       return summary(replay);
     }
     const selected = resolveTurnSelection(turn);
+    await assertCanStartGeneration(tx, owner.id, selected.provider, selected.model);
     const id = crypto.randomUUID();
     const at = new Date(now).toISOString();
     const title = turn.title ?? deriveInitialTitle(turn.prompt);
@@ -259,6 +267,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
       }
       else {
         const selected = resolveTurnSelection(turn, thread);
+        await assertCanStartGeneration(tx, project.ownerId, selected.provider, selected.model);
         const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
         const created = await saveTurn(tx, id, thread.id, turn, selected, at);
         submittedTaskId = created.jobId;
@@ -288,7 +297,7 @@ export async function getProject(db: PlatformDatabase, request: Request, id: str
 }
 
 export async function addMessage(db: PlatformDatabase, request: Request, id: string) {
-  const { payload, startParams } = await detail(db, request, id, await readTurn(request));
+  const { payload, startParams } = await detail(db, request, id, await readTurn(db, request));
   if (process.env.LC_SANDBOX_AGENT === "1" && startParams) {
     agentRunManager.startJob({
       jobId: startParams.jobId,

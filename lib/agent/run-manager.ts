@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { getDb, type PlatformDatabase } from "@/db";
 import { isLaunchProvider, type Provider, type ReasoningEffort } from "@/lib/models";
-import { priceUsage, readRateCard } from "@/lib/platform/usage-cost";
+import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
+import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
+import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } from "./llm-client";
 import { buildSandboxSystemPrompt } from "./prompt";
@@ -390,7 +392,12 @@ class AgentRunManager {
 
         const usageId = crypto.randomUUID();
         const callStarted = new Date().toISOString();
-        const rates = readRateCard(provider, params.model);
+        const accountCtx = await resolveProjectAccountInfo(db, params.projectId).catch(() => ({
+          accountId: null,
+          effectiveTier: "free" as const,
+        }));
+        const pricing = await resolveDynamicRateCard(db, provider, params.model, accountCtx.effectiveTier);
+        const rates = pricing.card;
         await db
           .prepare(
             `INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
@@ -473,32 +480,75 @@ class AgentRunManager {
           liveSteps.text.endedAt = Date.now();
         }
 
-        // Record LLM call usage
+        // Record LLM call usage & settle credits atomically
         const measured = {
           inputTokens: turnResult.usage.inputTokens,
           outputTokens: turnResult.usage.outputTokens,
           cacheReadTokens: turnResult.usage.cacheReadTokens,
           cacheWriteTokens: null,
         };
-        const quote = priceUsage(rates, measured, true);
-        await db
-          .prepare(
-            `UPDATE model_usage
-                SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
-                    upstream_status=?, pricing_state=?, cost_cny=?
-              WHERE id=?`,
-          )
-          .bind(
-            measured.inputTokens,
-            measured.outputTokens,
-            measured.cacheReadTokens,
-            turnResult.upstreamStatus,
-            quote.state,
-            quote.costCny,
-            usageId,
-          )
-          .run()
-          .catch(() => {});
+        const breakdown = priceUsageBreakdown(rates, measured, true, pricing.creditsPerYuan);
+        try {
+          await db
+            .prepare(
+              `UPDATE model_usage
+                  SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
+                      upstream_status=?, pricing_state=?, cost_cny=?,
+                      official_cost_cny=?, billed_cost_cny=?, billed_credits=?, billing_multiplier=?
+                WHERE id=?`,
+            )
+            .bind(
+              measured.inputTokens,
+              measured.outputTokens,
+              measured.cacheReadTokens,
+              turnResult.upstreamStatus,
+              breakdown.state,
+              breakdown.billedCostCny,
+              breakdown.officialCostCny,
+              breakdown.billedCostCny,
+              breakdown.billedCredits,
+              breakdown.multiplier,
+              usageId,
+            )
+            .run();
+        } catch (err) {
+          if (isCommercialSchemaMissing(err)) {
+            await db
+              .prepare(
+                `UPDATE model_usage
+                    SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
+                        upstream_status=?, pricing_state=?, cost_cny=?
+                  WHERE id=?`,
+              )
+              .bind(
+                measured.inputTokens,
+                measured.outputTokens,
+                measured.cacheReadTokens,
+                turnResult.upstreamStatus,
+                breakdown.state,
+                breakdown.billedCostCny,
+                usageId,
+              )
+              .run()
+              .catch(() => {});
+          }
+        }
+
+        await settleUsageBilling(db, {
+          usageId,
+          accountId: accountCtx.accountId,
+          projectId: params.projectId,
+          jobId: params.jobId,
+          provider,
+          model: params.model,
+          officialCostCny: breakdown.officialCostCny,
+          billedCostCny: breakdown.billedCostCny,
+          billedCredits: breakdown.billedCredits,
+          modelMultiplier: pricing.modelMultiplier,
+          memberDiscount: pricing.memberDiscount,
+          effectiveMultiplier: pricing.effectiveMultiplier,
+          trialFreeMode: pricing.trialFreeMode,
+        });
 
         if (turnResult.content.trim()) {
           finalAssistantText = turnResult.content.trim();

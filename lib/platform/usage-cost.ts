@@ -115,18 +115,33 @@ function formatScaled(amount: bigint, scaleDigits: number): string {
   return whole + (fraction ? "." + fraction : "");
 }
 
-export function priceUsage(
+export function multiplyRates(a: string, b: string): string {
+  const unitA = rateUnits(rate(a) ?? "1");
+  const unitB = rateUnits(rate(b) ?? "1");
+  return formatScaled(unitA * unitB, 12);
+}
+
+export function priceUsageBreakdown(
   card: RateCard | null,
   usage: MeasuredUsage,
   complete: boolean,
-): { state: PricingState; costCny: string | null } {
+  creditsPerYuan = 100,
+): {
+  state: PricingState;
+  officialCostCny: string | null;
+  billedCostCny: string | null;
+  billedCredits: number | null;
+  multiplier: string | null;
+} {
   const { inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write } = usage;
-  const incomplete = { state: "incomplete", costCny: null } as const;
-  if (!complete || input === null || output === null) return incomplete;
-  if (!card) return { state: "unpriced", costCny: null };
+  if (!complete || input === null || output === null) {
+    return { state: "incomplete", officialCostCny: null, billedCostCny: null, billedCredits: null, multiplier: card?.multiplier ?? null };
+  }
+  if (!card) {
+    return { state: "unpriced", officialCostCny: null, billedCostCny: null, billedCredits: null, multiplier: null };
+  }
   let ordinary = BigInt(input);
   if (card.protocol === "chat") {
-    // Chat prompt_tokens already includes cached tokens.
     ordinary -= BigInt(read ?? 0) + BigInt(write ?? 0);
     if (ordinary < BigInt(0)) ordinary = BigInt(0);
   }
@@ -136,10 +151,36 @@ export function priceUsage(
     BigInt(read ?? 0) * rateUnits(card.cacheRead) +
     BigInt(write ?? 0) * rateUnits(card.cacheWrite) +
     BigInt(output) * rateUnits(card.output);
-  // Multiply by billing multiplier (scale 10^6) => total scale 10^18, then trim trailing zeros.
-  const multUnits = rateUnits(card.multiplier || "1");
-  const finalAmount = baseAmount * multUnits;
-  return { state: "priced", costCny: formatScaled(finalAmount, 18) };
+  const multStr = rate(card.multiplier) ?? "1";
+  const multUnits = rateUnits(multStr);
+  const billedAmount = baseAmount * multUnits; // scale 10^18
+
+  const officialCostCny = formatScaled(baseAmount, 12);
+  const billedCostCny = formatScaled(billedAmount, 18);
+  const rateScale = BigInt(Math.max(1, Math.trunc(creditsPerYuan)));
+  const SCALE_18 = BigInt("1000000000000000000");
+  // Ceiling division in BigInt: ceil(billedAmount * creditsPerYuan / 10^18)
+  const scaledCredits = billedAmount * rateScale;
+  const billedCreditsBig = scaledCredits === BigInt(0)
+    ? BigInt(0)
+    : (scaledCredits + SCALE_18 - BigInt(1)) / SCALE_18;
+
+  return {
+    state: "priced",
+    officialCostCny,
+    billedCostCny,
+    billedCredits: Number(billedCreditsBig),
+    multiplier: multStr,
+  };
+}
+
+export function priceUsage(
+  card: RateCard | null,
+  usage: MeasuredUsage,
+  complete: boolean,
+): { state: PricingState; costCny: string | null } {
+  const breakdown = priceUsageBreakdown(card, usage, complete);
+  return { state: breakdown.state, costCny: breakdown.billedCostCny };
 }
 
 type Counters = { inputTokens: string | null; outputTokens: string | null; cacheReadTokens: string | null; cacheWriteTokens: string | null };

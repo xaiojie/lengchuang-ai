@@ -197,6 +197,10 @@ export const modelUsage = mysqlTable("model_usage", {
   pricingState: varchar("pricing_state", { length: 24 }),
   rateSnapshot: text("rate_snapshot"),
   costCny: decimal("cost_cny", { precision: 36, scale: 12 }),
+  officialCostCny: decimal("official_cost_cny", { precision: 18, scale: 6 }),
+  billedCostCny: decimal("billed_cost_cny", { precision: 18, scale: 6 }),
+  billedCredits: bigint("billed_credits", { mode: "number" }),
+  billingMultiplier: decimal("billing_multiplier", { precision: 8, scale: 4 }),
   createdAt: time("created_at").notNull(),
 }, (table) => [
   index("model_usage_project_idx").on(table.projectId),
@@ -204,6 +208,132 @@ export const modelUsage = mysqlTable("model_usage", {
   index("model_usage_job_idx").on(table.jobId),
   index("model_usage_created_idx").on(table.createdAt),
 ]);
+
+export const aiProviders = mysqlTable("ai_providers", {
+  id: varchar("id", { length: 32 }).primaryKey(),
+  name: varchar("name", { length: 64 }).notNull(),
+  protocol: varchar("protocol", { length: 32 }).notNull().default("openai_chat"),
+  baseUrl: varchar("base_url", { length: 512 }).notNull(),
+  encryptedApiKey: text("encrypted_api_key"),
+  isDomestic: boolean("is_domestic").notNull().default(true),
+  enabled: boolean("enabled").notNull().default(true),
+  sortOrder: int("sort_order").notNull().default(100),
+  updatedAt: time("updated_at").notNull(),
+}, (table) => [index("ai_providers_enabled_sort_idx").on(table.enabled, table.sortOrder)]);
+
+export const aiModels = mysqlTable("ai_models", {
+  id: id("id").primaryKey(),
+  providerId: varchar("provider_id", { length: 32 }).notNull().references(() => aiProviders.id, { onDelete: "cascade" }),
+  modelId: varchar("model_id", { length: 128 }).notNull(),
+  displayName: varchar("display_name", { length: 128 }).notNull(),
+  description: varchar("description", { length: 255 }),
+  contextLength: int("context_length", { unsigned: true }).notNull().default(128000),
+  effortOptionsJson: text("effort_options_json").notNull(),
+  defaultEffort: varchar("default_effort", { length: 16 }).notNull().default("high"),
+  officialInputCny: decimal("official_input_cny", { precision: 18, scale: 6 }).notNull().default("0.000000"),
+  officialCacheReadCny: decimal("official_cache_read_cny", { precision: 18, scale: 6 }).notNull().default("0.000000"),
+  officialOutputCny: decimal("official_output_cny", { precision: 18, scale: 6 }).notNull().default("0.000000"),
+  billingMultiplier: decimal("billing_multiplier", { precision: 8, scale: 4 }),
+  minTier: varchar("min_tier", { length: 16 }).notNull().default("free"),
+  isDefault: boolean("is_default").notNull().default(false),
+  enabled: boolean("enabled").notNull().default(true),
+  sortOrder: int("sort_order").notNull().default(100),
+  updatedAt: time("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("ai_models_provider_model_idx").on(table.providerId, table.modelId),
+  index("ai_models_enabled_sort_idx").on(table.enabled, table.sortOrder),
+]);
+
+export const pricingPlans = mysqlTable("pricing_plans", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  kind: varchar("kind", { length: 24 }).notNull(),
+  tier: varchar("tier", { length: 16 }),
+  name: varchar("name", { length: 64 }).notNull(),
+  description: varchar("description", { length: 255 }),
+  badge: varchar("badge", { length: 64 }),
+  priceFen: int("price_fen", { unsigned: true }).notNull().default(0),
+  originalPriceFen: int("original_price_fen", { unsigned: true }),
+  durationDays: int("duration_days", { unsigned: true }).notNull().default(0),
+  grantCredits: bigint("grant_credits", { mode: "number" }).notNull().default(0),
+  discountMultiplier: decimal("discount_multiplier", { precision: 8, scale: 4 }).notNull().default("1.0000"),
+  maxProjects: int("max_projects", { unsigned: true }).notNull().default(1),
+  maxSandboxes: int("max_sandboxes", { unsigned: true }).notNull().default(1),
+  featuresJson: text("features_json").notNull(),
+  isFeatured: boolean("is_featured").notNull().default(false),
+  enabled: boolean("enabled").notNull().default(true),
+  sortOrder: int("sort_order").notNull().default(100),
+  updatedAt: time("updated_at").notNull(),
+}, (table) => [index("pricing_plans_kind_enabled_idx").on(table.kind, table.enabled, table.sortOrder)]);
+
+export const userWallets = mysqlTable("user_wallets", {
+  accountId: id("account_id").primaryKey().references(() => accounts.id, { onDelete: "cascade" }),
+  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull().default(0),
+  frozenCredits: bigint("frozen_credits", { mode: "number" }).notNull().default(0),
+  totalRechargedFen: counter("total_recharged_fen").notNull().default(0),
+  totalSpentCredits: counter("total_spent_credits").notNull().default(0),
+  membershipTier: varchar("membership_tier", { length: 16 }).notNull().default("free"),
+  membershipExpiresAt: time("membership_expires_at"),
+  status: varchar("status", { length: 16 }).notNull().default("active"),
+  suspendReason: varchar("suspend_reason", { length: 255 }),
+  updatedAt: time("updated_at").notNull(),
+}, (table) => [index("user_wallets_tier_status_idx").on(table.membershipTier, table.status)]);
+
+export const creditLedger = mysqlTable("credit_ledger", {
+  id: id("id").primaryKey(),
+  accountId: id("account_id").notNull().references(() => accounts.id, { onDelete: "cascade" }),
+  kind: varchar("kind", { length: 32 }).notNull(),
+  deltaCredits: bigint("delta_credits", { mode: "number" }).notNull(),
+  balanceAfter: bigint("balance_after", { mode: "number" }).notNull(),
+  refType: varchar("ref_type", { length: 32 }),
+  refId: id("ref_id"),
+  detailJson: text("detail_json"),
+  remark: varchar("remark", { length: 255 }),
+  createdAt: time("created_at").notNull(),
+}, (table) => [
+  index("credit_ledger_account_created_idx").on(table.accountId, table.createdAt),
+  index("credit_ledger_ref_idx").on(table.refType, table.refId),
+]);
+
+export const paymentOrders = mysqlTable("payment_orders", {
+  orderNo: varchar("order_no", { length: 64 }).primaryKey(),
+  tradeNo: varchar("trade_no", { length: 128 }).unique(),
+  accountId: id("account_id").notNull().references(() => accounts.id, { onDelete: "cascade" }),
+  planId: varchar("plan_id", { length: 64 }).notNull(),
+  planSnapshotJson: text("plan_snapshot_json").notNull(),
+  amountFen: int("amount_fen", { unsigned: true }).notNull(),
+  paidFen: int("paid_fen", { unsigned: true }).notNull().default(0),
+  channel: varchar("channel", { length: 24 }).notNull(),
+  status: varchar("status", { length: 24 }).notNull().default("pending"),
+  paidAt: time("paid_at"),
+  expiresAt: time("expires_at"),
+  rawNotifyJson: longtext("raw_notify_json"),
+  createdAt: time("created_at").notNull(),
+}, (table) => [
+  index("payment_orders_account_created_idx").on(table.accountId, table.createdAt),
+  index("payment_orders_status_created_idx").on(table.status, table.createdAt),
+]);
+
+export const redemptionCodes = mysqlTable("redemption_codes", {
+  code: varchar("code", { length: 64 }).primaryKey(),
+  planId: varchar("plan_id", { length: 64 }),
+  grantCredits: bigint("grant_credits", { mode: "number" }).notNull().default(0),
+  membershipTier: varchar("membership_tier", { length: 16 }),
+  durationDays: int("duration_days", { unsigned: true }).notNull().default(0),
+  status: varchar("status", { length: 16 }).notNull().default("active"),
+  usedByAccountId: id("used_by_account_id"),
+  usedAt: time("used_at"),
+  expiresAt: time("expires_at"),
+  batchNote: varchar("batch_note", { length: 128 }),
+  createdAt: time("created_at").notNull(),
+}, (table) => [index("redemption_codes_status_idx").on(table.status, table.expiresAt)]);
+
+export const systemSettings = mysqlTable("system_settings", {
+  settingKey: varchar("setting_key", { length: 64 }).primaryKey(),
+  settingValue: text("setting_value").notNull(),
+  description: varchar("description", { length: 255 }),
+  updatedBy: id("updated_by"),
+  updatedAt: time("updated_at").notNull(),
+});
 
 export const queueLock = mysqlTable("queue_lock", {
   id: int("id").primaryKey(),

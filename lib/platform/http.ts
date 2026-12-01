@@ -1,7 +1,11 @@
 import { getDb, type PlatformDatabase } from "@/db";
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly payload?: Record<string, unknown>,
+  ) {
     super(message);
   }
 }
@@ -108,7 +112,7 @@ export async function readObject(request: Request, maxBytes = 100_000): Promise<
 export async function withApi(
   request: Request,
   handle: (db: PlatformDatabase) => Promise<Response>,
-  errorResponse = (error: ApiError) => reply({ error: error.message }, error.status),
+  errorResponse = (error: ApiError) => reply({ error: error.message, ...(error.payload ?? {}) }, error.status),
 ): Promise<Response> {
   try {
     if (request.method !== "GET" && request.method !== "HEAD") verifyOrigin(request);

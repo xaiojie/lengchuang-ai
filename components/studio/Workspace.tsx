@@ -43,7 +43,7 @@ import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
 import type { MembershipTier } from "@/components/MembershipBadge";
-import { PricingDialog } from "./PricingDialog";
+import { PricingDialog, type PricingView } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
@@ -113,7 +113,7 @@ export function Workspace({
   const [tool, setTool] = useState<Tool | null>(null),
     [previewState, setPreviewState] = useState<{ scope: string; version: string | null }>({ scope: "", version: null }),
     [toolsOpen, setToolsOpen] = useState(false),
-    [showPricing, setShowPricing] = useState<"plans" | "credits" | null>(null),
+    [showPricing, setShowPricing] = useState<{ view: PricingView; banner?: string } | null>(null),
     [drawer, setDrawer] = useState(false);
   const { theme, setTheme } = useBrandTheme();
   const [color, setColor] = usePreference("lc-studio-color", "indigo");
@@ -478,7 +478,12 @@ export function Workspace({
       accept(d);
       setPrompt(""); setChoice(""); setPreviousRequest("");
     } catch (ex) {
-      setSendError(errorText(ex));
+      const msg = errorText(ex);
+      setSendError(msg);
+      if (ex instanceof RequestError && ex.status === 402) {
+        const targetView: PricingView = ex.code === "INSUFFICIENT_CREDITS" ? "credits" : "plans";
+        setShowPricing({ view: targetView, banner: msg });
+      }
     } finally {
       lock.current = false;
       setSending(false);
@@ -580,7 +585,7 @@ export function Workspace({
         onRequestDeleteProject={setDeleteTarget}
         user={user}
         membershipTier={user?.membershipTier ?? null}
-        onRecharge={() => setShowPricing("credits")}
+        onRecharge={() => setShowPricing({ view: "credits" })}
         name={name}
         appearance={appearance}
         onAppearance={manageAppearance}
@@ -588,7 +593,7 @@ export function Workspace({
         onOpen={setDrawer}
         collapsed={collapsed}
         onCollapse={() => setFold(String(!collapsed))}
-        onOpenPricing={() => setShowPricing("plans")}
+        onOpenPricing={() => setShowPricing({ view: "plans" })}
         divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
         onLogout={() => {
           clearThreadDataCache();
@@ -612,7 +617,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing("plans")} />
+          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing({ view: "plans" })} />
         ) : !projectId && view === "cases" ? (
           <WorkspaceCases
             creating={sending}
@@ -889,7 +894,13 @@ export function Workspace({
         void refreshProjectsList().catch(() => {});
         router.push("/workspace/" + encodeURIComponent(newId));
       }} />}
-      {showPricing && <PricingDialog initialView={showPricing} onClose={() => setShowPricing(null)} />}
+      {showPricing && (
+        <PricingDialog
+          initialView={showPricing.view}
+          bannerMessage={showPricing.banner}
+          onClose={() => setShowPricing(null)}
+        />
+      )}
       {renameTarget && (
         <RenameProjectDialog
           project={renameTarget}

@@ -4,12 +4,13 @@ import { MembershipBadge, type MembershipTier } from "@/components/MembershipBad
 import Link from "next/link";
 import {
   ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, CircleAlert,
-  CircleUserRound, HardDrive, KeyRound, Pencil, Wallet,
+  CircleUserRound, Coins, Gift, HardDrive, KeyRound, Pencil, ReceiptText, Wallet,
 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, errorText } from "@/lib/browser-api";
 import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, launchGroups, isLaunchProvider, type Provider } from "@/lib/models";
+import { PricingDialog, type PricingView } from "./PricingDialog";
 import { ProfilePreferences } from "./ProfilePreferences";
 import { AccountLink } from "./AccountDialog";
 import { UsageRecords } from "./UsageRecords";
@@ -25,8 +26,49 @@ type Account = {
 };
 type Counts = { projects: number | string; published: number | string; bytes: number | string };
 type Profile = { account: Account | null; counts?: Counts };
+type WalletSummary = {
+  balanceCredits: number;
+  frozenCredits: number;
+  totalRechargedFen: number;
+  totalSpentCredits: number;
+  membershipTier: MembershipTier;
+  effectiveTier: MembershipTier;
+  membershipExpiresAt: string | null;
+  status: "active" | "suspended";
+};
+type LedgerItem = {
+  id: string;
+  kind: string;
+  deltaCredits: number;
+  balanceAfter: number;
+  remark: string | null;
+  createdAt: string;
+};
+type WalletResponse = {
+  wallet: WalletSummary;
+  settings: { creditsPerYuan: number; trialFreeMode: boolean; minCreditsToStart: number };
+  ledger: LedgerItem[];
+  nextCursor: string | null;
+};
 type AccountChange = { displayName: string } | { provider: Provider; key: string } | { remove: Provider };
 type Message = { area: "identity" | "keys"; kind: "success" | "error"; text: string };
+
+const LEDGER_LABELS: Record<string, string> = {
+  register_bonus: "注册赠分",
+  recharge: "积分充值",
+  subscription_grant: "会员赠分",
+  usage_deduct: "模型扣费",
+  admin_adjust: "人工调账",
+  refund: "订单退款",
+  redeem: "兑换码",
+};
+
+const dateTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
 
 const countFormat = new Intl.NumberFormat("zh-CN");
 const sizeFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
@@ -92,6 +134,10 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<"identity" | "verify" | "remove" | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
+  const [walletData, setWalletData] = useState<WalletResponse | null>(null);
+  const [ledgerMoreBusy, setLedgerMoreBusy] = useState(false);
+  const [localPricing, setLocalPricing] = useState<PricingView | null>(null);
+  const [walletTick, setWalletTick] = useState(0);
   const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash, () => "");
   const account = info?.account;
   const displayName = account?.displayName || account?.email.split("@")[0] || "";
@@ -107,7 +153,39 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
       .then(data => { if (!cancelled) setInfo(data); })
       .catch(err => { if (!cancelled) setLoadError(errorText(err)); });
     return () => { cancelled = true; };
-  }, [loadAttempt]);
+  }, [loadAttempt, walletTick]);
+
+  const accountId = account?.id;
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    api<WalletResponse>("/api/account/wallet?limit=20")
+      .then((data) => { if (!cancelled) setWalletData(data); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [accountId, walletTick]);
+
+  async function loadMoreLedger() {
+    if (!walletData?.nextCursor || ledgerMoreBusy) return;
+    setLedgerMoreBusy(true);
+    try {
+      const next = await api<WalletResponse>(`/api/account/wallet?limit=20&cursor=${encodeURIComponent(walletData.nextCursor)}`);
+      setWalletData((prev) =>
+        prev
+          ? {
+              ...prev,
+              wallet: next.wallet,
+              ledger: [...prev.ledger, ...next.ledger],
+              nextCursor: next.nextCursor,
+            }
+          : next,
+      );
+    } catch {
+      // ignore transient pagination error
+    } finally {
+      setLedgerMoreBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (accountState === "loading" || (hash !== "#keys" && hash !== "#usage")) return;
@@ -217,6 +295,113 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
             </section>
             <ProjectStats counts={info.counts} />
           </div>
+
+          {walletData && (
+            <section className="profile-panel profile-wallet" aria-labelledby="profile-wallet-heading">
+              <header className="profile-wallet-head">
+                <div>
+                  <h2 id="profile-wallet-heading"><Coins size={17} aria-hidden="true" /> 积分钱包与会员权益</h2>
+                  <p className="profile-description">
+                    {walletData.settings.trialFreeMode
+                      ? "当前处于试运营免扣费期，调用模型记录消耗但不扣减积分余额。"
+                      : `当前按 1 元 = ${walletData.settings.creditsPerYuan} 积分结算，余额低于 ${walletData.settings.minCreditsToStart} 积分时需先充值。`}
+                  </p>
+                </div>
+                <div className="profile-wallet-actions">
+                  <button type="button" className="ws-outlined" onClick={() => setLocalPricing("redeem")}>
+                    <Gift size={14} aria-hidden="true" /> 兑换码
+                  </button>
+                  <button type="button" className="ws-primary" onClick={() => setLocalPricing("credits")}>
+                    <Wallet size={14} aria-hidden="true" /> 充值 / 升级
+                  </button>
+                </div>
+              </header>
+              <dl className="profile-wallet-metrics">
+                <div>
+                  <dt>可用积分余额</dt>
+                  <dd>
+                    <strong>{countFormat.format(walletData.wallet.balanceCredits)}</strong>
+                    <small>
+                      约 ¥{(walletData.wallet.balanceCredits / Math.max(1, walletData.settings.creditsPerYuan)).toFixed(2)}
+                    </small>
+                  </dd>
+                </div>
+                <div>
+                  <dt>当前会员等级</dt>
+                  <dd>
+                    <MembershipBadge tier={walletData.wallet.effectiveTier} />
+                    <small>
+                      {walletData.wallet.membershipExpiresAt && walletData.wallet.effectiveTier !== "free"
+                        ? `到期：${dateFormat.format(Date.parse(walletData.wallet.membershipExpiresAt))}`
+                        : walletData.wallet.effectiveTier === "free"
+                          ? "基础体验版"
+                          : "长期有效"}
+                    </small>
+                  </dd>
+                </div>
+                <div>
+                  <dt>累计消耗积分</dt>
+                  <dd><strong>{countFormat.format(walletData.wallet.totalSpentCredits)}</strong></dd>
+                </div>
+                <div>
+                  <dt>累计充值金额</dt>
+                  <dd><strong>¥{(walletData.wallet.totalRechargedFen / 100).toFixed(2)}</strong></dd>
+                </div>
+              </dl>
+
+              <div className="profile-ledger" id="wallet-ledger">
+                <h3><ReceiptText size={15} aria-hidden="true" /> 积分变动流水</h3>
+                {walletData.ledger.length === 0 ? (
+                  <p className="profile-description">暂无积分变动记录。</p>
+                ) : (
+                  <>
+                    <ul className="profile-ledger-list">
+                      {walletData.ledger.map((item) => {
+                        const positive = item.deltaCredits >= 0;
+                        const ts = Date.parse(item.createdAt);
+                        return (
+                          <li key={item.id}>
+                            <div className="profile-ledger-main">
+                              <span className="profile-ledger-kind" data-kind={item.kind}>
+                                {LEDGER_LABELS[item.kind] ?? item.kind}
+                              </span>
+                              <span className="profile-ledger-remark">{item.remark || "系统记录"}</span>
+                            </div>
+                            <div className="profile-ledger-right">
+                              <strong data-sign={positive ? "plus" : "minus"}>
+                                {positive ? `+${countFormat.format(item.deltaCredits)}` : countFormat.format(item.deltaCredits)} 积分
+                              </strong>
+                              <small>
+                                余额 {countFormat.format(item.balanceAfter)} · {Number.isFinite(ts) ? dateTimeFormat.format(ts) : item.createdAt}
+                              </small>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {walletData.nextCursor && (
+                      <button
+                        type="button"
+                        className="profile-text-action"
+                        disabled={ledgerMoreBusy}
+                        onClick={loadMoreLedger}
+                      >
+                        {ledgerMoreBusy ? "加载中…" : "加载更多流水"}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </section>
+          )}
+
+          {localPricing && (
+            <PricingDialog
+              initialView={localPricing}
+              onClose={() => setLocalPricing(null)}
+              onUpdated={() => setWalletTick((v) => v + 1)}
+            />
+          )}
 
           <div className="profile-settings">
             <details className="profile-panel profile-keys" id="keys" open={hash === "#keys" || Boolean(initialProvider)}>

@@ -71,6 +71,13 @@
       "when": 1796040773341,
       "tag": "0009_reasoning_effort",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1796092800000,
+      "tag": "0010_commercialization",
+      "breakpoints": true
     }
   ]
 }

@@ -178,12 +178,53 @@
 }
 
 .lc-topup-entry { width: 100%; text-align: start; font: inherit; cursor: pointer; }
-.lc-topup-amounts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 20px 0; padding: 0; border: 0; }
-.lc-topup-amounts legend { margin-bottom: 8px; font-weight: 600; }
-.lc-topup-amounts label { position: relative; display: grid; gap: 4px; text-align: center; padding: 14px 4px; border: 1px solid var(--w-line); border-radius: 12px; cursor: pointer; }
+.lc-topup-amounts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0 14px; padding: 0; border: 0; }
+.lc-topup-amounts legend { margin-bottom: 8px; font-weight: 600; font-size: 13px; color: var(--w-muted); }
+.lc-topup-amounts label { position: relative; display: grid; gap: 4px; text-align: center; padding: 16px 6px 14px; border: 1px solid var(--w-line); border-radius: 12px; cursor: pointer; }
 .lc-topup-amounts input { position: absolute; opacity: 0; }
-.lc-topup-amounts label:has(:checked) { border-color: #7853ce; box-shadow: inset 0 0 0 1px #7853ce; }
+.lc-topup-amounts label:has(:checked) { border-color: #7853ce; box-shadow: inset 0 0 0 1px #7853ce; background: color-mix(in srgb, #7853ce 7%, var(--w-card)); }
 .lc-topup-amounts label:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
 .lc-topup-amounts b { font-size: 20px; }
-.lc-topup-amounts span,.lc-topup-note { font-size: 13px; }
+.lc-topup-amounts span,.lc-topup-note { font-size: 13px; color: var(--w-muted); }
+.lc-pack-badge { position: absolute; top: -8px; right: 8px; padding: 1px 6px; border-radius: 999px; background: #7853ce; color: #fff; font-size: 10px; font-style: normal; font-weight: 600; }
+
+.ws-pricing-dialog--wide { width: min(540px, calc(100% - 24px)); }
+.lc-pricing-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--w-soft); }
+.lc-pricing-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 36px; border: 0; border-radius: 9px; background: transparent; color: var(--w-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.lc-pricing-tabs button[aria-selected="true"] { background: var(--w-card); color: var(--w-ink); box-shadow: 0 1px 4px rgb(0 0 0 / 8%); }
+.lc-pricing-sub { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: var(--w-muted); }
+.lc-pricing-banner,
+.lc-pricing-error { display: flex; align-items: flex-start; gap: 7px; padding: 10px 12px; margin: 0 0 12px; border-radius: 10px; background: color-mix(in srgb, #d93f3f 11%, var(--w-card)); color: #c43131; font-size: 13px; line-height: 1.45; }
+.lc-pricing-success { padding: 12px 14px; margin: 12px 0; border-radius: 12px; border: 1px solid color-mix(in srgb, #189659 35%, transparent); background: color-mix(in srgb, #189659 10%, var(--w-card)); font-size: 13px; line-height: 1.5; }
+.lc-pricing-success strong { display: inline-flex; align-items: center; gap: 6px; color: #167a48; margin-bottom: 4px; }
+.lc-plan-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.lc-plan-choice { text-align: start; display: grid; align-content: start; gap: 8px; padding: 14px; border: 1px solid var(--w-line); border-radius: 14px; background: var(--w-card); color: inherit; cursor: pointer; }
+.lc-plan-choice.is-selected { border-color: #7853ce; box-shadow: inset 0 0 0 1px #7853ce; background: color-mix(in srgb, #7853ce 6%, var(--w-card)); }
+.lc-plan-choice-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.lc-plan-choice-top strong { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; }
+.lc-choice-badge { padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, #7853ce 15%, var(--w-card)); color: #7853ce; font-size: 11px; font-weight: 600; }
+.lc-plan-choice-price { display: flex; align-items: baseline; gap: 4px; }
+.lc-plan-choice-price b { font-size: 24px; letter-spacing: -.03em; }
+.lc-plan-choice-price small, .lc-plan-choice-price s { font-size: 12px; color: var(--w-muted); }
+.lc-plan-choice-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 12px; color: var(--w-muted); }
+.lc-plan-choice-features li { display: flex; align-items: center; gap: 6px; }
+.lc-channel-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
+.lc-channel-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 12px; border: 1px solid var(--w-line); border-radius: 10px; background: var(--w-card); color: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.lc-channel-btn small { font-size: 11px; font-weight: 500; color: var(--w-muted); }
+.lc-channel-btn.is-selected { border-color: #7853ce; box-shadow: inset 0 0 0 1px #7853ce; }
+.ws-pricing-actions .ws-pricing-purchase:not(:disabled) { border-color: transparent; background: #7853ce; color: #fff; cursor: pointer; }
+.lc-inline-link { border: 0; background: none; padding: 0 2px; color: #7853ce; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.lc-redeem-form { display: grid; gap: 10px; }
+.lc-redeem-form label { font-size: 13px; font-weight: 600; }
+.lc-redeem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.lc-redeem-row input { min-height: 44px; padding: 0 12px; border: 1px solid var(--w-line); border-radius: 10px; background: var(--w-card); color: var(--w-ink); font: inherit; text-transform: uppercase; letter-spacing: .04em; }
+.lc-order-panel { display: grid; gap: 14px; }
+.lc-order-qr { display: grid; justify-items: center; gap: 8px; padding: 20px 16px; border: 1px dashed var(--w-line); border-radius: 14px; text-align: center; }
+.lc-order-codeurl { max-width: 100%; overflow-wrap: anywhere; padding: 6px 10px; border-radius: 8px; background: var(--w-soft); font-size: 11px; }
+.lc-spin { animation: lc-spin 1s linear infinite; }
+@keyframes lc-spin { to { transform: rotate(360deg); } }
+@media (max-width: 480px) {
+  .lc-plan-choices { grid-template-columns: 1fr; }
+  .lc-redeem-row { grid-template-columns: 1fr; }
+}
 .mk-pricing .ws-pricing-dialog { --w-card: #fff; --w-ink: #252435; --w-soft: #f5f3fa; --w-line: #dedbe9; --w-muted: #625c71; }

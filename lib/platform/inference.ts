@@ -6,9 +6,11 @@ import { queueStart } from "@/lib/runner/eligibility";
 import type { UpstreamInferenceCode } from "@/shared/inference-failure.mjs";
 import { ApiError, readObject, reply, withApi } from "./http";
 import { emptyUsage, measureJson, meteredStream, type MeasuredUsage } from "./inference-meter";
+import { resolveDynamicRateCard, resolveProviderRuntime } from "./commercial-config";
 import { applyModelEffort } from "./model-effort";
 import { platformKey } from "./model-key";
-import { priceUsage, readRateCard } from "./usage-cost";
+import { priceUsageBreakdown } from "./usage-cost";
+import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "./wallet";
 
 const upstreams: Record<Provider, string> = {
   deepseek: "https://api.deepseek.com/anthropic/v1/messages",
@@ -98,7 +100,7 @@ export function inference(request: Request, runtimeId: string, provider: string,
 
     const body = await readObject(request, 4 * 1024 * 1024);
     if (apiMode === "responses") throw new ApiError(404, "未找到此模型接口。");
-    const protocol = provider === "deepseek" ? "messages" : "chat";
+    const protocol: "messages" | "chat" = provider === "deepseek" ? "messages" : "chat";
     const turn = protocol === "messages" ? body.lingchuang_turn : request.headers.get("x-lingchuang-turn");
     delete body.lingchuang_turn;
     if (turn != null && turn !== "native" && (typeof turn !== "string" || !uuid.test(turn)))
@@ -132,7 +134,9 @@ export function inference(request: Request, runtimeId: string, provider: string,
     body.model = choice.model;
     applyModelEffort(body, provider, choice.model, choice.reasoningEffort, protocol);
     const projectId = choice.projectId;
-    const key = platformKey(provider);
+    const runtime = await resolveProviderRuntime(db, provider).catch(() => null);
+    if (runtime && !runtime.enabled) throw new ApiError(503, "所选模型供应商当前已暂停服务。");
+    const key = runtime?.apiKey || platformKey(provider);
     if (!key) throw new ApiError(503, "平台尚未配置所选模型的密钥。");
     if (body.stream === true && protocol === "chat") {
       const opts = body.stream_options;
@@ -153,8 +157,13 @@ export function inference(request: Request, runtimeId: string, provider: string,
     const usageId = crypto.randomUUID();
     const started = new Date().toISOString();
     const jobId = choice.status === "running" && turn !== "native" ? choice.jobId : null;
+    const accountCtx = await resolveProjectAccountInfo(db, projectId).catch(() => ({
+      accountId: null,
+      effectiveTier: "free" as const,
+    }));
     // Capture the owner, turn, credential source and tariff before forwarding. A late stream cannot switch them.
-    const rates = readRateCard(provider, choice.model);
+    const pricing = await resolveDynamicRateCard(db, provider, choice.model, accountCtx.effectiveTier);
+    const rates = pricing.card ? { ...pricing.card, protocol } : null;
     await db.prepare(`INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
       VALUES(?,?,?,?,?,?,?,'pending',?,'pending',?)`).bind(usageId, projectId, runtimeId, jobId, provider, choice.model,
       "platform", started, rates ? JSON.stringify(rates) : null).run();
@@ -163,12 +172,46 @@ export function inference(request: Request, runtimeId: string, provider: string,
       const failure = success ? null : request.signal.aborted ? "cancelled" : usageKind(code ?? "upstream_response", upstreamStatus);
       // A completed refusal can still return billable tokens. A failed call with no established charge
       // must never appear as a verified zero-cost call.
-      const quote = priceUsage(rates, usage, finalUsage);
-      const cost = !success && quote.costCny === "0" ? {state: "incomplete", costCny: null} : quote;
-      await db.prepare(`UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,
-        upstream_status=?,failure_kind=?,pricing_state=?,cost_cny=? WHERE id=? AND status='pending'`)
-        .bind(success ? "success" : "failure", usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
-          upstreamStatus, failure, cost.state, cost.costCny, usageId).run();
+      const breakdown = priceUsageBreakdown(rates, usage, finalUsage, pricing.creditsPerYuan);
+      const isZeroFailure = !success && breakdown.billedCostCny === "0";
+      const state = isZeroFailure ? "incomplete" : breakdown.state;
+      const billedCostCny = isZeroFailure ? null : breakdown.billedCostCny;
+      const officialCostCny = isZeroFailure ? null : breakdown.officialCostCny;
+      const billedCredits = isZeroFailure ? null : breakdown.billedCredits;
+      try {
+        await db.prepare(`UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,
+          upstream_status=?,failure_kind=?,pricing_state=?,cost_cny=?,
+          official_cost_cny=?,billed_cost_cny=?,billed_credits=?,billing_multiplier=? WHERE id=? AND status='pending'`)
+          .bind(success ? "success" : "failure", usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
+            upstreamStatus, failure, state, billedCostCny,
+            officialCostCny, billedCostCny, billedCredits, breakdown.multiplier, usageId).run();
+      } catch (err) {
+        if (isCommercialSchemaMissing(err)) {
+          await db.prepare(`UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,
+            upstream_status=?,failure_kind=?,pricing_state=?,cost_cny=? WHERE id=? AND status='pending'`)
+            .bind(success ? "success" : "failure", usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
+              upstreamStatus, failure, state, billedCostCny, usageId).run();
+        } else {
+          throw err;
+        }
+      }
+      if (state === "priced" && billedCredits && billedCredits > 0) {
+        await settleUsageBilling(db, {
+          usageId,
+          accountId: accountCtx.accountId,
+          projectId,
+          jobId,
+          provider,
+          model: choice.model,
+          officialCostCny,
+          billedCostCny,
+          billedCredits,
+          modelMultiplier: pricing.modelMultiplier,
+          memberDiscount: pricing.memberDiscount,
+          effectiveMultiplier: pricing.effectiveMultiplier,
+          trialFreeMode: pricing.trialFreeMode,
+        });
+      }
     };
     let upstream: Response;
     try {

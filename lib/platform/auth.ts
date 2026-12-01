@@ -1,7 +1,9 @@
 import { isIP } from "node:net";
 import { isDuplicateKey, type PlatformDatabase } from "@/db";
+import { getCommercialConfig } from "./commercial-config";
 import { ApiError, readObject, reply } from "./http";
 import { clearSessionCookie, digest, hex, makeSession, requestTokenHash } from "./sessions";
+import { ensureWalletTx, isCommercialSchemaMissing } from "./wallet";
 
 const iterations = 100_000;
 const algorithm = "pbkdf2-sha256";
@@ -87,13 +89,18 @@ export async function authenticate(db: PlatformDatabase, request: Request, mode:
     accountId = account.id;
     membershipTier = account.membershipTier;
   }
-  const [oldToken, session] = await Promise.all([requestTokenHash(request), makeSession(request)]);
+  const [oldToken, session, config] = await Promise.all([
+    requestTokenHash(request),
+    makeSession(request),
+    mode === "register" ? getCommercialConfig(db).catch(() => null) : Promise.resolve(null),
+  ]);
   await db.transaction(async (tx) => {
     const now = Date.now();
     if (passwordHash !== undefined) {
+      const nowIso = new Date(now).toISOString();
       try {
         await tx.prepare("INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
-          .bind(accountId, email, passwordHash, new Date(now).toISOString()).run();
+          .bind(accountId, email, passwordHash, nowIso).run();
       } catch (error) {
         if (isDuplicateKey(error) && await tx.prepare("SELECT id FROM accounts WHERE email = ?").bind(email).first()) {
           throw new ApiError(409, "该邮箱已注册，请直接登录。");
@@ -101,6 +108,16 @@ export async function authenticate(db: PlatformDatabase, request: Request, mode:
         throw error;
       }
       await tx.prepare("INSERT INTO owners (id, account_id) VALUES (?, ?)").bind(accountId, accountId).run();
+      try {
+        await ensureWalletTx(tx, accountId, {
+          initialTier: "free",
+          grantRegisterBonus: true,
+          bonusCredits: config?.settings.registerBonusCredits ?? 300,
+          nowIso,
+        });
+      } catch (error) {
+        if (!isCommercialSchemaMissing(error)) throw error;
+      }
     }
     if (oldToken) {
       const previous = await tx.prepare("SELECT owner_id FROM sessions WHERE token_hash = ? AND expires_at > ? FOR UPDATE")

@@ -7,10 +7,18 @@ import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
 import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
 import { defaultEffort, defaultSelection, effortOptions, isLaunchProvider, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
+type CatalogModelItem = {
+  id: string;
+  name: string;
+  description?: string | null;
+  effortOptions?: ReasoningEffort[];
+  defaultEffort?: ReasoningEffort;
+  minTier?: "free" | "vip" | "pro";
+};
 type CatalogGroup = {
   provider: Provider;
   name: string;
-  models: { id: string; name: string }[];
+  models: CatalogModelItem[];
   keySource?: "personal" | "platform" | null;
 };
 type Catalog = { groups: CatalogGroup[]; default: ModelSelection };
@@ -28,10 +36,20 @@ export function useModelCatalog() {
       api<Catalog>("/api/models").then(result => {
         if (!result.groups?.length || cancelled) return;
         const groups = result.groups.map(group => ({
-          ...group, models: group.models.filter(model => validLaunchSelection(group.provider, model.id)),
+          ...group,
+          models: group.models.filter(model =>
+            isLaunchProvider(group.provider) && typeof model.id === "string" && model.id.trim().length > 0 &&
+            (Boolean(model.effortOptions?.length) || validLaunchSelection(group.provider, model.id)),
+          ),
         })).filter(group => group.models.length);
         if (!groups.length) return;
-        const preferred = result.default && readModelChoice(encodeModelChoice(result.default));
+        const preferred = result.default && isLaunchProvider(result.default.provider)
+          ? {
+              provider: result.default.provider,
+              model: result.default.model,
+              reasoningEffort: result.default.reasoningEffort ?? defaultEffort(result.default.provider, result.default.model),
+            }
+          : null;
         setCatalog({ groups, default: preferred ?? initialCatalog.default });
         setFailed(false);
       }).catch(() => { if (!cancelled) setFailed(true); });

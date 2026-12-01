@@ -367,3 +367,30 @@
 }
 .profile-keys > summary { cursor: pointer; font-weight: 600; }
 .profile-keys[open] > summary { margin-bottom: 18px; }
+
+.profile-wallet { display: grid; gap: 16px; margin-bottom: 18px; }
+.profile-wallet-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.profile-wallet-head h2 { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 4px; font-size: 17px; }
+.profile-wallet-actions { display: flex; align-items: center; gap: 8px; }
+.profile-wallet-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 13px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.profile-wallet-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.profile-wallet-metrics > div { padding: 12px 14px; border: 1px solid var(--w-line); border-radius: 12px; background: var(--w-soft); display: grid; gap: 6px; }
+.profile-wallet-metrics dt { font-size: 12px; color: var(--w-muted); }
+.profile-wallet-metrics dd { margin: 0; display: grid; gap: 2px; }
+.profile-wallet-metrics dd strong { font-size: 20px; letter-spacing: -.02em; }
+.profile-wallet-metrics dd small { font-size: 12px; color: var(--w-muted); }
+.profile-ledger { border-top: 1px solid var(--w-line); padding-top: 14px; display: grid; gap: 10px; }
+.profile-ledger h3 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.profile-ledger-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.profile-ledger-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border: 1px solid var(--w-line); border-radius: 10px; background: var(--w-card); }
+.profile-ledger-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.profile-ledger-kind { padding: 2px 7px; border-radius: 999px; background: var(--w-soft); font-size: 11px; font-weight: 600; color: var(--w-muted); white-space: nowrap; }
+.profile-ledger-remark { font-size: 13px; color: var(--w-ink); overflow: hidden; text-overflow: ellipsis; }
+.profile-ledger-right { display: grid; justify-items: end; gap: 2px; }
+.profile-ledger-right strong { font-size: 13px; }
+.profile-ledger-right strong[data-sign="plus"] { color: #16854d; }
+.profile-ledger-right strong[data-sign="minus"] { color: #c43131; }
+.profile-ledger-right small { font-size: 11px; color: var(--w-muted); }
+@container profile (max-width: 680px) {
+  .profile-wallet-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

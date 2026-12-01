@@ -1,4 +1,6 @@
+import { getDb } from "@/db";
 import type { Provider, ReasoningEffort } from "@/lib/models";
+import { resolveProviderRuntime } from "@/lib/platform/commercial-config";
 import { platformKey } from "@/lib/platform/model-key";
 
 export interface ChatToolDefinition {
@@ -108,12 +110,16 @@ export async function streamChatCompletion(params: {
   onContentDelta?: (chunk: string) => void;
   onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
 }): Promise<StreamTurnResult> {
-  const key = platformKey(params.provider);
+  const runtime = await resolveProviderRuntime(getDb(), params.provider).catch(() => null);
+  if (runtime && !runtime.enabled) {
+    throw new Error(`模型供应商 ${runtime.name} 当前已暂停服务，请切换其他模型。`);
+  }
+  const key = runtime?.apiKey || platformKey(params.provider);
   if (!key) {
-    throw new Error(`平台尚未配置 ${params.provider === "deepseek" ? "DeepSeek" : "Kimi"} 模型密钥。`);
+    throw new Error(`平台尚未配置 ${runtime?.name || (params.provider === "deepseek" ? "DeepSeek" : "Kimi")} 模型密钥。`);
   }
 
-  const endpoint = ENDPOINTS[params.provider];
+  const endpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
   const baseBody: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
