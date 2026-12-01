@@ -107,17 +107,17 @@ export default defineComponent({
 			return deep(menu.list);
 		}
 
-		// 展开所有
+		// 展开所有（仅在搜索关键字时；清空关键字时收起其余分组）
 		const expand = debounce(() => {
-			if (!props.keyWord) {
-				return;
-			}
-
 			const deep = (list: Menu.Item[]) => {
 				list.forEach(e => {
 					if (e.type == 0) {
 						try {
-							refs.menu?.open(String(e.id));
+							if (props.keyWord) {
+								refs.menu?.open(String(e.id));
+							} else if (!e.children?.some(c => (c.meta?.isHome ? '/' : c.path) === route.path)) {
+								refs.menu?.close(String(e.id));
+							}
 						} catch (err) { }
 
 						if (e.children) {
@@ -138,6 +138,7 @@ export default defineComponent({
 					<el-menu
 						ref={setRefs('menu')}
 						default-active={route.path}
+						unique-opened={!props.keyWord}
 						background-color="transparent"
 						collapse-transition={false}
 						collapse={browser.isMini ? false : app.isFold}

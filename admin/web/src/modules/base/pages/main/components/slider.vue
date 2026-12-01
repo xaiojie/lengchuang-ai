@@ -49,7 +49,7 @@ const keyWord = ref('');
 
 <style lang="scss">
 .app-slider {
-	$slider-menu-height: 50px;
+	$slider-menu-height: 42px;
 	--slider-bg-color: #2c3147;
 	--slider-text-color: #e5eaf3;
 
@@ -144,7 +144,7 @@ const keyWord = ref('');
 			}
 
 			&:not(&--popup) {
-				--el-menu-base-level-padding: 23px;
+				--el-menu-base-level-padding: 18px;
 
 				.el-menu-item,
 				.el-sub-menu__title {
