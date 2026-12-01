@@ -51,7 +51,8 @@ onUnmounted(() => {
 <style lang="scss" scoped>
 .app-views {
 	flex: 1;
-	overflow: hidden;
+	overflow-x: hidden;
+	overflow-y: auto;
 	margin: 0 10px 10px 10px;
 	width: calc(100% - 20px);
 	box-sizing: border-box;
