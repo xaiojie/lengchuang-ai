@@ -38,14 +38,24 @@ export class AdminLengchuangBusinessController extends BaseController {
   }
 
   @Post('/jobs', { summary: '生成任务列表' })
-  async jobs(@Body() body: { page?: number; size?: number; keyWord?: string }) {
+  async jobs(@Body() body: { page?: number; size?: number; keyWord?: string; statuses?: string[] }) {
     const page = Math.max(1, Math.trunc(Number(body.page) || 1));
     const size = Math.min(100, Math.max(1, Math.trunc(Number(body.size) || 20)));
     const offset = (page - 1) * size;
+    const where: string[] = [];
+    const params: any[] = [];
     const q = body.keyWord?.trim() || '';
-    const like = `%${q}%`;
-    const whereSql = q ? 'WHERE j.id LIKE ? OR p.title LIKE ? OR a.email LIKE ? OR j.status = ?' : '';
-    const params = q ? [like, like, like, q] : [];
+    if (q) {
+      const like = `%${q}%`;
+      where.push('(j.id LIKE ? OR p.title LIKE ? OR a.email LIKE ? OR j.status = ?)');
+      params.push(like, like, like, q);
+    }
+    const statuses = Array.isArray(body.statuses) ? body.statuses.map(s => String(s).trim()).filter(Boolean) : [];
+    if (statuses.length) {
+      where.push(`j.status IN (${statuses.map(() => '?').join(',')})`);
+      params.push(...statuses);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const [cnt, rows] = await Promise.all([
       this.bizDb.first<{ total: number }>(
         `SELECT COUNT(*) AS total FROM jobs j LEFT JOIN projects p ON p.id=j.project_id LEFT JOIN owners o ON o.id=p.owner_id LEFT JOIN accounts a ON a.id=o.account_id ${whereSql}`,
@@ -65,6 +75,19 @@ export class AdminLengchuangBusinessController extends BaseController {
       ),
     ]);
     return this.ok({ list: rows, pagination: { page, size, total: Number(cnt?.total ?? 0) } });
+  }
+
+  @Post('/batchCancelJobs', { summary: '批量终止排队或执行中的异常任务' })
+  async batchCancelJobs(@Body() body: { ids?: string[] }) {
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(v => String(v || '').trim()).filter(Boolean))] : [];
+    if (!ids.length) throw new CoolCommException('请先勾选要终止的任务');
+    const ph = ids.map(() => '?').join(',');
+    const nowIso = new Date().toISOString();
+    const res = await this.bizDb.execute(
+      `UPDATE jobs SET status='cancelled', detail='管理员后台批量终止任务', updated_at=? WHERE id IN (${ph}) AND status IN ('queued','running','cancelling')`,
+      [nowIso, ...ids]
+    );
+    return this.ok({ affected: res.affectedRows });
   }
 
   @Post('/publications', { summary: '公开作品列表' })

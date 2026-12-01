@@ -6,12 +6,12 @@
 					<strong>账号、会员与风控管理</strong>
 					<div class="flex flex-wrap items-center gap-2">
 						<el-input v-model="query.keyWord" placeholder="邮箱 / 昵称 / ID" clearable style="width: 210px" size="small" @keyup.enter="search" />
-						<el-select v-model="query.tier" placeholder="会员等级" clearable style="width: 115px" size="small" @change="search">
+						<el-select v-model="query.tiers" multiple collapse-tags collapse-tags-tooltip placeholder="会员等级（多选）" clearable style="width: 175px" size="small" @change="search">
 							<el-option label="免费版" value="free" />
 							<el-option label="个人版" value="vip" />
 							<el-option label="专业版" value="pro" />
 						</el-select>
-						<el-select v-model="query.status" placeholder="状态" clearable style="width: 105px" size="small" @change="search">
+						<el-select v-model="query.statuses" multiple collapse-tags placeholder="状态（多选）" clearable style="width: 155px" size="small" @change="search">
 							<el-option label="正常" value="active" />
 							<el-option label="已封禁" value="suspended" />
 						</el-select>
@@ -20,7 +20,16 @@
 				</div>
 			</template>
 
-			<el-table :data="list" border stripe size="small" v-loading="loading">
+			<div v-if="selectedIds.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedIds.length }} 个账号：</span>
+				<el-button size="small" type="primary" plain @click="openBatchCredits">批量赠扣积分</el-button>
+				<el-button size="small" type="warning" plain @click="openBatchTier">批量改会员等级</el-button>
+				<el-button size="small" type="danger" plain @click="batchBan('suspended')">批量封禁</el-button>
+				<el-button size="small" type="success" plain @click="batchBan('active')">批量解封</el-button>
+			</div>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column label="账号 / 昵称" min-width="200">
 					<template #default="{ row }">
 						<strong>{{ row.email }}</strong>
@@ -97,6 +106,40 @@
 				<el-button type="primary" :loading="saving" @click="saveEdit">保存</el-button>
 			</template>
 		</el-dialog>
+		<el-dialog v-model="batchCreditsVisible" :title="`批量赠扣积分（已选 ${selectedIds.length} 人）`" width="460px">
+			<el-form :model="batchCreditsForm" label-width="100px">
+				<el-form-item label="变动积分" required>
+					<el-input-number v-model="batchCreditsForm.delta" :min="-1000000" :max="1000000" :step="100" />
+					<div class="text-xs text-gray-400 ml-2">正数赠送，负数扣减</div>
+				</el-form-item>
+				<el-form-item label="调账原因" required>
+					<el-input v-model="batchCreditsForm.remark" placeholder="如：内测用户统一发放补偿积分" />
+				</el-form-item>
+			</el-form>
+			<template #footer>
+				<el-button @click="batchCreditsVisible = false">取消</el-button>
+				<el-button type="primary" :loading="saving" @click="submitBatchCredits">确认批量发放</el-button>
+			</template>
+		</el-dialog>
+
+		<el-dialog v-model="batchTierVisible" :title="`批量调整会员（已选 ${selectedIds.length} 人）`" width="460px">
+			<el-form :model="batchTierForm" label-width="100px">
+				<el-form-item label="会员等级" required>
+					<el-select v-model="batchTierForm.membershipTier" style="width: 100%">
+						<el-option label="FREE（免费版）" value="free" />
+						<el-option label="VIP（个人版）" value="vip" />
+						<el-option label="PRO（专业版）" value="pro" />
+					</el-select>
+				</el-form-item>
+				<el-form-item label="到期时间">
+					<el-input v-model="batchTierForm.membershipExpiresAt" placeholder="ISO 时间如 2027-01-01T00:00:00Z，留空不修改" />
+				</el-form-item>
+			</el-form>
+			<template #footer>
+				<el-button @click="batchTierVisible = false">取消</el-button>
+				<el-button type="primary" :loading="saving" @click="submitBatchTier">确认批量修改</el-button>
+			</template>
+		</el-dialog>
 	</div>
 </template>
 
@@ -112,8 +155,76 @@ const saving = ref(false);
 const editVisible = ref(false);
 const fmt = (n: number) => new Intl.NumberFormat('zh-CN').format(Number(n) || 0);
 
-const query = reactive({ page: 1, size: 20, tier: '', status: '', keyWord: '' });
+const query = reactive({ page: 1, size: 20, tiers: [] as string[], statuses: [] as string[], keyWord: '' });
 const editForm = reactive({ accountId: '', email: '', membershipTier: 'free', membershipExpiresAt: '' });
+const selectedIds = ref<string[]>([]);
+const batchCreditsVisible = ref(false);
+const batchTierVisible = ref(false);
+const batchCreditsForm = reactive({ delta: 500, remark: '' });
+const batchTierForm = reactive({ membershipTier: 'vip', membershipExpiresAt: '' });
+
+function onSelectionChange(rows: any[]) {
+	selectedIds.value = rows.map(r => r.id);
+}
+
+function openBatchCredits() {
+	batchCreditsForm.delta = 500;
+	batchCreditsForm.remark = '';
+	batchCreditsVisible.value = true;
+}
+
+async function submitBatchCredits() {
+	if (!batchCreditsForm.remark.trim()) return ElMessage.warning('请填写调账原因');
+	saving.value = true;
+	try {
+		const res = await lcApi.post('/accounts/batchAdjustCredits', {
+			accountIds: selectedIds.value,
+			delta: batchCreditsForm.delta,
+			remark: batchCreditsForm.remark.trim()
+		});
+		ElMessage.success(`已为 ${res.affected ?? selectedIds.value.length} 个账号调整积分`);
+		batchCreditsVisible.value = false;
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量调账失败');
+	} finally {
+		saving.value = false;
+	}
+}
+
+function openBatchTier() {
+	batchTierForm.membershipTier = 'vip';
+	batchTierForm.membershipExpiresAt = '';
+	batchTierVisible.value = true;
+}
+
+async function submitBatchTier() {
+	saving.value = true;
+	try {
+		const payload: any = { accountIds: selectedIds.value, membershipTier: batchTierForm.membershipTier };
+		if (batchTierForm.membershipExpiresAt.trim()) payload.membershipExpiresAt = batchTierForm.membershipExpiresAt.trim();
+		const res = await lcApi.post('/accounts/batchUpdateCommercial', payload);
+		ElMessage.success(`已更新 ${res.affected ?? selectedIds.value.length} 个账号的会员等级`);
+		batchTierVisible.value = false;
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量更新失败');
+	} finally {
+		saving.value = false;
+	}
+}
+
+async function batchBan(status: 'active' | 'suspended') {
+	const text = status === 'suspended' ? '批量封禁' : '批量解封';
+	await ElMessageBox.confirm(`确认对已勾选的 ${selectedIds.value.length} 个账号执行「${text}」？`, '批量操作', { type: 'warning' });
+	try {
+		const res = await lcApi.post('/accounts/batchUpdateCommercial', { accountIds: selectedIds.value, status });
+		ElMessage.success(`已${text} ${res.affected ?? selectedIds.value.length} 个账号`);
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || `${text}失败`);
+	}
+}
 
 async function load() {
 	loading.value = true;

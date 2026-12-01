@@ -16,7 +16,14 @@
 				<el-tab-pane label="积分充值包" name="credit_pack" />
 			</el-tabs>
 
-			<el-table :data="filteredList" border stripe size="small" v-loading="loading">
+			<div v-if="selectedIds.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedIds.length }} 个方案：</span>
+				<el-button size="small" type="success" plain @click="batchToggle(true)">批量上架</el-button>
+				<el-button size="small" type="warning" plain @click="batchToggle(false)">批量下架</el-button>
+			</div>
+
+			<el-table :data="filteredList" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column prop="name" label="方案名称" min-width="160">
 					<template #default="{ row }">
 						<strong>{{ row.name }}</strong>
@@ -153,6 +160,22 @@ const loading = ref(false);
 const saving = ref(false);
 const visible = ref(false);
 const isCreate = ref(true);
+const selectedIds = ref<string[]>([]);
+
+function onSelectionChange(rows: any[]) {
+	selectedIds.value = rows.map(r => r.id);
+}
+
+async function batchToggle(enabled: boolean) {
+	if (!selectedIds.value.length) return;
+	try {
+		const res = await lcApi.post('/plans/batchToggle', { ids: selectedIds.value, enabled });
+		ElMessage.success(`已${enabled ? '上架' : '下架'} ${res.affected ?? selectedIds.value.length} 个方案`);
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量操作失败');
+	}
+}
 const fmt = (n: number) => new Intl.NumberFormat('zh-CN').format(Number(n) || 0);
 
 const form = reactive({

@@ -120,6 +120,20 @@ export class AdminLengchuangProvidersController extends BaseController {
     return this.ok({ id: cleanId, ...refresh });
   }
 
+  @Post('/batchToggle', { summary: '批量启用或停用供应商' })
+  async batchToggle(@Body() body: { ids?: string[]; enabled?: boolean }) {
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(v => String(v).trim()).filter(Boolean))] : [];
+    if (!ids.length) throw new CoolCommException('请先勾选要操作的供应商');
+    if (typeof body.enabled !== 'boolean') throw new CoolCommException('请指定启用或停用状态');
+    const ph = ids.map(() => '?').join(',');
+    const res = await this.bizDb.execute(
+      `UPDATE ai_providers SET enabled=?, updated_at=? WHERE id IN (${ph})`,
+      [body.enabled ? 1 : 0, new Date().toISOString(), ...ids]
+    );
+    const refresh = await this.bizDb.notifyWebConfigRefresh();
+    return this.ok({ affected: res.affectedRows, ...refresh });
+  }
+
   @Post('/test', { summary: '测试供应商连通性' })
   async test(@Body('id') id: string) {
     const cleanId = String(id || '').trim();

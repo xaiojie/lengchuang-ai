@@ -31,6 +31,13 @@
 					</template>
 				</el-table-column>
 				<el-table-column prop="updatedAt" label="最近更新" width="175" />
+				<el-table-column label="直达" width="110" fixed="right" align="center">
+					<template #default="{ row }">
+						<a :href="workspaceShortPath(row.id)" target="_blank" rel="noreferrer" class="text-blue-500 hover:underline">
+							打开工作台
+						</a>
+					</template>
+				</el-table-column>
 			</el-table>
 			<div class="flex justify-end mt-3">
 				<el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total" layout="total, prev, pager, next" @current-change="load" />
@@ -43,6 +50,7 @@
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { lcApi } from '../service';
+import { workspaceShortPath } from '../utils/short-id';
 
 const list = ref<any[]>([]);
 const total = ref(0);

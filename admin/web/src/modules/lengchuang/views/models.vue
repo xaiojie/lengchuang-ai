@@ -16,7 +16,25 @@
 				</div>
 			</template>
 
-			<el-table :data="list" border stripe size="small" v-loading="loading">
+			<div v-if="selectedIds.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedIds.length }} 个模型：</span>
+				<el-button size="small" type="success" plain @click="batchPatch({ enabled: true })">批量启用</el-button>
+				<el-button size="small" type="warning" plain @click="batchPatch({ enabled: false })">批量停用</el-button>
+				<el-select v-model="batchTier" placeholder="批量改门槛" size="small" style="width: 120px">
+					<el-option label="免费可用" value="free" />
+					<el-option label="VIP 起用" value="vip" />
+					<el-option label="PRO 专属" value="pro" />
+				</el-select>
+				<el-button size="small" :disabled="!batchTier" @click="batchPatch({ minTier: batchTier })">应用门槛</el-button>
+				<el-input v-model="batchMult" placeholder="勾选倍率如 1.8" style="width: 135px" size="small" />
+				<el-button size="small" type="primary" plain :disabled="!batchMult.trim()" @click="batchPatch({ billingMultiplier: batchMult.trim() })">
+					应用倍率到已选
+				</el-button>
+				<el-button size="small" @click="batchPatch({ billingMultiplier: null })">已选继承全局</el-button>
+			</div>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column label="模型名称 / ID" min-width="210">
 					<template #default="{ row }">
 						<strong>{{ row.displayName }}</strong>
@@ -167,6 +185,25 @@ const saving = ref(false);
 const visible = ref(false);
 const isCreate = ref(true);
 const batchMult = ref('');
+const batchTier = ref('');
+const selectedIds = ref<string[]>([]);
+
+function onSelectionChange(rows: any[]) {
+	selectedIds.value = rows.map(r => r.id);
+}
+
+async function batchPatch(payload: Record<string, any>) {
+	if (!selectedIds.value.length) return;
+	try {
+		const res = await lcApi.post('/models/batchUpdate', { ids: selectedIds.value, ...payload });
+		ElMessage.success(`已批量更新 ${res.affected ?? selectedIds.value.length} 个模型${res.note ? `（${res.note}）` : ''}`);
+		batchMult.value = '';
+		batchTier.value = '';
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量更新失败');
+	}
+}
 
 const form = reactive({
 	id: '',

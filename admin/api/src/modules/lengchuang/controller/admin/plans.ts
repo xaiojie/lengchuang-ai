@@ -117,6 +117,20 @@ export class AdminLengchuangPlansController extends BaseController {
     return this.ok({ id, ...refresh });
   }
 
+  @Post('/batchToggle', { summary: '批量上架或下架定价方案' })
+  async batchToggle(@Body() body: { ids?: string[]; enabled?: boolean }) {
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(v => String(v).trim()).filter(Boolean))] : [];
+    if (!ids.length) throw new CoolCommException('请先勾选要操作的方案');
+    if (typeof body.enabled !== 'boolean') throw new CoolCommException('请指定上架或下架状态');
+    const ph = ids.map(() => '?').join(',');
+    const res = await this.bizDb.execute(
+      `UPDATE pricing_plans SET enabled=?, updated_at=? WHERE id IN (${ph})`,
+      [body.enabled ? 1 : 0, new Date().toISOString(), ...ids]
+    );
+    const refresh = await this.bizDb.notifyWebConfigRefresh();
+    return this.ok({ affected: res.affectedRows, ...refresh });
+  }
+
   @Post('/delete', { summary: '删除定价方案' })
   async delete(@Body('id') id = '') {
     const cleanId = String(id || '').trim();

@@ -11,7 +11,14 @@
 				</div>
 			</template>
 
-			<el-table :data="list" border stripe size="small" v-loading="loading">
+			<div v-if="selectedIds.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedIds.length }} 个供应商：</span>
+				<el-button size="small" type="success" plain @click="batchToggle(true)">批量启用</el-button>
+				<el-button size="small" type="warning" plain @click="batchToggle(false)">批量停用</el-button>
+			</div>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column prop="id" label="ID" width="120" />
 				<el-table-column prop="name" label="展示名称" width="150" />
 				<el-table-column prop="protocol" label="协议" width="155">
@@ -106,6 +113,22 @@ const testingId = ref('');
 const visible = ref(false);
 const isCreate = ref(true);
 const editingHasDbKey = ref(false);
+const selectedIds = ref<string[]>([]);
+
+function onSelectionChange(rows: any[]) {
+	selectedIds.value = rows.map(r => r.id);
+}
+
+async function batchToggle(enabled: boolean) {
+	if (!selectedIds.value.length) return;
+	try {
+		const res = await lcApi.post('/providers/batchToggle', { ids: selectedIds.value, enabled });
+		ElMessage.success(`已${enabled ? '启用' : '停用'} ${res.affected ?? selectedIds.value.length} 个供应商`);
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量操作失败');
+	}
+}
 
 const form = reactive({
 	id: '',

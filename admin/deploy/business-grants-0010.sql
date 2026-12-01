@@ -18,7 +18,7 @@ GRANT SELECT (id, email, display_name, membership_tier, created_at), UPDATE (dis
 -- Read access on upgraded model_usage columns for revenue/margin reporting
 GRANT SELECT ON lengchuang_ai.model_usage TO 'lc_cool_business'@'%';
 GRANT SELECT ON lengchuang_ai.projects TO 'lc_cool_business'@'%';
-GRANT SELECT ON lengchuang_ai.jobs TO 'lc_cool_business'@'%';
+GRANT SELECT, UPDATE ON lengchuang_ai.jobs TO 'lc_cool_business'@'%';
 GRANT SELECT ON lengchuang_ai.versions TO 'lc_cool_business'@'%';
 GRANT SELECT ON lengchuang_ai.version_bundles TO 'lc_cool_business'@'%';
 GRANT SELECT, DELETE ON lengchuang_ai.publications TO 'lc_cool_business'@'%';

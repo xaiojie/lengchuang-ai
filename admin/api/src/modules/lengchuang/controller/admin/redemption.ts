@@ -122,4 +122,19 @@ export class AdminLengchuangRedemptionController extends BaseController {
     if (res.affectedRows === 0) throw new CoolCommException('兑换码不存在或已被核销');
     return this.ok({ code, status });
   }
+
+  @Post('/batchToggle', { summary: '批量启用或停用未核销兑换码' })
+  async batchToggle(@Body() body: { codes?: string[]; status?: 'active' | 'disabled' }) {
+    const codes = Array.isArray(body.codes)
+      ? [...new Set(body.codes.map(v => String(v || '').trim().toUpperCase()).filter(Boolean))]
+      : [];
+    if (!codes.length) throw new CoolCommException('请先勾选要操作的兑换码');
+    const status = body.status === 'disabled' ? 'disabled' : 'active';
+    const ph = codes.map(() => '?').join(',');
+    const res = await this.bizDb.execute(
+      `UPDATE redemption_codes SET status=? WHERE code IN (${ph}) AND status <> 'used'`,
+      [status, ...codes]
+    );
+    return this.ok({ affected: res.affectedRows, status });
+  }
 }

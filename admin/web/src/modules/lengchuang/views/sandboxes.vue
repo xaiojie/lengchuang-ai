@@ -17,7 +17,14 @@
 				当前后端容器未挂载 Docker Socket 或 Docker 服务未启动：{{ dockerError || '不可用' }}
 			</el-alert>
 
-			<el-table :data="list" border stripe size="small" v-loading="loading">
+			<div v-if="selectedNames.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedNames.length }} 个容器：</span>
+				<el-button size="small" type="warning" plain @click="batchRun('stop')">批量休眠停止</el-button>
+				<el-button size="small" type="danger" plain @click="batchRun('remove')">批量强制删除</el-button>
+			</div>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column prop="name" label="容器名称" min-width="210">
 					<template #default="{ row }"><code>{{ row.name }}</code></template>
 				</el-table-column>
@@ -58,6 +65,27 @@ const loading = ref(false);
 const dockerAvailable = ref(true);
 const dockerError = ref('');
 const maxContainers = ref(10);
+const selectedNames = ref<string[]>([]);
+
+function onSelectionChange(rows: any[]) {
+	selectedNames.value = rows.map(r => r.name).filter(Boolean);
+}
+
+async function batchRun(action: 'stop' | 'remove') {
+	if (!selectedNames.value.length) return;
+	await ElMessageBox.confirm(
+		`确认对勾选的 ${selectedNames.value.length} 个沙箱容器执行「${action === 'stop' ? '批量休眠停止' : '批量强制删除'}」？`,
+		'批量运维确认',
+		{ type: 'warning' }
+	);
+	try {
+		const res = await lcApi.post('/sandboxes/batchAction', { action, names: selectedNames.value });
+		ElMessage.success(`已处理 ${res.affected ?? selectedNames.value.length} 个容器`);
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量操作失败');
+	}
+}
 
 async function load() {
 	loading.value = true;

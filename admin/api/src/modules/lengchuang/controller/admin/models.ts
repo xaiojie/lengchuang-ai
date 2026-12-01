@@ -158,6 +158,41 @@ export class AdminLengchuangModelsController extends BaseController {
     return this.ok({ multiplier: mult, ...refresh });
   }
 
+  @Post('/batchUpdate', { summary: '批量更新勾选模型（启停 / 倍率 / 会员门槛）' })
+  async batchUpdate(
+    @Body() body: { ids?: string[]; enabled?: boolean; billingMultiplier?: string | null; minTier?: 'free' | 'vip' | 'pro' }
+  ) {
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(v => String(v).trim()).filter(Boolean))] : [];
+    if (!ids.length) throw new CoolCommException('请先勾选需要操作的模型');
+    const sets: string[] = [];
+    const params: any[] = [];
+    if (typeof body.enabled === 'boolean') {
+      sets.push('enabled=?');
+      params.push(body.enabled ? 1 : 0);
+    }
+    if (body.billingMultiplier !== undefined) {
+      const mult = validDecimal(body.billingMultiplier, '批量倍率', true);
+      if (mult !== null && Number(mult) <= 0) {
+        throw new CoolCommException('批量倍率必须大于 0（留空表示继承全局倍率）');
+      }
+      sets.push('billing_multiplier=?');
+      params.push(mult);
+    }
+    if (body.minTier !== undefined) {
+      const tier = body.minTier === 'vip' || body.minTier === 'pro' ? body.minTier : 'free';
+      sets.push('min_tier=?');
+      params.push(tier);
+    }
+    if (!sets.length) throw new CoolCommException('未指定要更新的字段');
+    const nowIso = new Date().toISOString();
+    sets.push('updated_at=?');
+    params.push(nowIso, ...ids);
+    const ph = ids.map(() => '?').join(',');
+    const res = await this.bizDb.execute(`UPDATE ai_models SET ${sets.join(', ')} WHERE id IN (${ph})`, params);
+    const refresh = await this.bizDb.notifyWebConfigRefresh();
+    return this.ok({ affected: res.affectedRows, ...refresh });
+  }
+
   @Post('/delete', { summary: '删除模型' })
   async delete(@Body('id') id = '') {
     const cleanId = String(id || '').trim();

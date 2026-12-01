@@ -17,7 +17,15 @@
 				</div>
 			</template>
 
-			<el-table :data="list" border stripe size="small" v-loading="loading">
+			<div v-if="selectedRows.length" class="flex flex-wrap items-center gap-2 mb-3 p-2 rounded bg-blue-500/10 border border-blue-500/20">
+				<span class="text-xs font-medium">已勾选 {{ selectedRows.length }} 个兑换码：</span>
+				<el-button size="small" type="success" plain @click="batchToggle('active')">批量启用</el-button>
+				<el-button size="small" type="danger" plain @click="batchToggle('disabled')">批量停用</el-button>
+				<el-button size="small" @click="exportSelectedCsv">导出选中 CSV</el-button>
+			</div>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
+				<el-table-column type="selection" width="44" align="center" />
 				<el-table-column prop="code" label="兑换码" min-width="195">
 					<template #default="{ row }"><code>{{ row.code }}</code></template>
 				</el-table-column>
@@ -109,6 +117,43 @@ const loading = ref(false);
 const genVisible = ref(false);
 const generating = ref(false);
 const generatedCodes = ref<string[]>([]);
+const selectedRows = ref<any[]>([]);
+
+function onSelectionChange(rows: any[]) {
+	selectedRows.value = rows;
+}
+
+async function batchToggle(status: 'active' | 'disabled') {
+	const codes = selectedRows.value.filter(r => r.status !== 'used').map(r => r.code);
+	if (!codes.length) {
+		ElMessage.warning('所选兑换码均已核销，无法变更状态');
+		return;
+	}
+	try {
+		const res = await lcApi.post('/redemption/batchToggle', { codes, status });
+		ElMessage.success(`已${status === 'active' ? '启用' : '停用'} ${res.affected ?? codes.length} 个未核销兑换码`);
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量操作失败');
+	}
+}
+
+function exportSelectedCsv() {
+	if (!selectedRows.value.length) return;
+	const header = '兑换码,赠送积分,会员等级,天数,状态,批次备注,过期时间';
+	const lines = selectedRows.value.map(r =>
+		[r.code, r.grantCredits, r.membershipTier || '', r.durationDays || 0, r.status, r.batchNote || '', r.expiresAt || '']
+			.map(v => `"${String(v).replace(/"/g, '""')}"`)
+			.join(',')
+	);
+	const blob = new Blob(['\ufeff' + [header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = `redemption-codes-${Date.now()}.csv`;
+	a.click();
+	URL.revokeObjectURL(url);
+}
 
 const query = reactive({ page: 1, size: 20, status: '', keyWord: '' });
 const genForm = reactive({ count: 5, prefix: 'LC', grantCredits: 1000, membershipTier: '', durationDays: 30, batchNote: '' });

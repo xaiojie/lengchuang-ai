@@ -29,8 +29,31 @@
 						开启时：后台照常核算官方成本与应收，但不扣减用户积分余额且不触发 402 余额拦截；关闭后即刻进入真实扣费。
 					</div>
 				</el-form-item>
+
+				<el-divider content-position="left">支付渠道与回调配置</el-divider>
+
+				<el-form-item label="启用微信支付">
+					<el-switch v-model="form.wechatPayEnabled" />
+				</el-form-item>
+				<el-form-item v-if="form.wechatPayEnabled" label="微信商户号 (MchID)">
+					<el-input v-model="form.wechatMchId" placeholder="如 1600000000" />
+				</el-form-item>
+				<el-form-item v-if="form.wechatPayEnabled" label="微信 AppID">
+					<el-input v-model="form.wechatAppId" placeholder="wx..." />
+				</el-form-item>
+				<el-form-item label="启用支付宝">
+					<el-switch v-model="form.alipayEnabled" />
+				</el-form-item>
+				<el-form-item v-if="form.alipayEnabled" label="支付宝 AppID">
+					<el-input v-model="form.alipayAppId" placeholder="202100..." />
+				</el-form-item>
+				<el-form-item label="回调基准域名">
+					<el-input v-model="form.paymentNotifyBaseUrl" placeholder="https://lengchuang.papaclaoud.top" />
+				</el-form-item>
+
 				<el-form-item>
 					<el-button type="primary" :loading="saving" @click="save">保存并立即同步主站</el-button>
+					<el-button :loading="refreshing" @click="forceRefresh">仅强制刷新主站缓存</el-button>
 				</el-form-item>
 			</el-form>
 		</el-card>
@@ -44,12 +67,19 @@ import { lcApi } from '../service';
 
 const loading = ref(false);
 const saving = ref(false);
+const refreshing = ref(false);
 const form = reactive({
 	creditsPerYuan: 100,
 	globalBillingMultiplier: '1.5',
 	trialFreeMode: true,
 	registerBonusCredits: 300,
-	minCreditsToStart: 5
+	minCreditsToStart: 5,
+	wechatPayEnabled: false,
+	wechatMchId: '',
+	wechatAppId: '',
+	alipayEnabled: false,
+	alipayAppId: '',
+	paymentNotifyBaseUrl: ''
 });
 
 async function load() {
@@ -74,6 +104,18 @@ async function save() {
 		ElMessage.error(err?.message || '保存失败');
 	} finally {
 		saving.value = false;
+	}
+}
+
+async function forceRefresh() {
+	refreshing.value = true;
+	try {
+		const res = await lcApi.post('/settings/refreshCache');
+		ElMessage.success(res.note || '已通知主站刷新');
+	} catch (err: any) {
+		ElMessage.error(err?.message || '刷新失败');
+	} finally {
+		refreshing.value = false;
 	}
 }
 

@@ -1,5 +1,7 @@
 import { Body, Inject, Post } from '@midwayjs/core';
 import { BaseController, CoolCommException, CoolController } from '@cool-midway/core';
+import { Context } from '@midwayjs/koa';
+import { randomUUID } from 'node:crypto';
 import { LengchuangBusinessDbService, normalizeTier, resolveEffectiveTier } from '../../service/business-db';
 
 @CoolController()
@@ -7,20 +9,37 @@ export class AdminLengchuangAccountsController extends BaseController {
   @Inject()
   bizDb: LengchuangBusinessDbService;
 
+  @Inject()
+  ctx: Context;
+
   @Post('/page', { summary: '商业化账号列表（含会员、余额、消费与封禁状态）' })
-  async page(@Body() body: { page?: number; size?: number; tier?: string; status?: string; keyWord?: string } = {}) {
+  async page(
+    @Body()
+    body: {
+      page?: number;
+      size?: number;
+      tier?: string;
+      tiers?: string[];
+      status?: string;
+      statuses?: string[];
+      keyWord?: string;
+    } = {}
+  ) {
     const page = Math.max(1, Math.trunc(Number(body.page) || 1));
     const size = Math.min(100, Math.max(1, Math.trunc(Number(body.size) || 20)));
     const offset = (page - 1) * size;
     const where: string[] = [];
     const params: any[] = [];
-    if (body.tier) {
-      where.push('COALESCE(w.membership_tier, a.membership_tier) = ?');
-      params.push(body.tier);
+    const tiers = Array.isArray(body.tiers) && body.tiers.length ? body.tiers.filter(Boolean) : body.tier ? [body.tier] : [];
+    if (tiers.length) {
+      where.push(`COALESCE(w.membership_tier, a.membership_tier) IN (${tiers.map(() => '?').join(',')})`);
+      params.push(...tiers);
     }
-    if (body.status) {
-      where.push("COALESCE(w.status, 'active') = ?");
-      params.push(body.status);
+    const statuses =
+      Array.isArray(body.statuses) && body.statuses.length ? body.statuses.filter(Boolean) : body.status ? [body.status] : [];
+    if (statuses.length) {
+      where.push(`COALESCE(w.status, 'active') IN (${statuses.map(() => '?').join(',')})`);
+      params.push(...statuses);
     }
     if (body.keyWord?.trim()) {
       const like = `%${body.keyWord.trim()}%`;
@@ -121,5 +140,145 @@ export class AdminLengchuangAccountsController extends BaseController {
     });
 
     return this.ok({ accountId });
+  }
+
+  @Post('/batchUpdateCommercial', { summary: '批量调整勾选账号的会员等级或封禁状态' })
+  async batchUpdateCommercial(
+    @Body()
+    body: {
+      accountIds?: string[];
+      membershipTier?: string;
+      membershipExpiresAt?: string | null;
+      status?: 'active' | 'suspended';
+      suspendReason?: string | null;
+    }
+  ) {
+    const accountIds = Array.isArray(body.accountIds)
+      ? [...new Set(body.accountIds.map(v => String(v || '').trim()).filter(Boolean))]
+      : [];
+    if (!accountIds.length) throw new CoolCommException('请先勾选要操作的账号');
+    if (accountIds.length > 100) throw new CoolCommException('单次批量操作最多支持 100 个账号');
+
+    let nextExpInput: string | null | undefined = undefined;
+    if (body.membershipExpiresAt === null || body.membershipExpiresAt === '') nextExpInput = null;
+    else if (typeof body.membershipExpiresAt === 'string') {
+      const ts = Date.parse(body.membershipExpiresAt);
+      if (!Number.isFinite(ts)) throw new CoolCommException('会员到期时间格式无效');
+      nextExpInput = new Date(ts).toISOString();
+    }
+
+    const nowIso = new Date().toISOString();
+    const settings = await this.bizDb.getCommercialSettings().catch(() => ({ registerBonusCredits: 300 }));
+    let updated = 0;
+
+    await this.bizDb.transaction(async conn => {
+      for (const accountId of accountIds) {
+        const [aRows] = await conn.execute<any[]>('SELECT id, membership_tier FROM accounts WHERE id = ?', [accountId]);
+        if (!aRows.length) continue;
+        const [wRows] = await conn.execute<any[]>('SELECT * FROM user_wallets WHERE account_id = ? FOR UPDATE', [accountId]);
+        if (!wRows.length) {
+          await conn.execute(
+            `INSERT IGNORE INTO user_wallets
+              (account_id, balance_credits, frozen_credits, total_recharged_fen, total_spent_credits,
+               membership_tier, membership_expires_at, status, suspend_reason, updated_at)
+             VALUES (?,?,0,0,0,?,NULL,'active',NULL,?)`,
+            [accountId, settings.registerBonusCredits, normalizeTier(aRows[0].membership_tier), nowIso]
+          );
+        }
+        const cur = wRows[0] || {
+          membership_tier: aRows[0].membership_tier,
+          membership_expires_at: null,
+          status: 'active',
+          suspend_reason: null,
+        };
+        const nextTier = body.membershipTier ? normalizeTier(body.membershipTier) : normalizeTier(cur.membership_tier);
+        let nextExp = nextExpInput !== undefined ? nextExpInput : cur.membership_expires_at;
+        if (nextTier === 'free') nextExp = null;
+        const nextStatus = body.status === 'suspended' ? 'suspended' : body.status === 'active' ? 'active' : cur.status;
+        const nextReason = nextStatus === 'active' ? null : body.suspendReason?.trim() || cur.suspend_reason || '管理员批量限制使用';
+
+        await conn.execute(
+          `UPDATE user_wallets SET membership_tier=?, membership_expires_at=?, status=?, suspend_reason=?, updated_at=? WHERE account_id=?`,
+          [nextTier, nextExp, nextStatus, nextReason, nowIso, accountId]
+        );
+        await conn.execute('UPDATE accounts SET membership_tier=? WHERE id=?', [nextTier, accountId]);
+        updated++;
+      }
+    });
+
+    return this.ok({ affected: updated });
+  }
+
+  @Post('/batchAdjustCredits', { summary: '批量给勾选账号赠扣积分' })
+  async batchAdjustCredits(@Body() body: { accountIds?: string[]; delta?: number; remark?: string }) {
+    const accountIds = Array.isArray(body.accountIds)
+      ? [...new Set(body.accountIds.map(v => String(v || '').trim()).filter(Boolean))]
+      : [];
+    if (!accountIds.length) throw new CoolCommException('请先勾选要调账的账号');
+    if (accountIds.length > 100) throw new CoolCommException('单次批量调账最多支持 100 个账号');
+    const delta = Math.trunc(Number(body.delta));
+    if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 10_000_000) {
+      throw new CoolCommException('调账积分需为非 0 整数且绝对值不超过 10,000,000');
+    }
+    const remark = String(body.remark || '').trim().slice(0, 200);
+    if (!remark) throw new CoolCommException('请填写批量调账原因');
+
+    const operator = (this.ctx as any).admin?.username || 'admin';
+    const nowIso = new Date().toISOString();
+    const settings = await this.bizDb.getCommercialSettings().catch(() => ({ registerBonusCredits: 300 }));
+    let affected = 0;
+
+    await this.bizDb.transaction(async conn => {
+      for (const accountId of accountIds) {
+        const [aRows] = await conn.execute<any[]>('SELECT id, membership_tier FROM accounts WHERE id = ?', [accountId]);
+        if (!aRows.length) continue;
+        const [wRows] = await conn.execute<any[]>(
+          'SELECT balance_credits FROM user_wallets WHERE account_id = ? FOR UPDATE',
+          [accountId]
+        );
+        let curBal: number;
+        if (!wRows.length) {
+          curBal = settings.registerBonusCredits;
+          await conn.execute(
+            `INSERT IGNORE INTO user_wallets
+              (account_id, balance_credits, frozen_credits, total_recharged_fen, total_spent_credits,
+               membership_tier, membership_expires_at, status, suspend_reason, updated_at)
+             VALUES (?,?,0,0,0,?,NULL,'active',NULL,?)`,
+            [accountId, curBal, normalizeTier(aRows[0].membership_tier), nowIso]
+          );
+        } else {
+          curBal = Number(wRows[0].balance_credits) || 0;
+        }
+        const nextBal = curBal + delta;
+        if (nextBal < 0) {
+          throw new CoolCommException(`账号 ${accountId} 当前余额 ${curBal} 不足以扣减 ${Math.abs(delta)} 积分`);
+        }
+        await conn.execute('UPDATE user_wallets SET balance_credits=?, updated_at=? WHERE account_id=?', [
+          nextBal,
+          nowIso,
+          accountId,
+        ]);
+        await conn.execute(
+          `INSERT INTO credit_ledger
+            (id, account_id, kind, delta_credits, balance_after, ref_type, ref_id, detail_json, remark, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          [
+            randomUUID(),
+            accountId,
+            'admin_adjust',
+            delta,
+            nextBal,
+            'admin_batch_adjust',
+            operator,
+            JSON.stringify({ operator, batch: true }),
+            remark,
+            nowIso,
+          ]
+        );
+        affected++;
+      }
+    });
+
+    return this.ok({ affected, delta });
   }
 }

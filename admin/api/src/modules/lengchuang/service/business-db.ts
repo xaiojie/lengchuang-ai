@@ -174,6 +174,12 @@ export class LengchuangBusinessDbService {
       trialFreeMode: String(map.trial_free_mode ?? 'true').toLowerCase() === 'true',
       registerBonusCredits: Math.max(0, Number(map.register_bonus_credits ?? 300) || 0),
       minCreditsToStart: Math.max(0, Number(map.min_credits_to_start ?? 5) || 0),
+      wechatPayEnabled: String(map.wechat_pay_enabled ?? 'false').toLowerCase() === 'true',
+      wechatMchId: map.wechat_mch_id || '',
+      wechatAppId: map.wechat_app_id || '',
+      alipayEnabled: String(map.alipay_enabled ?? 'false').toLowerCase() === 'true',
+      alipayAppId: map.alipay_app_id || '',
+      paymentNotifyBaseUrl: map.payment_notify_base_url || '',
     };
   }
 

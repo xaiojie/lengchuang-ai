@@ -97,4 +97,21 @@ export class AdminLengchuangSandboxesController extends BaseController {
     }
     throw new CoolCommException('不支持的操作');
   }
+
+  @Post('/batchAction', { summary: '批量休眠或删除勾选的沙箱容器' })
+  async batchAction(@Body() body: { action: 'stop' | 'remove'; names?: string[] }) {
+    const names = Array.isArray(body.names)
+      ? [...new Set(body.names.map(v => String(v || '').trim()).filter(n => SANDBOX_RE.test(n)))]
+      : [];
+    if (!names.length) throw new CoolCommException('请先勾选有效的棱创沙箱容器');
+    if (body.action === 'stop') {
+      await execFileAsync('docker', ['stop', '-t', '5', ...names], { timeout: 25_000 });
+      return this.ok({ action: 'stop', affected: names.length });
+    }
+    if (body.action === 'remove') {
+      await execFileAsync('docker', ['rm', '-f', ...names], { timeout: 25_000 });
+      return this.ok({ action: 'remove', affected: names.length });
+    }
+    throw new CoolCommException('不支持的批量操作');
+  }
 }

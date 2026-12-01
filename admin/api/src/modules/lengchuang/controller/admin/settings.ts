@@ -39,6 +39,12 @@ export class AdminLengchuangSettingsController extends BaseController {
       ['trial_free_mode', trialFreeMode ? 'true' : 'false', '试运营免扣费总开关'],
       ['register_bonus_credits', String(registerBonusCredits), '新用户注册赠送体验积分数'],
       ['min_credits_to_start', String(minCreditsToStart), '关闭试运营后发起对话最低可用积分'],
+      ['wechat_pay_enabled', body.wechatPayEnabled ? 'true' : 'false', '启用微信支付渠道'],
+      ['wechat_mch_id', String(body.wechatMchId ?? '').trim().slice(0, 64), '微信支付商户号'],
+      ['wechat_app_id', String(body.wechatAppId ?? '').trim().slice(0, 64), '微信支付 AppID'],
+      ['alipay_enabled', body.alipayEnabled ? 'true' : 'false', '启用支付宝渠道'],
+      ['alipay_app_id', String(body.alipayAppId ?? '').trim().slice(0, 64), '支付宝 AppID'],
+      ['payment_notify_base_url', String(body.paymentNotifyBaseUrl ?? '').trim().slice(0, 255), '支付回调公网域名基准地址'],
     ];
 
     await this.bizDb.transaction(async conn => {
@@ -57,5 +63,11 @@ export class AdminLengchuangSettingsController extends BaseController {
       settings: await this.bizDb.getCommercialSettings(),
       ...refresh,
     });
+  }
+
+  @Post('/refreshCache', { summary: '强制刷新主站配置热缓存' })
+  async refreshCache() {
+    const refresh = await this.bizDb.notifyWebConfigRefresh();
+    return this.ok(refresh);
   }
 }
