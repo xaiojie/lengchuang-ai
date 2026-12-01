@@ -80,32 +80,50 @@
 
 		<el-dialog v-model="visible" :title="isCreate ? '新增模型供应商' : `编辑供应商：${form.name}`" width="560px">
 			<el-form :model="form" label-width="110px">
-				<el-form-item label="供应商 ID" required>
-					<el-input v-model="form.id" :disabled="!isCreate" placeholder="例如 deepseek / moonshotai / zhipu" />
-				</el-form-item>
-				<el-form-item label="展示名称" required>
-					<el-input v-model="form.name" placeholder="例如 DeepSeek / Kimi" />
-				</el-form-item>
-				<el-form-item label="协议类型">
-					<el-select v-model="form.protocol" style="width: 100%">
-						<el-option label="OpenAI Chat Completions" value="openai_chat" />
-						<el-option label="Anthropic Messages" value="anthropic_messages" />
+				<el-form-item v-if="isCreate" label="预设厂商">
+					<el-select v-model="selectedPreset" placeholder="选择预设厂商，自动填好地址与协议" style="width: 100%" @change="applyPreset">
+						<el-option
+							v-for="p in PROVIDER_PRESETS"
+							:key="p.id"
+							:label="`${p.name}${p.id !== 'custom' ? ` (${p.id})` : ''}${p.id !== 'custom' && existingIds.has(p.id) ? ' · 已存在' : ''}`"
+							:value="p.id"
+						/>
 					</el-select>
 				</el-form-item>
-				<el-form-item label="API 完整地址" required>
-					<el-input v-model="form.baseUrl" placeholder="https://api.deepseek.com/v1/chat/completions" />
-				</el-form-item>
-				<el-form-item label="API Key">
+				<el-form-item label="API Key" :required="isCreate && selectedPreset !== 'custom'">
 					<el-input
 						v-model="form.apiKey"
 						type="password"
 						show-password
-						placeholder="留空则保持原密钥不变，填写后 AES-256-GCM 加密入库"
+						:placeholder="isCreate ? '填入供应商 API Key，将自动 AES-256-GCM 加密入库' : '留空则保持原密钥不变，填写后加密覆盖'"
 					/>
 				</el-form-item>
-				<el-form-item label="排序权重">
-					<el-input-number v-model="form.sortOrder" :min="0" :max="9999" />
-				</el-form-item>
+				<template v-if="!isCreate || selectedPreset === 'custom' || showAdvanced">
+					<el-form-item label="供应商 ID" required>
+						<el-input v-model="form.id" :disabled="!isCreate" placeholder="例如 deepseek / moonshotai / zhipu" />
+					</el-form-item>
+					<el-form-item label="展示名称" required>
+						<el-input v-model="form.name" placeholder="例如 DeepSeek / Kimi" />
+					</el-form-item>
+					<el-form-item label="协议类型">
+						<el-select v-model="form.protocol" style="width: 100%">
+							<el-option label="OpenAI Chat Completions" value="openai_chat" />
+							<el-option label="Anthropic Messages" value="anthropic_messages" />
+						</el-select>
+					</el-form-item>
+					<el-form-item label="API 完整地址" required>
+						<el-input v-model="form.baseUrl" placeholder="https://api.deepseek.com/v1/chat/completions" />
+					</el-form-item>
+					<el-form-item label="排序权重">
+						<el-input-number v-model="form.sortOrder" :min="0" :max="9999" />
+					</el-form-item>
+				</template>
+				<div v-else class="mb-3 px-3 py-2 rounded bg-gray-500/10 text-xs text-gray-500 flex items-center justify-between gap-2">
+					<span class="truncate">
+						已预设：<strong>{{ form.name }}</strong>（{{ form.id }}）· {{ form.protocol }} · {{ form.baseUrl }}
+					</span>
+					<el-button link type="primary" size="small" @click="showAdvanced = true">展开修改</el-button>
+				</div>
 				<el-form-item label="开关配置">
 					<el-checkbox v-model="form.enabled">启用</el-checkbox>
 					<el-checkbox v-model="form.isDomestic">国产合规模型</el-checkbox>
@@ -123,11 +141,28 @@
 </template>
 
 <script lang="ts" setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { lcApi } from '../service';
 
+const PROVIDER_PRESETS = [
+	{ id: 'deepseek', name: 'DeepSeek', protocol: 'openai_chat', baseUrl: 'https://api.deepseek.com/v1/chat/completions', isDomestic: true, sortOrder: 10 },
+	{ id: 'moonshotai', name: 'Kimi / Moonshot', protocol: 'openai_chat', baseUrl: 'https://api.moonshot.cn/v1/chat/completions', isDomestic: true, sortOrder: 20 },
+	{ id: 'zhipu', name: '智谱 GLM', protocol: 'openai_chat', baseUrl: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', isDomestic: true, sortOrder: 30 },
+	{ id: 'qwen', name: '通义千问 (DashScope)', protocol: 'openai_chat', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', isDomestic: true, sortOrder: 40 },
+	{ id: 'doubao', name: '字节豆包 (火山方舟)', protocol: 'openai_chat', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', isDomestic: true, sortOrder: 50 },
+	{ id: 'siliconflow', name: '硅基流动 (SiliconFlow)', protocol: 'openai_chat', baseUrl: 'https://api.siliconflow.cn/v1/chat/completions', isDomestic: true, sortOrder: 60 },
+	{ id: 'openai', name: 'OpenAI', protocol: 'openai_chat', baseUrl: 'https://api.openai.com/v1/chat/completions', isDomestic: false, sortOrder: 70 },
+	{ id: 'anthropic', name: 'Anthropic Claude', protocol: 'anthropic_messages', baseUrl: 'https://api.anthropic.com/v1/messages', isDomestic: false, sortOrder: 80 },
+	{ id: 'gemini', name: 'Google Gemini (OpenAI 兼容)', protocol: 'openai_chat', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', isDomestic: false, sortOrder: 90 },
+	{ id: 'openrouter', name: 'OpenRouter', protocol: 'openai_chat', baseUrl: 'https://openrouter.ai/api/v1/chat/completions', isDomestic: false, sortOrder: 100 },
+	{ id: 'custom', name: '自定义厂商 / OneAPI 中转', protocol: 'openai_chat', baseUrl: 'https://', isDomestic: false, sortOrder: 110 }
+];
+
 const list = ref<any[]>([]);
+const existingIds = computed(() => new Set(list.value.map(item => item.id)));
+const selectedPreset = ref('zhipu');
+const showAdvanced = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const testingId = ref('');
@@ -177,9 +212,41 @@ async function load() {
 	}
 }
 
+function applyPreset(presetId: string) {
+	showAdvanced.value = presetId === 'custom';
+	const preset = PROVIDER_PRESETS.find(p => p.id === presetId);
+	if (!preset) return;
+	Object.assign(form, {
+		id: presetId === 'custom' ? '' : preset.id,
+		name: presetId === 'custom' ? '' : preset.name,
+		protocol: preset.protocol,
+		baseUrl: preset.baseUrl,
+		isDomestic: preset.isDomestic,
+		sortOrder: preset.sortOrder
+	});
+}
+
 function openForm(row?: any) {
 	isCreate.value = !row;
 	editingHasDbKey.value = Boolean(row?.hasDbKey);
+	showAdvanced.value = false;
+	if (!row) {
+		const nextPreset = PROVIDER_PRESETS.find(p => p.id !== 'custom' && !existingIds.value.has(p.id)) || PROVIDER_PRESETS[0];
+		selectedPreset.value = nextPreset.id;
+		Object.assign(form, {
+			id: nextPreset.id,
+			name: nextPreset.name,
+			protocol: nextPreset.protocol,
+			baseUrl: nextPreset.baseUrl,
+			apiKey: '',
+			clearApiKey: false,
+			isDomestic: nextPreset.isDomestic,
+			enabled: true,
+			sortOrder: nextPreset.sortOrder
+		});
+		visible.value = true;
+		return;
+	}
 	Object.assign(form, {
 		id: row?.id || '',
 		name: row?.name || '',
