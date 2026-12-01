@@ -342,6 +342,7 @@ export function Workspace({
   const queuedCount = queuedTasks.length;
   const [sandboxRefreshKey, setSandboxRefreshKey] = useState(0);
   const [justFinished, setJustFinished] = useState<{ scope: string; jobId: string; status: string } | null>(null);
+  const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string | null>(null);
   const followUpRefresh = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (followUpRefresh.current) clearTimeout(followUpRefresh.current); }, []);
   const handleStreamDone = useCallback((info: { jobId: string; status: string }) => {
@@ -350,6 +351,7 @@ export function Workspace({
     const finalStatus = info.status;
     if (["ready", "failed", "cancelled"].includes(finalStatus)) {
       setSandboxRefreshKey(v => v + 1);
+      setDismissedNoticeKey(null);
       setJustFinished({ scope, jobId: info.jobId, status: finalStatus });
     }
     // The server promotes the next queued turn right after the finished run settles; poll once
@@ -608,7 +610,8 @@ export function Workspace({
   const promptOf = (task: { prompt?: string; messageId?: string }) =>
     task.prompt ?? detail?.messages.find(m => m.id === task.messageId)?.content ?? "";
   const latestTask = detail?.task;
-  const finishedNotice = !runningTask && !queuedCount && latestTask && (detail?.activities?.some(a => a.jobId === latestTask.id && a.v2Activity) || justFinished?.jobId === latestTask.id) && isTerminalRun(latestTask.status)
+  const noticeKey = latestTask ? `${scope}:${latestTask.id}` : null;
+  const finishedNotice = !runningTask && !queuedCount && latestTask && noticeKey !== dismissedNoticeKey && (detail?.activities?.some(a => a.jobId === latestTask.id && a.v2Activity) || justFinished?.jobId === latestTask.id) && isTerminalRun(latestTask.status)
     ? { status: latestTask.status, refreshed: justFinished?.scope === scope && justFinished.jobId === latestTask.id && justFinished.status === "ready" }
     : null;
   const statusDock = projectId && (runningTask || queuedCount > 0 || finishedNotice) ? (
@@ -659,7 +662,15 @@ export function Workspace({
               打开预览
             </button>
           )}
-          <button type="button" className="ws-run-cancel" aria-label="关闭提示" onClick={() => setJustFinished(null)}>
+          <button
+            type="button"
+            className="ws-run-cancel"
+            aria-label="关闭提示"
+            onClick={() => {
+              setJustFinished(null);
+              if (noticeKey) setDismissedNoticeKey(noticeKey);
+            }}
+          >
             <X size={12} />
           </button>
         </div>
