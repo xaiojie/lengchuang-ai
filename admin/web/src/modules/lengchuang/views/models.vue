@@ -1,0 +1,280 @@
+<template>
+	<div class="lc-page">
+		<el-card shadow="never">
+			<template #header>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<strong>模型目录与收费倍率配置（全局倍率 {{ settings.globalBillingMultiplier }}x）</strong>
+					<div class="flex flex-wrap items-center gap-2">
+						<el-input v-model="batchMult" placeholder="批量倍率如 1.8" style="width: 140px" size="small" />
+						<el-button size="small" :disabled="!batchMult.trim()" @click="applyBatch(batchMult.trim())">
+							全部设为该倍率
+						</el-button>
+						<el-button size="small" @click="applyBatch(null)">全部继承全局</el-button>
+						<el-button size="small" @click="load" :loading="loading">刷新</el-button>
+						<el-button size="small" type="primary" @click="openForm()">新增模型</el-button>
+					</div>
+				</div>
+			</template>
+
+			<el-table :data="list" border stripe size="small" v-loading="loading">
+				<el-table-column label="模型名称 / ID" min-width="210">
+					<template #default="{ row }">
+						<strong>{{ row.displayName }}</strong>
+						<div class="text-xs text-gray-400">{{ row.id }}</div>
+					</template>
+				</el-table-column>
+				<el-table-column label="官方基准价（元/百万 Token）" min-width="220">
+					<template #default="{ row }">
+						入 ¥{{ row.officialInputCny }} / 缓 ¥{{ row.officialCacheReadCny }} / 出 ¥{{ row.officialOutputCny }}
+					</template>
+				</el-table-column>
+				<el-table-column label="生效倍率 & 理论毛利率" width="185">
+					<template #default="{ row }">
+						<strong>{{ effectiveMultOf(row) }}x</strong>
+						<span class="text-xs text-gray-400 ml-1">({{ row.billingMultiplier ? '独立覆盖' : '继承全局' }})</span>
+						<div class="text-xs text-green-600">
+							毛利率 {{ marginPctOf(effectiveMultOf(row)) }}%
+						</div>
+					</template>
+				</el-table-column>
+				<el-table-column label="门槛 / 默认" width="145">
+					<template #default="{ row }">
+						<el-tag size="small" type="info">{{ row.minTier.toUpperCase() }}</el-tag>
+						<el-tag v-if="row.isDefault" size="small" type="success" class="ml-1">默认</el-tag>
+					</template>
+				</el-table-column>
+				<el-table-column label="状态" width="90" align="center">
+					<template #default="{ row }">
+						<el-tag :type="row.enabled ? 'success' : 'danger'" size="small">
+							{{ row.enabled ? '已上架' : '已下架' }}
+						</el-tag>
+					</template>
+				</el-table-column>
+				<el-table-column label="操作" width="145" fixed="right">
+					<template #default="{ row }">
+						<el-button size="small" @click="openForm(row)">编辑</el-button>
+						<el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
+					</template>
+				</el-table-column>
+			</el-table>
+		</el-card>
+
+		<el-dialog v-model="visible" :title="isCreate ? '新增模型配置' : `编辑模型：${form.displayName}`" width="660px">
+			<el-form :model="form" label-width="135px" size="default">
+				<el-row :gutter="12">
+					<el-col :span="12">
+						<el-form-item label="所属供应商" required>
+							<el-select v-model="form.providerId" :disabled="!isCreate" style="width: 100%">
+								<el-option v-for="p in providers" :key="p.id" :label="`${p.name} (${p.id})`" :value="p.id" />
+							</el-select>
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="上游模型 ID" required>
+							<el-input v-model="form.modelId" :disabled="!isCreate" placeholder="deepseek-flash" />
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="展示名称" required>
+							<el-input v-model="form.displayName" />
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="会员门槛">
+							<el-select v-model="form.minTier" style="width: 100%">
+								<el-option label="免费版及以上 (free)" value="free" />
+								<el-option label="个人版及以上 (vip)" value="vip" />
+								<el-option label="仅专业版 (pro)" value="pro" />
+							</el-select>
+						</el-form-item>
+					</el-col>
+					<el-col :span="8">
+						<el-form-item label="输入基准(¥/1M)">
+							<el-input v-model="form.officialInputCny" />
+						</el-form-item>
+					</el-col>
+					<el-col :span="8">
+						<el-form-item label="缓存基准(¥/1M)">
+							<el-input v-model="form.officialCacheReadCny" />
+						</el-form-item>
+					</el-col>
+					<el-col :span="8">
+						<el-form-item label="输出基准(¥/1M)">
+							<el-input v-model="form.officialOutputCny" />
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="独立扣费倍率">
+							<el-input
+								v-model="form.billingMultiplier"
+								:placeholder="`留空继承全局 ${settings.globalBillingMultiplier}x`"
+							/>
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="排序权重">
+							<el-input-number v-model="form.sortOrder" :min="0" :max="9999" />
+						</el-form-item>
+					</el-col>
+				</el-row>
+
+				<el-alert type="info" :closable="false" class="mb-3">
+					<template #title>
+						<strong>实时售价与毛利试算（生效倍率 {{ previewMult }}x · 1 元 = {{ settings.creditsPerYuan }} 积分）</strong>
+					</template>
+					<div class="text-xs mt-1">
+						对外售价：输入 ¥{{ previewSellIn.toFixed(2) }}/M（{{ ((previewSellIn * settings.creditsPerYuan) / 100).toFixed(2) }} 积分/万 Token） ·
+						缓存 ¥{{ previewSellCache.toFixed(2) }}/M ·
+						输出 ¥{{ previewSellOut.toFixed(2) }}/M（{{ ((previewSellOut * settings.creditsPerYuan) / 100).toFixed(2) }} 积分/万 Token） ·
+						<strong>预估毛利率 {{ marginPctOf(previewMult) }}%</strong>
+					</div>
+				</el-alert>
+
+				<el-form-item label="支持思考强度">
+					<el-checkbox-group v-model="form.effortOptions">
+						<el-checkbox v-for="e in ALL_EFFORTS" :key="e" :value="e">{{ e }}</el-checkbox>
+					</el-checkbox-group>
+				</el-form-item>
+				<el-form-item label="默认思考强度">
+					<el-select v-model="form.defaultEffort" style="width: 180px">
+						<el-option v-for="e in form.effortOptions" :key="e" :label="e" :value="e" />
+					</el-select>
+				</el-form-item>
+				<el-form-item label="开关">
+					<el-checkbox v-model="form.enabled">上架（对用户可见）</el-checkbox>
+					<el-checkbox v-model="form.isDefault">设为默认模型</el-checkbox>
+				</el-form-item>
+			</el-form>
+			<template #footer>
+				<el-button @click="visible = false">取消</el-button>
+				<el-button type="primary" :loading="saving" @click="save">保存并秒级生效</el-button>
+			</template>
+		</el-dialog>
+	</div>
+</template>
+
+<script lang="ts" setup>
+import { computed, onMounted, reactive, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { lcApi } from '../service';
+
+const ALL_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const list = ref<any[]>([]);
+const providers = ref<any[]>([]);
+const settings = ref({ creditsPerYuan: 100, globalBillingMultiplier: '1.5' });
+const loading = ref(false);
+const saving = ref(false);
+const visible = ref(false);
+const isCreate = ref(true);
+const batchMult = ref('');
+
+const form = reactive({
+	id: '',
+	providerId: 'deepseek',
+	modelId: '',
+	displayName: '',
+	description: '',
+	contextLength: 128000,
+	effortOptions: ['none', 'low', 'high', 'max'] as string[],
+	defaultEffort: 'high',
+	officialInputCny: '2',
+	officialCacheReadCny: '0.04',
+	officialOutputCny: '8',
+	billingMultiplier: '',
+	minTier: 'free',
+	isDefault: false,
+	enabled: true,
+	sortOrder: 100
+});
+
+const effectiveMultOf = (row: any) => Number(row.billingMultiplier || settings.value.globalBillingMultiplier) || 1;
+const marginPctOf = (mult: number) => (mult > 0 ? (((mult - 1) / mult) * 100).toFixed(1) : '0.0');
+
+const previewMult = computed(() => Number(form.billingMultiplier.trim() || settings.value.globalBillingMultiplier) || 1);
+const previewSellIn = computed(() => (Number(form.officialInputCny) || 0) * previewMult.value);
+const previewSellCache = computed(() => (Number(form.officialCacheReadCny) || 0) * previewMult.value);
+const previewSellOut = computed(() => (Number(form.officialOutputCny) || 0) * previewMult.value);
+
+async function load() {
+	loading.value = true;
+	try {
+		const [mRes, pRes] = await Promise.all([lcApi.post('/models/list'), lcApi.post('/providers/list')]);
+		list.value = mRes.list || [];
+		if (mRes.settings) settings.value = mRes.settings;
+		providers.value = pRes || [];
+	} catch (err: any) {
+		ElMessage.error(err?.message || '加载模型失败');
+	} finally {
+		loading.value = false;
+	}
+}
+
+function openForm(row?: any) {
+	isCreate.value = !row;
+	Object.assign(form, {
+		id: row?.id || '',
+		providerId: row?.providerId || providers.value[0]?.id || 'deepseek',
+		modelId: row?.modelId || '',
+		displayName: row?.displayName || '',
+		description: row?.description || '',
+		contextLength: row?.contextLength || 128000,
+		effortOptions: row?.effortOptions ? [...row.effortOptions] : ['none', 'low', 'high'],
+		defaultEffort: row?.defaultEffort || 'high',
+		officialInputCny: row?.officialInputCny ?? '2',
+		officialCacheReadCny: row?.officialCacheReadCny ?? '0.2',
+		officialOutputCny: row?.officialOutputCny ?? '8',
+		billingMultiplier: row?.billingMultiplier ?? '',
+		minTier: row?.minTier || 'free',
+		isDefault: Boolean(row?.isDefault),
+		enabled: row ? row.enabled : true,
+		sortOrder: row?.sortOrder ?? 100
+	});
+	visible.value = true;
+}
+
+async function save() {
+	saving.value = true;
+	try {
+		const res = await lcApi.post('/models/save', {
+			...form,
+			billingMultiplier: form.billingMultiplier.trim() || null,
+			isCreate: isCreate.value
+		});
+		ElMessage.success(`模型已保存（${res.note || '已生效'}）`);
+		visible.value = false;
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '保存失败');
+	} finally {
+		saving.value = false;
+	}
+}
+
+async function applyBatch(multiplier: string | null) {
+	try {
+		const res = await lcApi.post('/models/batchMultiplier', { multiplier });
+		ElMessage.success(multiplier === null ? `已重置全部模型继承全局倍率（${res.note || ''}）` : `已批量调整为 ${multiplier}x`);
+		batchMult.value = '';
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '批量调整失败');
+	}
+}
+
+async function remove(row: any) {
+	await ElMessageBox.confirm(`确认删除模型 ${row.displayName}？`, '提示', { type: 'warning' });
+	try {
+		await lcApi.post('/models/delete', { id: row.id });
+		ElMessage.success('已删除');
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '删除失败');
+	}
+}
+
+onMounted(load);
+</script>
+
+<style scoped>
+.lc-page { padding: 14px; }
+</style>

@@ -11,5 +11,5 @@ export default defineConfig([
     // client router transition in Vinext's production build.
     rules: { "@next/next/no-html-link-for-pages": "off" },
   },
-  globalIgnores(["dist/**", ".vinext/**", ".wrangler/**", ".sites-runtime/**", "outputs/**"]),
+  globalIgnores(["dist/**", ".vinext/**", ".wrangler/**", ".sites-runtime/**", "outputs/**", "admin/**"]),
 ]);

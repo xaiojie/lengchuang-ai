@@ -29,8 +29,16 @@ yarn-error.log*
 # Local environment and keys
 .env*
 !.env.example
+!admin/web/.env
 .dev.vars*
 *.pem
+
+# Cool Admin generated outputs
+/admin/api/dist/
+/admin/api/src/index.ts
+/admin/api/src/entities.ts
+/admin/web/dist/
+/admin/web/build/cool/
 
 # Checkout-local tool state
 /.wrangler/

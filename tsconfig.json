@@ -50,6 +50,7 @@
     "outputs",
     "work",
     "docker",
-    ".sandbox-workspaces"
+    ".sandbox-workspaces",
+    "admin"
   ]
 }
