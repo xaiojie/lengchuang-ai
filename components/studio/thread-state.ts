@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { encodeShortUuid } from "@/lib/short-id";
 import type { ModelSelection } from "@/lib/models";
 import type { TurnUsageSummary } from "@/lib/platform/usage-cost";
 import type { ProjectSummary } from "./Sidebar";
@@ -31,7 +32,9 @@ export type Versions = {
   publication: { versionId: string; publishedAt: string } | null;
 };
 export function workspaceLink(project: string, thread?: string) {
-  return "/workspace/" + encodeURIComponent(project) + (thread ? "?thread=" + encodeURIComponent(thread) : "");
+  const shortProject = encodeShortUuid(project);
+  const shortThread = thread && thread !== project ? encodeShortUuid(thread) : "";
+  return "/w/" + encodeURIComponent(shortProject) + (shortThread ? "?t=" + encodeURIComponent(shortThread) : "");
 }
 export function threadQuery(thread: string, version?: string) {
   const query = new URLSearchParams({thread});

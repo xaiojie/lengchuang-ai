@@ -2,6 +2,7 @@
 
 import { useParams, useSearchParams } from "next/navigation";
 import { isProvider } from "@/lib/models";
+import { decodeShortUuid } from "@/lib/short-id";
 import { Workspace } from "./Workspace";
 
 export function WorkspaceShell() {
@@ -11,13 +12,14 @@ export function WorkspaceShell() {
   let projectId: string | undefined;
   if (rawId) {
     try {
-      projectId = decodeURIComponent(rawId);
+      projectId = decodeShortUuid(decodeURIComponent(rawId));
     } catch {
-      projectId = rawId;
+      projectId = decodeShortUuid(rawId);
     }
   }
-  const threadValues = search.getAll("thread");
-  const threadId = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
+  const threadValues = search.getAll("t").length ? search.getAll("t") : search.getAll("thread");
+  const rawThread = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
+  const threadId = rawThread ? decodeShortUuid(rawThread) : rawThread;
   const rawView = search.get("view");
   const view = rawView === "profile" || rawView === "projects" || rawView === "cases" ? rawView : "new";
   const rawProvider = search.get("provider") ?? undefined;

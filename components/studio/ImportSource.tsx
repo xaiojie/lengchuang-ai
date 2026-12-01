@@ -2,6 +2,7 @@
 import { FileArchive, GitFork, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/lib/browser-api";
+import { workspaceLink } from "./thread-state";
 
 export function ImportSource({ onClose, onImported }: { onClose: () => void; onImported?: (id: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -60,7 +61,7 @@ export function ImportSource({ onClose, onImported }: { onClose: () => void; onI
         onImported(result.id);
       } else {
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.assign("/workspace/" + encodeURIComponent(result.id));
+        window.location.assign(workspaceLink(result.id));
       }
     } catch (ex) {
       setError(ex instanceof Error ? ex.message : "导入失败，请重试。");

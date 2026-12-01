@@ -370,7 +370,7 @@ export function Sidebar({
                         <>
                           <Link
                             className="ws-folder-link"
-                            href={"/workspace/" + encodeURIComponent(project.id)}
+                            href={workspaceLink(project.id)}
                             prefetch={false}
                             title={project.title}
                             aria-current={isActiveProject && !isExpanded ? "page" : undefined}
@@ -590,7 +590,7 @@ export function Sidebar({
           </button>
           <a
             role="menuitem"
-            href={"/workspace/" + encodeURIComponent(menuProject.id)}
+            href={workspaceLink(menuProject.id)}
             target="_blank"
             rel="noreferrer"
             onClick={() => setContextMenu(null)}

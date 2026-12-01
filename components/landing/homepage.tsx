@@ -1,5 +1,6 @@
 "use client";
 
+import { encodeShortUuid } from "@/lib/short-id";
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
   type FormEvent,
@@ -307,7 +308,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
       clearSubmittedDraft();
       // Enter the new workspace with its current session and server-rendered state.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`/workspace/${encodeURIComponent(projectId)}`);
+      window.location.assign(`/w/${encodeURIComponent(encodeShortUuid(projectId))}`);
     } catch (reason) {
       setError({
         message:

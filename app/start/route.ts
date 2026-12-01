@@ -1,3 +1,4 @@
+import { encodeShortUuid } from "@/lib/short-id";
 import { createProject } from "@/lib/platform/projects";
 import { withApi, ApiError } from "@/lib/platform/http";
 import { nativeForm, jsonRequest, afterForm } from "@/lib/platform/forms";
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
         ...(form.get("reasoningEffort") ? { reasoningEffort: form.get("reasoningEffort") } : {}),
       }));
       const data = await result.json() as {project: {id: string}};
-      return afterForm("/workspace/" + encodeURIComponent(data.project.id), result);
+      return afterForm("/w/" + encodeURIComponent(encodeShortUuid(data.project.id)), result);
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
       return afterForm("/?issue=" + err.status + "#create");

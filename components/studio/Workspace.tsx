@@ -221,7 +221,7 @@ export function Workspace({
     }
     setPendingNewThread(targetProjectId);
     if (targetProjectId !== projectId) {
-      router.push("/workspace/" + encodeURIComponent(targetProjectId));
+      router.push(workspaceLink(targetProjectId));
     }
   }, [projectId, versions, router, setNewThread]);
 
@@ -282,7 +282,7 @@ export function Workspace({
     setDeleteTarget(null);
     if (targetId === projectId) {
       const fallback = remaining[0];
-      router.push(fallback ? "/workspace/" + encodeURIComponent(fallback.id) : "/workspace");
+      router.push(fallback ? workspaceLink(fallback.id) : "/workspace");
     }
   }, [projects, projectId, router]);
   const thread = detail?.thread;
@@ -467,7 +467,7 @@ export function Workspace({
       };
       setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
       setThreadsByProject((prev) => ({ ...prev, [created.id]: created.threads! }));
-      router.push("/workspace/" + encodeURIComponent(result.project.id));
+      router.push(workspaceLink(result.project.id));
     } catch (ex) {
       setError(errorText(ex));
     } finally {
@@ -498,7 +498,7 @@ export function Workspace({
         };
         setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
         setThreadsByProject((prev) => ({ ...prev, [created.id]: created.threads! }));
-        router.push("/workspace/" + encodeURIComponent(result.project.id));
+        router.push(workspaceLink(result.project.id));
         return;
       }
       const d = await api<Detail>(root + "/messages" + query, data);
@@ -791,7 +791,7 @@ export function Workspace({
                   const count = (effectiveThreadsByProject[p.id] ?? p.threads)?.length || 1;
                   return (
                     <article className="project-card" key={p.id}>
-                      <Link className="project-card-link" href={"/workspace/" + encodeURIComponent(p.id)} prefetch={false}>
+                      <Link className="project-card-link" href={workspaceLink(p.id)} prefetch={false}>
                         <div className="project-card-top">
                           <span className="project-card-icon" aria-hidden="true">
                             <Folder size={19} />
@@ -1006,7 +1006,7 @@ export function Workspace({
       {showImport && <ImportSource onClose={() => setShowImport(false)} onImported={(newId) => {
         setShowImport(false);
         void refreshProjectsList().catch(() => {});
-        router.push("/workspace/" + encodeURIComponent(newId));
+        router.push(workspaceLink(newId));
       }} />}
       {showPricing && (
         <PricingDialog
