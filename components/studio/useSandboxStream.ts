@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { AgentRunSnapshot } from "@/lib/agent/types";
+import { isTerminalRun, type AgentRunSnapshot, type TerminalRunStatus } from "@/lib/agent/types";
 
 export function useSandboxStream({
   projectId,
@@ -13,7 +13,7 @@ export function useSandboxStream({
   projectId: string | undefined;
   threadId: string;
   activeJobId: string | undefined;
-  onDone: (info?: { status?: string }) => void;
+  onDone: (info: { jobId: string; status: TerminalRunStatus }) => void;
   onPreviewUrl?: (url: string) => void;
 }) {
   const [snapshots, setSnapshots] = useState<Record<string, AgentRunSnapshot>>({});
@@ -29,10 +29,12 @@ export function useSandboxStream({
     const url = `/api/sandbox/${encodeURIComponent(projectId)}/stream?${params.toString()}`;
     const source = new EventSource(url);
 
+    let attached = true;
     source.addEventListener("snapshot", (event) => {
       try {
         const parsed = JSON.parse((event as MessageEvent<string>).data) as AgentRunSnapshot;
-        setSnapshots((prev) => ({ ...prev, [activeJobId]: parsed }));
+        if (!attached || parsed.jobId !== activeJobId) return;
+        setSnapshots({ [activeJobId]: parsed });
         if (parsed.previewUrl) {
           callbacksRef.current.onPreviewUrl?.(parsed.previewUrl);
         }
@@ -42,17 +44,21 @@ export function useSandboxStream({
     });
 
     source.addEventListener("done", (event) => {
-      source.close();
       let status: string | undefined;
       try {
         status = (JSON.parse((event as MessageEvent<string>).data) as { status?: string }).status;
       } catch {
         // ignore malformed frame
       }
-      callbacksRef.current.onDone({ status });
+      if (attached && isTerminalRun(status)) {
+        attached = false;
+        source.close();
+        callbacksRef.current.onDone({ jobId: activeJobId, status });
+      }
     });
 
     return () => {
+      attached = false;
       source.close();
     };
   }, [projectId, threadId, activeJobId]);

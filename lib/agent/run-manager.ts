@@ -7,8 +7,12 @@ import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBillin
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } from "./llm-client";
 import { buildSandboxSystemPrompt } from "./prompt";
-import { compactSnapshotForDb, type AgentRunSnapshot, type AgentStep } from "./types";
+import { compactSnapshotForDb, isTerminalRun, reconcileSnapshot, type AgentRunSnapshot, type AgentStep } from "./types";
 
+import { queueStart } from "@/lib/runner/eligibility";
+
+const HEARTBEAT_MS = 15_000;
+const LOST_WORKER_MS = 90_000;
 const MAX_AGENT_ITERATIONS = 50;
 const MAX_AUTO_HEAL_ROUNDS = 3;
 
@@ -138,7 +142,7 @@ const AGENT_TOOLS: ChatToolDefinition[] = [
   },
 ];
 
-type Listener = (snapshot: AgentRunSnapshot) => void;
+type Listener = (snapshot: AgentRunSnapshot | null) => void;
 
 interface ActiveRun {
   jobId: string;
@@ -148,6 +152,7 @@ interface ActiveRun {
   snapshot: AgentRunSnapshot;
   listeners: Set<Listener>;
   lastDbSave: number;
+  lastBroadcast: number;
   done: boolean;
 }
 
@@ -164,7 +169,8 @@ class AgentRunManager {
   private runs = new Map<string, ActiveRun>();
 
   getSnapshot(jobId: string): AgentRunSnapshot | null {
-    return this.runs.get(jobId)?.snapshot ?? null;
+    const snapshot = this.runs.get(jobId)?.snapshot;
+    return snapshot ? JSON.parse(compactSnapshotForDb(snapshot)) : null;
   }
 
   isRunning(jobId: string): boolean {
@@ -186,32 +192,48 @@ class AgentRunManager {
     return false;
   }
 
+  async recoverSandboxQueue() {
+    if (process.env.LC_SANDBOX_AGENT !== "1") return;
+    const cutoff = new Date(Date.now() - LOST_WORKER_MS).toISOString();
+    const { results } = await getDb().prepare(
+      `SELECT DISTINCT project_id AS projectId, COALESCE(thread_id,project_id) AS threadId FROM jobs
+       WHERE created_at >= ? AND ((status IN ('running','cancelling') AND updated_at <= ?)
+          OR (status='queued' AND NOT EXISTS (SELECT 1 FROM jobs busy WHERE busy.project_id=jobs.project_id
+              AND COALESCE(busy.thread_id,busy.project_id)=COALESCE(jobs.thread_id,jobs.project_id)
+              AND busy.created_at >= ? AND busy.status IN ('running','cancelling'))))`,
+    ).bind(queueStart(), cutoff, queueStart()).all<{ projectId: string; threadId: string }>();
+    for (const row of results) await this.drainNextQueued(row.projectId, row.threadId);
+  }
+
   async drainNextQueued(projectId: string, threadId: string): Promise<boolean> {
     if (process.env.LC_SANDBOX_AGENT !== "1") return false;
     if (this.isThreadBusy(projectId, threadId)) return false;
     const db = getDb();
     try {
       const nextJob = await db.transaction(async (tx) => {
+        // The same thread lock is used when a new turn is enqueued or cancelled.
+        const thread = await tx.prepare("SELECT id FROM project_threads WHERE project_id=? AND id=? FOR UPDATE")
+          .bind(projectId, threadId).first();
+        if (!thread) return null;
         const busy = await tx
           .prepare(
-            `SELECT id, updated_at AS updatedAt FROM jobs
+            `SELECT id, status, updated_at AS updatedAt FROM jobs
               WHERE project_id=? AND COALESCE(thread_id,project_id)=?
-                AND status IN ('running','cancelling')
+                AND created_at >= ? AND status IN ('running','cancelling')
               LIMIT 1 FOR UPDATE`,
           )
-          .bind(projectId, threadId)
-          .first<{ id: string; updatedAt: string | null }>();
-        // A DB row left "running" by a crashed process (not alive in memory and silent past the
-        // 10-minute wall-clock cap) must not block the queue forever.
+          .bind(projectId, threadId, queueStart())
+          .first<{ id: string; status: string; updatedAt: string | null }>();
+        // Live workers renew updated_at even while waiting for a silent provider or command.
         if (busy) {
           const stale =
             !this.isRunning(busy.id) &&
-            Date.now() - Date.parse(busy.updatedAt || "") > 11 * 60_000;
+            Date.now() - Date.parse(busy.updatedAt || "") >= LOST_WORKER_MS;
           if (!stale) return null;
-          await tx
-            .prepare("UPDATE jobs SET status='failed', detail=?, updated_at=? WHERE id=?")
-            .bind("任务因服务重启中断，已自动结束。", new Date().toISOString(), busy.id)
-            .run();
+          const stopped = busy.status === "cancelling";
+          await tx.prepare("UPDATE jobs SET status=?, detail=?, updated_at=? WHERE id=?")
+            .bind(stopped ? "cancelled" : "failed", stopped ? "本轮已停止" : "生成服务失去连接，本轮已中断，工作区文件已保留。",
+              new Date().toISOString(), busy.id).run();
         }
 
         const queued = await tx
@@ -221,11 +243,11 @@ class AgentRunManager {
                FROM jobs j
                JOIN messages m ON m.id = j.message_id AND m.project_id = j.project_id
               WHERE j.project_id = ? AND COALESCE(j.thread_id, j.project_id) = ?
-                AND j.status = 'queued'
+                AND j.created_at >= ? AND j.status = 'queued'
               ORDER BY j.seq ASC
               LIMIT 1 FOR UPDATE`,
           )
-          .bind(projectId, threadId)
+          .bind(projectId, threadId, queueStart())
           .first<{
             id: string;
             messageId: string;
@@ -266,7 +288,7 @@ class AgentRunManager {
     const run = this.runs.get(jobId);
     if (!run) return () => {};
     run.listeners.add(listener);
-    listener(run.snapshot);
+    listener(this.getSnapshot(jobId)!);
     return () => {
       run.listeners.delete(listener);
     };
@@ -280,23 +302,26 @@ class AgentRunManager {
   }
 
   private emit(run: ActiveRun, forceDb = false, db?: PlatformDatabase) {
-    run.snapshot = { ...run.snapshot, updatedAt: Date.now() };
-    for (const listener of run.listeners) {
-      try {
-        listener(run.snapshot);
-      } catch {
-        // Ignore closed subscriber errors
+    const now = Date.now();
+    const persist = db && (forceDb || now - run.lastDbSave >= 1500);
+    const notify = run.listeners.size > 0 && (forceDb || run.snapshot.status !== "running" || now - run.lastBroadcast >= 200);
+    if (!persist && !notify) return;
+    run.snapshot.updatedAt = now;
+    const packed = compactSnapshotForDb(run.snapshot);
+    if (notify) {
+      run.lastBroadcast = now;
+      const snapshot: AgentRunSnapshot = JSON.parse(packed);
+      for (const listener of run.listeners) {
+        try { listener(snapshot); } catch { run.listeners.delete(listener); }
       }
     }
-    const now = Date.now();
-    if (db && (forceDb || now - run.lastDbSave >= 1500)) {
+    if (persist) {
       run.lastDbSave = now;
-      const packed = compactSnapshotForDb(run.snapshot);
       void db
         .prepare(
-          "UPDATE jobs SET activity_revision = activity_revision + 1, activity_snapshot = ?, preview_url = COALESCE(?, preview_url), updated_at = ? WHERE id = ?",
+          "UPDATE jobs SET activity_revision = activity_revision + 1, activity_snapshot = ?, preview_url = COALESCE(?, preview_url), updated_at = ? WHERE id = ? AND status='running' AND updated_at<=?",
         )
-        .bind(packed, run.snapshot.previewUrl, new Date().toISOString(), run.jobId)
+        .bind(packed, run.snapshot.previewUrl, new Date(now).toISOString(), run.jobId, new Date(now).toISOString())
         .run()
         .catch(() => {});
     }
@@ -326,7 +351,7 @@ class AgentRunManager {
     const controller = new AbortController();
     // Safety wall-clock cap (10 min) to prevent zombie runs holding upstream concurrency slots forever
     const wallTimeout = setTimeout(() => {
-      controller.abort();
+      controller.abort(new Error("本轮生成已超时，工作区文件已保留。"));
     }, 10 * 60_000);
 
     const run: ActiveRun = {
@@ -336,6 +361,7 @@ class AgentRunManager {
       controller,
       done: false,
       lastDbSave: 0,
+      lastBroadcast: 0,
       listeners: new Set(),
       snapshot: {
         version: 2,
@@ -348,20 +374,37 @@ class AgentRunManager {
       },
     };
     this.runs.set(params.jobId, run);
+    let renewing = false;
+    const heartbeat = setInterval(async () => {
+      if (renewing || run.done || controller.signal.aborted) return;
+      renewing = true;
+      try {
+        const db = getDb();
+        const now = new Date().toISOString();
+        const result = await db.prepare("UPDATE jobs SET updated_at=GREATEST(updated_at,?) WHERE id=? AND status='running'")
+          .bind(now, run.jobId).run();
+        if (!result.meta.changes && !(await db.prepare("SELECT id FROM jobs WHERE id=? AND status='running'").bind(run.jobId).first())) controller.abort();
+      } catch (err) {
+        console.error("生成任务心跳写入失败", err instanceof Error ? err.name : "Error");
+      } finally { renewing = false; }
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
 
     void (async () => {
       await this.executeRun(run, params);
-    })().finally(() => {
+    })().catch(err => {
+      // A failed commit leaves recovery to the database lease. Never publish a guessed result.
+      console.error("生成任务状态保存失败", err instanceof Error ? err.name : "Error");
+    }).finally(() => {
+      clearInterval(heartbeat);
       clearTimeout(wallTimeout);
       run.done = true;
-      // Automatically promote the next FIFO queued turn on this thread (if any)
+      this.runs.delete(params.jobId);
+      for (const listener of run.listeners) {
+        try { listener(null); } catch { /* disconnected */ }
+      }
+      run.listeners.clear();
       void this.drainNextQueued(params.projectId, params.threadId);
-      // Keep finished run in memory briefly so late SSE reconnects get final state cleanly
-      setTimeout(() => {
-        if (this.runs.get(params.jobId) === run && run.listeners.size === 0) {
-          this.runs.delete(params.jobId);
-        }
-      }, 5 * 60_000).unref?.();
     });
   }
 
@@ -385,9 +428,14 @@ class AgentRunManager {
 
     try {
       await db
-        .prepare("UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ?")
+        .prepare("UPDATE jobs SET started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ? AND status='running'")
         .bind(startedIso, startedIso, params.jobId)
         .run();
+
+      if (!await db.prepare("SELECT id FROM jobs WHERE id=? AND status='running'").bind(params.jobId).first()) {
+        run.controller.abort();
+        throw new Error("本轮已停止");
+      }
 
       // Load latest saved sandbox files if workspace isn't on disk yet
       let seedFiles: Record<string, string> | undefined;
@@ -545,6 +593,7 @@ class AgentRunManager {
                 };
                 run.snapshot.steps = [...run.snapshot.steps, liveSteps.text];
               }
+              run.snapshot.phase = "正在生成回复，等待保存本轮结果…";
               liveSteps.text.text += chunk;
               this.emit(run, false, db);
             },
@@ -979,6 +1028,8 @@ class AgentRunManager {
       }
 
       // 5. Snapshot workspace files into MySQL versions + version_bundles & save assistant reply
+      run.snapshot.phase = "正在保存项目版本与最终回复…";
+      this.emit(run, true, db);
       const snapshotFiles = await sandboxManager.snapshotFiles(wsKey);
       const bundleJson = JSON.stringify({
         format: "lengchuang.sandbox.v2",
@@ -1003,6 +1054,11 @@ class AgentRunManager {
         : `${finalAssistantText ? finalAssistantText + "\n\n" : ""}⚠️ 本轮已达到单次最大执行步数（${MAX_AGENT_ITERATIONS} 步），当前已完成的文件已自动保存，请直接回复「继续」接着完成剩余页面与构建检查。`;
 
       await db.transaction(async (tx) => {
+        const owner = await tx.prepare("SELECT status FROM jobs WHERE id=? FOR UPDATE").bind(params.jobId).first<{status: string}>();
+        if (owner?.status !== "running" || run.controller.signal.aborted) {
+          if (!run.controller.signal.aborted) run.controller.abort();
+          throw new Error("任务已结束");
+        }
         await tx
           .prepare(
             `INSERT INTO messages(id, project_id, thread_id, role, content, created_at)
@@ -1060,9 +1116,7 @@ class AgentRunManager {
           .bind(nowIso, params.projectId)
           .run();
 
-        run.snapshot.status = "ready";
-        run.snapshot.phase = "已完成构建，预览已实时更新";
-        const packed = compactSnapshotForDb(run.snapshot);
+        const packed = compactSnapshotForDb(reconcileSnapshot(run.snapshot, "ready"));
 
         await tx
           .prepare(
@@ -1075,28 +1129,33 @@ class AgentRunManager {
           .run();
       });
 
+      run.snapshot = reconcileSnapshot(run.snapshot, "ready");
       this.emit(run, false);
     } catch (err) {
-      const cancelled = run.controller.signal.aborted;
-      const errMsg = cancelled ? "已取消本轮生成。" : err instanceof Error ? err.message : "生成过程中发生未知错误。";
-      run.snapshot.status = cancelled ? "cancelled" : "failed";
-      run.snapshot.phase = cancelled ? "已取消" : "构建或执行遇到问题";
-      run.snapshot.error = errMsg;
-      const nowIso = new Date().toISOString();
-      const packed = compactSnapshotForDb(run.snapshot);
-
-      await db
-        .prepare(
-          `UPDATE jobs
-              SET status = ?, detail = ?, preview_url = COALESCE(?, preview_url),
-                  activity_revision = activity_revision + 1, activity_snapshot = ?, updated_at = ?
-            WHERE id = ?`,
-        )
-        .bind(run.snapshot.status, errMsg.slice(0, 2000), run.snapshot.previewUrl, packed, nowIso, params.jobId)
-        .run()
-        .catch(() => {});
-
-      this.emit(run, false);
+      const timeout = run.controller.signal.reason instanceof Error && run.controller.signal.reason.message === "本轮生成已超时，工作区文件已保留。";
+      const settled = await db.transaction(async tx => {
+        const row = await tx.prepare("SELECT status FROM jobs WHERE id=? FOR UPDATE")
+          .bind(params.jobId).first<{ status: string }>();
+        if (!row) return null;
+        if (isTerminalRun(row.status)) return reconcileSnapshot(run.snapshot, row.status);
+        if (row.status !== "running" && row.status !== "cancelling") return null;
+        const stopped = row.status === "cancelling" || (run.controller.signal.aborted && !timeout);
+        const detail = stopped ? "已取消本轮生成。" : timeout ? "本轮生成已超时，工作区文件已保留。"
+          : err instanceof Error ? err.message : "生成过程中发生未知错误。";
+        const snapshot = reconcileSnapshot(run.snapshot, stopped ? "cancelled" : "failed");
+        snapshot.error = detail;
+        snapshot.updatedAt = Date.now();
+        await tx.prepare(
+          `UPDATE jobs SET status=?, detail=?, preview_url=COALESCE(?,preview_url),
+             activity_revision=activity_revision+1, activity_snapshot=?, updated_at=? WHERE id=?`,
+        ).bind(snapshot.status, detail.slice(0, 2000), snapshot.previewUrl, compactSnapshotForDb(snapshot),
+          new Date(snapshot.updatedAt).toISOString(), params.jobId).run();
+        return snapshot;
+      });
+      if (settled) {
+        run.snapshot = settled;
+        this.emit(run, true);
+      }
     }
   }
 }

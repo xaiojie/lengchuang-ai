@@ -1,5 +1,5 @@
 import { agentRunManager } from "@/lib/agent/run-manager";
-import { isV2Snapshot, type AgentRunSnapshot } from "@/lib/agent/types";
+import { isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
 import { defaultEffort, defaultSelection, effortOptions, isProvider, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
@@ -81,10 +81,10 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
       .prepare(
         `SELECT id FROM jobs
           WHERE project_id=? AND COALESCE(thread_id,project_id)=?
-            AND status IN ('running','cancelling')
+            AND created_at >= ? AND status IN ('queued','running','cancelling')
           LIMIT 1 FOR UPDATE`,
       )
-      .bind(projectId, threadId)
+      .bind(projectId, threadId, queueStart())
       .first<{ id: string }>();
     shouldQueue = Boolean(busyRow) || agentRunManager.isThreadBusy(projectId, threadId);
   }
@@ -230,14 +230,14 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
   for (const { snapshot, ...job } of saved.results) {
     const live = agentRunManager.getSnapshot(job.jobId);
     if (live) {
-      activities.push({ ...job, v2Activity: live });
+      activities.push({ ...job, v2Activity: reconcileSnapshot(live, job.status) });
       continue;
     }
     if (!snapshot) continue;
     try {
       const parsed = JSON.parse(snapshot);
       if (isV2Snapshot(parsed)) {
-        activities.push({ ...job, v2Activity: parsed });
+        activities.push({ ...job, v2Activity: reconcileSnapshot(parsed, job.status) });
         continue;
       }
       const activity = sanitizeActivity(parsed);

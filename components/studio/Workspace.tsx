@@ -36,6 +36,7 @@ import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
 import { ConversationTurn } from "./ConversationTurn";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
+import { isTerminalRun } from "@/lib/agent/types";
 import { useSandboxStream } from "./useSandboxStream";
 import type { SandboxInfo } from "@/lib/sandbox/types";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
@@ -340,16 +341,16 @@ export function Workspace({
   const queuedTasks = useMemo(() => tasks.filter(task => task.status === "queued"), [tasks]);
   const queuedCount = queuedTasks.length;
   const [sandboxRefreshKey, setSandboxRefreshKey] = useState(0);
-  const [justFinished, setJustFinished] = useState<{ scope: string; status: string } | null>(null);
+  const [justFinished, setJustFinished] = useState<{ scope: string; jobId: string; status: string } | null>(null);
   const followUpRefresh = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (followUpRefresh.current) clearTimeout(followUpRefresh.current); }, []);
-  const handleStreamDone = useCallback((info?: { status?: string }) => {
+  const handleStreamDone = useCallback((info: { jobId: string; status: string }) => {
     void refreshDetail();
     void loadVersions();
-    const finalStatus = info?.status ?? "ready";
+    const finalStatus = info.status;
     if (["ready", "failed", "cancelled"].includes(finalStatus)) {
       setSandboxRefreshKey(v => v + 1);
-      setJustFinished({ scope, status: finalStatus });
+      setJustFinished({ scope, jobId: info.jobId, status: finalStatus });
     }
     // The server promotes the next queued turn right after the finished run settles; poll once
     // more so the newly running job is picked up and streamed without a manual reload.
@@ -606,7 +607,10 @@ export function Workspace({
   );
   const promptOf = (task: { prompt?: string; messageId?: string }) =>
     task.prompt ?? detail?.messages.find(m => m.id === task.messageId)?.content ?? "";
-  const finishedNotice = !runningTask && !queuedCount && justFinished && justFinished.scope === scope ? justFinished : null;
+  const latestTask = detail?.task;
+  const finishedNotice = !runningTask && !queuedCount && latestTask && (detail?.activities?.some(a => a.jobId === latestTask.id && a.v2Activity) || justFinished?.jobId === latestTask.id) && isTerminalRun(latestTask.status)
+    ? { status: latestTask.status, refreshed: justFinished?.scope === scope && justFinished.jobId === latestTask.id && justFinished.status === "ready" }
+    : null;
   const statusDock = projectId && (runningTask || queuedCount > 0 || finishedNotice) ? (
     <div className="ws-run-dock" role="status" aria-live="polite">
       {runningTask && (
@@ -614,7 +618,7 @@ export function Workspace({
           <span className="ws-run-pulse" aria-hidden="true" />
           <span className="ws-run-text">
             <strong>{runningTask.status === "cancelling" ? "正在停止" : "执行中"}</strong>
-            <span>{activeV2Snapshot?.phase ?? taskLabel(runningTask)}</span>
+            <span>{runningTask.status === "running" ? (activeV2Snapshot?.phase ?? taskLabel(runningTask)) : taskLabel(runningTask)}</span>
           </span>
           <button
             type="button"
@@ -648,7 +652,7 @@ export function Workspace({
             <strong>
               {finishedNotice.status === "ready" ? "本轮已完成" : finishedNotice.status === "cancelled" ? "本轮已停止" : "本轮未完成"}
             </strong>
-            <span>{finishedNotice.status === "ready" ? "右侧预览已自动刷新" : "可以继续补充需求重试"}</span>
+            <span>{finishedNotice.status === "ready" ? (finishedNotice.refreshed ? "右侧预览已自动刷新" : "可以打开本轮预览") : "工作区文件已保留"}</span>
           </span>
           {finishedNotice.status === "ready" && (
             <button type="button" className="ws-run-open" onClick={() => { setPreviewVersion(null); selectTool("preview"); }}>

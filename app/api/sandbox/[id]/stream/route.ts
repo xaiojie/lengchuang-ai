@@ -1,6 +1,5 @@
 import { agentRunManager } from "@/lib/agent/run-manager";
-import { isV2Snapshot } from "@/lib/agent/types";
-import type { ReasoningEffort } from "@/lib/models";
+import { isTerminalRun, isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, withApi } from "@/lib/platform/http";
 
@@ -21,24 +20,13 @@ export function GET(request: Request, { params }: Context) {
     // Ensure the requested job belongs to this project & thread
     const row = await db
       .prepare(
-        `SELECT j.id, j.message_id AS messageId, j.status, j.provider, j.model,
-                j.reasoning_effort AS reasoningEffort, j.activity_snapshot AS snapshot,
-                j.preview_url AS previewUrl, m.content AS prompt
-           FROM jobs j
-           JOIN messages m ON m.id = j.message_id AND m.project_id = j.project_id
+        `SELECT j.status, j.activity_snapshot AS snapshot FROM jobs j
           WHERE j.id = ? AND j.project_id = ? AND COALESCE(j.thread_id, j.project_id) = ?`,
       )
       .bind(jobId, id, thread.id)
       .first<{
-        id: string;
-        messageId: string;
         status: string;
-        provider: string;
-        model: string;
-        reasoningEffort: ReasoningEffort | null;
         snapshot: string | null;
-        previewUrl: string | null;
-        prompt: string;
       }>();
 
     if (!row) throw new ApiError(404, "未找到该生成任务。");
@@ -55,65 +43,59 @@ export function GET(request: Request, { params }: Context) {
     }
 
     const encoder = new TextEncoder();
+    let dispose = () => {};
     const stream = new ReadableStream<Uint8Array>({
+      cancel() { dispose(); },
       start(controller) {
         let closed = false;
-        const send = (event: string, data: unknown) => {
-          if (closed) return;
-          try {
-            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-          } catch {
-            closed = true;
-          }
-        };
+        let unsubscribe = () => {};
         const close = () => {
           if (closed) return;
           closed = true;
           clearInterval(ping);
           unsubscribe();
-          try {
-            controller.close();
-          } catch {
-            // ignore
-          }
+          request.signal.removeEventListener("abort", close);
+          try { controller.close(); } catch { /* already cancelled */ }
         };
-
-        let unsubscribe = () => {};
+        const write = (text: string) => {
+          if (closed) return;
+          try { controller.enqueue(encoder.encode(text)); } catch { close(); }
+        };
+        const sendSnapshot = (snapshot: AgentRunSnapshot) => {
+          // A slow client needs the latest frame, not a backlog of token-by-token snapshots.
+          if (!isTerminalRun(snapshot.status) && (controller.desiredSize ?? 0) <= 0) return;
+          write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+        };
+        const finish = (status: string) => {
+          if (isTerminalRun(status)) write(`event: done\ndata: ${JSON.stringify({ status })}\n\n`);
+          close();
+        };
         const ping = setInterval(() => {
-          if (!closed) {
-            try {
-              controller.enqueue(encoder.encode(`: keepalive ${Date.now()}\n\n`));
-            } catch {
-              close();
-            }
-          }
+          if ((controller.desiredSize ?? 0) > 0) write(": keepalive\n\n");
         }, 12_000);
-
+        dispose = close;
+        if (request.signal.aborted) return close();
         request.signal.addEventListener("abort", close, { once: true });
 
-        if (agentRunManager.getSnapshot(jobId)) {
-          unsubscribe = agentRunManager.subscribe(jobId, (snapshot) => {
-            send("snapshot", snapshot);
-            if (["ready", "failed", "cancelled"].includes(snapshot.status)) {
-              send("done", { status: snapshot.status });
-              close();
-            }
+        if (!isTerminalRun(row.status) && agentRunManager.isRunning(jobId)) {
+          const off = agentRunManager.subscribe(jobId, snapshot => {
+            if (!snapshot) return close();
+            sendSnapshot(snapshot);
+            if (isTerminalRun(snapshot.status)) finish(snapshot.status);
           });
-        } else {
-          // Replay persisted v2 snapshot from MySQL if available
-          if (row.snapshot) {
-            try {
-              const parsed = JSON.parse(row.snapshot);
-              if (isV2Snapshot(parsed)) {
-                send("snapshot", parsed);
-              }
-            } catch {
-              // ignore
-            }
-          }
-          send("done", { status: row.status });
-          close();
+          unsubscribe = off;
+          if (closed) off(); // subscribe may synchronously deliver the terminal snapshot
+          return;
         }
+        if (row.snapshot) {
+          try {
+            const snapshot = JSON.parse(row.snapshot);
+            if (isV2Snapshot(snapshot)) sendSnapshot(reconcileSnapshot(snapshot, row.status));
+          } catch { /* pre-existing incomplete progress frame */ }
+        }
+        // EventSource reconnects for queued or remote-owned runs. Only committed terminal
+        // states get a done event; opening a progress stream never declares delivery.
+        finish(row.status);
       },
     });
 

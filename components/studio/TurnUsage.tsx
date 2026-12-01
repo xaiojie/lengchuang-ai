@@ -1,3 +1,4 @@
+import { isTerminalRun } from "@/lib/agent/types";
 import type { TurnUsageSummary } from "@/lib/platform/usage-cost";
 
 const intFormat = new Intl.NumberFormat("zh-CN");
@@ -62,13 +63,14 @@ export function TurnUsage({ usage }: { usage?: TurnUsageSummary | null }) {
   const hasTokens = usage.inputTokens !== null || usage.outputTokens !== null;
   const pending = (usage.platform?.pending ?? 0) + (usage.personal?.pending ?? 0);
   const cost = resolveCostCny(usage);
+  const settled = isTerminalRun(usage.jobStatus);
 
   return (
     <details className="ws-turn-usage">
       <summary>
-        <span>本次消费 {cost !== null ? <strong>{yuan(cost)}</strong> : "计算中…"}</span>
-        <span> · 消耗 {hasTokens ? formatCompactTokens(total) : "统计中…"}</span>
-        {pending > 0 && <span> · 生成统计中…</span>}
+        <span>本次消费 {cost !== null ? <strong>{yuan(cost)}</strong> : settled ? "金额待核实" : "计算中…"}</span>
+        <span> · 消耗 {hasTokens ? formatCompactTokens(total) : settled ? "用量未返回" : "统计中…"}</span>
+        {pending > 0 && <span>{settled ? " · 部分调用缺少用量回执" : " · 生成统计中…"}</span>}
       </summary>
       <p>
         共调用模型 {usage.calls} 次

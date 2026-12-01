@@ -1,5 +1,5 @@
 import { MonitorPlay } from "lucide-react";
-import type { AgentRunSnapshot } from "@/lib/agent/types";
+import { isTerminalRun, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { AgentTimeline } from "./AgentTimeline";
 import { GenerationActivity, hasActivity, taskAnchor, VersionChecks } from "./GenerationActivity";
 import { MessageText } from "./MessageText";
@@ -47,14 +47,16 @@ export function ConversationTurn({
   usage?: TurnUsageSummary;
 }) {
   const outputId = task?.id ?? message?.id;
-  const v2 = liveSnapshot ?? task?.v2Activity;
+  const recorded = task?.v2Activity;
+  const snapshot = liveSnapshot && (!recorded || liveSnapshot.updatedAt > recorded.updatedAt) ? liveSnapshot : recorded;
+  const v2 = snapshot && task ? reconcileSnapshot(snapshot, task.status) : snapshot;
 
   return <div className={"ws-conversation-turn" + (task ? " ws-task" : "")} data-state={v2?.status ?? task?.status}>
     {message && <Message message={message}/>}
     {!message && task?.prompt && <small className="ws-task-prompt">{task.prompt}</small>}
     {task && <div id={taskAnchor(task.id)} tabIndex={-1} className="ws-turn-progress">
       <TaskStatus
-        task={v2 ? { ...task, status: v2.status } : task}
+        task={v2 && !isTerminalRun(task.status) && task.status !== "cancelling" ? { ...task, status: v2.status } : task}
         showDetail={!v2 && task.detail !== reply?.content && !(task.status === "running" && hasActivity(task))}
         act={act}
         busy={busy}

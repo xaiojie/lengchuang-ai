@@ -4,7 +4,7 @@ export type AgentStep =
   | {
       id: string;
       kind: "thinking";
-      status: "running" | "done";
+      status: "running" | "interrupted" | "done";
       text: string;
       startedAt: number;
       endedAt?: number;
@@ -12,7 +12,7 @@ export type AgentStep =
   | {
       id: string;
       kind: "text";
-      status: "running" | "done";
+      status: "running" | "interrupted" | "done";
       text: string;
       startedAt: number;
       endedAt?: number;
@@ -22,7 +22,7 @@ export type AgentStep =
       kind: "file";
       action: "create" | "update" | "edit" | "delete" | "read" | "list";
       path: string;
-      status: "running" | "done" | "error";
+      status: "running" | "interrupted" | "done" | "error";
       addedLines?: number;
       removedLines?: number;
       diff?: DiffLine[];
@@ -35,7 +35,7 @@ export type AgentStep =
       id: string;
       kind: "command";
       command: string;
-      status: "running" | "done" | "error";
+      status: "running" | "interrupted" | "done" | "error";
       output: string;
       exitCode?: number;
       durationMs?: number;
@@ -45,7 +45,7 @@ export type AgentStep =
   | {
       id: string;
       kind: "logs";
-      status: "running" | "done" | "error";
+      status: "running" | "interrupted" | "done" | "error";
       output: string;
       startedAt: number;
       endedAt?: number;
@@ -71,63 +71,57 @@ export function isV2Snapshot(value: unknown): value is AgentRunSnapshot {
   );
 }
 
-/**
- * Compacts a v2 snapshot so it safely fits in MySQL TEXT (64 KiB) while preserving
- * all steps, file diffs, and command outputs.
- */
+export type TerminalRunStatus = "ready" | "failed" | "cancelled";
+
+export function isTerminalRun(status: unknown): status is TerminalRunStatus {
+  return status === "ready" || status === "failed" || status === "cancelled";
+}
+
+// A progress frame cannot reopen a job after its database transaction has settled.
+export function reconcileSnapshot(snapshot: AgentRunSnapshot, status: string): AgentRunSnapshot {
+  if (!isTerminalRun(status)) return snapshot;
+  const completed = status === "ready";
+  const phase = completed ? "本轮已完成" : status === "cancelled" ? "本轮已停止" : "本轮生成已中断";
+  return {
+    ...snapshot, status, phase: snapshot.status === status ? snapshot.phase : phase,
+    steps: snapshot.steps.map(step => step.status === "running"
+      ? { ...step, status: completed ? "done" : "interrupted" } : step),
+  };
+}
+
+/** Return complete JSON under the MySQL TEXT limit, measured in UTF-8 bytes. */
 export function compactSnapshotForDb(snapshot: AgentRunSnapshot): string {
   const clone: AgentRunSnapshot = {
-    ...snapshot,
-    steps: snapshot.steps.slice(-48).map((step) => {
-      if (step.kind === "thinking") {
-        return { ...step, text: step.text.length > 1600 ? step.text.slice(0, 1600) + "…" : step.text };
-      }
-      if (step.kind === "text") {
-        return { ...step, text: step.text.length > 3000 ? step.text.slice(0, 3000) + "…" : step.text };
-      }
-      if (step.kind === "command") {
-        const out = step.output.length > 2400 ? "…(前略)…\n" + step.output.slice(-2400) : step.output;
-        return { ...step, output: out };
-      }
-      if (step.kind === "logs") {
-        const out = step.output.length > 2000 ? "…(前略)…\n" + step.output.slice(-2000) : step.output;
-        return { ...step, output: out };
-      }
-      if (step.kind === "file" && step.diff && step.diff.length > 80) {
-        return {
-          ...step,
-          diff: step.diff.slice(0, 80).map((line) => ({
-            type: line.type,
-            text: line.text.length > 200 ? line.text.slice(0, 200) + "…" : line.text,
-          })),
-        };
-      }
-      return step;
-    }),
+    ...snapshot, phase: snapshot.phase.slice(0, 400), error: snapshot.error?.slice(0, 1000), steps: [],
   };
-
-  let json = JSON.stringify(clone);
-  if (Buffer.byteLength(json, "utf8") <= 56_000) return json;
-
-  // Second pass: drop inline diff arrays on older steps if still huge
-  clone.steps = clone.steps.map((step, idx) => {
-    if (step.kind === "file" && idx < clone.steps.length - 6 && step.diff) {
-      return { ...step, diff: step.diff.slice(0, 24) };
+  // Keep recent steps first. Never cut the serialized JSON or split a large diff into every frame.
+  let bytes = Buffer.byteLength(JSON.stringify(clone));
+  for (const step of snapshot.steps.slice(-48).reverse()) {
+    let item: AgentStep;
+    switch (step.kind) {
+      case "text":
+      case "thinking":
+        item = { ...step, text: step.text.slice(0, step.kind === "text" ? 3000 : 1600) };
+        break;
+      case "command":
+        item = { ...step, command: step.command.slice(0, 1000), output: step.output.slice(-2400) };
+        break;
+      case "logs":
+        item = { ...step, output: step.output.slice(-2000) };
+        break;
+      case "file":
+        item = { ...step, path: step.path.slice(0, 500), summary: step.summary?.slice(0, 600),
+          error: step.error?.slice(0, 600), diff: step.diff?.slice(0, 40).map(line => ({ ...line, text: line.text.slice(0, 160) })) };
+        break;
     }
-    if (step.kind === "command" && step.output.length > 800) {
-      return { ...step, output: step.output.slice(-800) };
+    let size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes + size > 56_000 && item.kind === "file") {
+      delete item.diff;
+      size = Buffer.byteLength(JSON.stringify(item)) + 1;
     }
-    if (step.kind === "thinking" && step.text.length > 400) {
-      return { ...step, text: step.text.slice(0, 400) + "…" };
-    }
-    return step;
-  });
-  json = JSON.stringify(clone);
-  if (Buffer.byteLength(json, "utf8") <= 58_000) return json;
-
-  // Final safety cap
-  clone.steps = clone.steps.map((step) =>
-    step.kind === "file" ? { ...step, diff: undefined } : step.kind === "command" ? { ...step, output: step.output.slice(-400) } : step,
-  );
-  return JSON.stringify(clone).slice(0, 58_000);
+    if (bytes + size > 56_000) break;
+    bytes += size;
+    clone.steps.unshift(item);
+  }
+  return JSON.stringify(clone);
 }

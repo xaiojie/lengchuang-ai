@@ -14,6 +14,8 @@ const built = await build({
     loader: "ts",
     contents: `
       export { agentRunManager } from "./lib/agent/run-manager";
+      export { GET as streamJob } from "./app/api/sandbox/[id]/stream/route";
+      export { compactSnapshotForDb, reconcileSnapshot } from "./lib/agent/types";
       export { wakeQueue, synchronizeJobs, dispatchNext } from "./lib/runner/gateway";
     `,
   },
@@ -25,6 +27,10 @@ const built = await build({
     {
       name: "queue-test-mocks",
       setup(builder) {
+        builder.onResolve({ filter: /^@\/lib\/platform\/access$/ }, () => ({ path: "access", namespace: "queue-test" }));
+        builder.onLoad({ filter: /^access$/, namespace: "queue-test" }, () => ({
+          contents: "export async function requireThread(db, req, id) { return { thread: { id } } }",
+        }));
         builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "db", namespace: "queue-test" }));
         builder.onResolve({ filter: /^@\/lib\/sandbox\/docker-sandbox$/ }, () => ({ path: "sandbox", namespace: "queue-test" }));
         builder.onLoad({ filter: /^db$/, namespace: "queue-test" }, () => ({
@@ -38,18 +44,20 @@ const built = await build({
   ],
 });
 
-const { agentRunManager, wakeQueue, synchronizeJobs, dispatchNext } = await import(
+const { agentRunManager, compactSnapshotForDb, reconcileSnapshot, streamJob, wakeQueue, synchronizeJobs, dispatchNext } = await import(
   "data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64")
 );
 
 function createMockDb() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`
+    CREATE TABLE project_threads (id TEXT, project_id TEXT);
+    INSERT INTO project_threads VALUES ('p1','p1'),('t2','p1');
     CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, content TEXT);
     CREATE TABLE jobs (
       id TEXT PRIMARY KEY, seq INTEGER, project_id TEXT, thread_id TEXT, message_id TEXT,
       status TEXT, detail TEXT, provider TEXT, model TEXT, reasoning_effort TEXT,
-      started_at TEXT, updated_at TEXT, created_at TEXT
+      started_at TEXT, updated_at TEXT, created_at TEXT, activity_snapshot TEXT
     );
   `);
   let queries = 0;
@@ -89,7 +97,7 @@ function createMockDb() {
 function addJob(db, { id, seq, status, updatedAt = new Date().toISOString() }) {
   db.sqlite.prepare("INSERT INTO messages VALUES (?,?,?)").run(`m-${id}`, "p1", `prompt ${id}`);
   db.sqlite
-    .prepare("INSERT INTO jobs VALUES (?,?,?,?,?,?,NULL,'deepseek','deepseek-flash',NULL,NULL,?,?)")
+    .prepare("INSERT INTO jobs VALUES (?,?,?,?,?,?,NULL,'deepseek','deepseek-flash',NULL,NULL,?,?,NULL)")
     .run(id, seq, "p1", "p1", `m-${id}`, status, updatedAt, updatedAt);
 }
 
@@ -169,4 +177,83 @@ test("a stale running row left by a crashed process does not block the queue", a
   assert.equal(statusOf(db, "next"), "running");
   assert.equal(started.at(-1), "next");
   await finish("next");
+});
+
+
+const interruptedFrame = {
+  version: 2, jobId: "turn", status: "running", phase: "第 24 轮：继续编写与验证…",
+  updatedAt: 1, previewUrl: null,
+  steps: [{ id: "text", kind: "text", status: "running", startedAt: 1, text: "交付完成" }],
+};
+
+test("boot recovery without a browser or a new request settles lost workers once", async () => {
+  const db = createMockDb();
+  globalThis.__queueTestDb = db;
+  const { started, finish } = installFakeExecutor(db);
+  const stale = new Date(Date.now() - 120_000).toISOString();
+  addJob(db, { id: "lost", seq: 1, status: "running", updatedAt: stale });
+  addJob(db, { id: "following", seq: 2, status: "queued" });
+  addJob(db, { id: "stopping", seq: 3, status: "cancelling", updatedAt: stale });
+  db.sqlite.exec("UPDATE jobs SET thread_id='t2' WHERE id='stopping'");
+  await agentRunManager.recoverSandboxQueue();
+  assert.equal(statusOf(db, "lost"), "failed");
+  assert.equal(statusOf(db, "stopping"), "cancelled");
+  assert.deepEqual(started, ["following"]);
+  await agentRunManager.recoverSandboxQueue();
+  await finish("following");
+  assert.deepEqual(started, ["following"]);
+  assert.equal(agentRunManager.getSnapshot("following"), null);
+});
+
+test("recovery leaves another worker's fresh heartbeat and archived tasks alone", async t => {
+  const db = createMockDb();
+  globalThis.__queueTestDb = db;
+  const { started, finish } = installFakeExecutor(db);
+  const previous = process.env.LC_QUEUE_SINCE;
+  process.env.LC_QUEUE_SINCE = new Date(Date.now() - 300_000).toISOString();
+  t.after(() => previous === undefined ? delete process.env.LC_QUEUE_SINCE : process.env.LC_QUEUE_SINCE = previous);
+  addJob(db, { id: "remote", seq: 1, status: "running" });
+  addJob(db, { id: "waiting", seq: 2, status: "queued" });
+  addJob(db, { id: "archived", seq: 3, status: "running", updatedAt: "2020-01-01T00:00:00Z" });
+  addJob(db, { id: "eligible", seq: 4, status: "queued" });
+  db.sqlite.exec("UPDATE jobs SET thread_id='t2' WHERE id IN ('archived','eligible')");
+  await agentRunManager.recoverSandboxQueue();
+  assert.equal(statusOf(db, "remote"), "running");
+  assert.equal(statusOf(db, "waiting"), "queued");
+  assert.equal(statusOf(db, "archived"), "running");
+  assert.deepEqual(started, ["eligible"]);
+  await finish("eligible");
+});
+
+test("SSE reconnect only sends done after a committed terminal state", async () => {
+  const db = createMockDb();
+  globalThis.__queueTestDb = db;
+  addJob(db, { id: "turn", seq: 1, status: "running" });
+  db.sqlite.prepare("UPDATE jobs SET activity_snapshot=? WHERE id='turn'").run(JSON.stringify(interruptedFrame));
+  const reconnect = async () => {
+    const res = await streamJob(new Request("http://localhost/stream?jobId=turn"), { params: Promise.resolve({ id: "p1" }) });
+    assert.equal(res.status, 200);
+    return res.text();
+  };
+  assert.doesNotMatch(await reconnect(), /event: done/);
+  for (const status of ["cancelled", "failed", "ready"]) {
+    db.sqlite.prepare("UPDATE jobs SET status=? WHERE id='turn'").run(status);
+    const body = await reconnect();
+    const snapshot = JSON.parse(body.split("\n")[1].slice(6));
+    assert.equal(snapshot.status, status);
+    assert.doesNotMatch(snapshot.phase, /24/);
+    assert.equal(snapshot.steps[0].status, status === "ready" ? "done" : "interrupted");
+    assert.ok(body.includes(`event: done\ndata: ${JSON.stringify({ status })}`));
+  }
+});
+
+test("large multibyte activity remains valid JSON and preserves the newest output", () => {
+  const steps = Array.from({ length: 100 }, (_, i) => ({
+    ...interruptedFrame.steps[0], id: String(i), text: "测试🚀".repeat(10_000),
+  }));
+  const packed = compactSnapshotForDb({ ...interruptedFrame, steps });
+  assert.ok(Buffer.byteLength(packed) <= 56_000);
+  const decoded = JSON.parse(packed);
+  assert.equal(decoded.steps.at(-1).id, "99");
+  assert.equal(reconcileSnapshot(decoded, "cancelled").steps.at(-1).status, "interrupted");
 });

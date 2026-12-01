@@ -63,7 +63,10 @@ function StepCard({
 
   if (step.kind === "text") {
     if (!step.text.trim()) return null;
-    return <p className="sbx-narration">{step.text}</p>;
+    return <div className="sbx-narration">
+      {step.status !== "done" && <small className="sbx-output-state">{step.status === "interrupted" ? "中断前的部分输出" : "正在生成回复"}</small>}
+      {step.text}
+    </div>;
   }
 
   if (step.kind === "thinking") {
@@ -113,7 +116,7 @@ function StepCard({
             )}
             {step.status === "running" ? (
               <Loader2 size={13} />
-            ) : step.status === "error" ? (
+            ) : step.status === "error" || step.status === "interrupted" ? (
               <XCircle size={13} color="#ef4444" />
             ) : (
               <Check size={13} color="#10b981" />
@@ -151,6 +154,7 @@ function StepCard({
     const statusText =
       step.status === "running"
         ? "执行中…"
+        : step.status === "interrupted" ? "已中断"
         : step.status === "done"
           ? `成功${step.durationMs ? ` · ${(step.durationMs / 1000).toFixed(1)}s` : ""}`
           : `失败 (${step.exitCode ?? 1})`;

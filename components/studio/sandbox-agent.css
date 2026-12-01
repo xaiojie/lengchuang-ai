@@ -1096,3 +1096,5 @@
     max-height: 150px;
   }
 }
+
+.sbx-output-state { display: block; margin-bottom: .45rem; opacity: .78; }

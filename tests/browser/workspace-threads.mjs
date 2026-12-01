@@ -686,3 +686,38 @@ test("sidebar right-click menu renames and deletes projects without reloading an
   await heading(page, "设计作品集").waitFor();
   assert.equal(await page.evaluate(() => window.__lcNoReload), "kept", "renaming from project cards must not reload");
 });
+
+test("stopping a sandbox turn overrides a stale round 24 frame after disconnect and reload", async t => {
+  const { context, projects, messages, threads, calls } = await setup(t);
+  const project = projects[0];
+  const job = {id: randomUUID(), messageId: messages.get(project.id)[0].id, status: "running", ...models[0]};
+  const stale = {version: 2, jobId: job.id, status: "running", phase: "第 24 轮：继续编写与验证…",
+    updatedAt: 10, previewUrl: null, steps: [{id: "text", kind: "text", status: "running", startedAt: 1, text: "交付完成"}]};
+  await context.route(urlPattern => urlPattern.pathname === "/api/projects/" + project.id, route => route.fulfill({
+    json: {project, thread: threads.get(project.id), messages: messages.get(project.id), task: job,
+      tasks: job.status === "running" ? [job] : [],
+      activities: [{jobId: job.id, messageId: job.messageId, status: job.status, v2Activity: stale}]},
+  }));
+  await context.route("**/stream?*", route => route.fulfill({contentType: "text/event-stream",
+    body: "event: snapshot\ndata: " + JSON.stringify({...stale, updatedAt: 20}) + "\n\n"}));
+  await context.route("**/tasks?*", route => {
+    assert.deepEqual(route.request().postDataJSON(), {jobId: job.id, action: "cancel"});
+    job.status = "cancelled";
+    return route.fulfill({json: {ok: true}});
+  });
+  const page = await context.newPage();
+  await page.goto(url(project.id));
+  const dock = page.locator(".ws-run-dock");
+  await dock.getByText(stale.phase).waitFor();
+  await dock.getByRole("button", {name: "停止生成"}).click();
+  const assertStopped = async () => {
+    await dock.getByText("本轮已停止").waitFor();
+    await page.getByText("中断前的部分输出", {exact: true}).waitFor();
+    assert.doesNotMatch(await page.locator(".ws-conversation-turn").last().innerText(), /继续编写与验证|正在生成回复/);
+    assert.equal(await dock.getByRole("button", {name: "停止生成"}).count(), 0);
+  };
+  await assertStopped();
+  await page.reload();
+  await assertStopped();
+  assert.ok(!calls.some(call => call.path.endsWith("/messages")));
+});
