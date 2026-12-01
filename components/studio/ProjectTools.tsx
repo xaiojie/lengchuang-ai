@@ -122,6 +122,7 @@ export function ProjectTools({
   sandboxMode,
   sandboxPreviewUrl,
   onSandboxPreviewUrl,
+  sandboxRefreshKey,
   focusFile,
 }: {
   id: string;
@@ -151,6 +152,7 @@ export function ProjectTools({
   sandboxMode?: boolean;
   sandboxPreviewUrl?: string | null;
   onSandboxPreviewUrl?: (url: string | null) => void;
+  sandboxRefreshKey?: number;
   focusFile?: string | null;
 }) {
   const [review, setReview] = useState<Review | null>(null);
@@ -357,6 +359,7 @@ export function ProjectTools({
                 threadId={threadId}
                 previewUrl={sandboxPreviewUrl ?? null}
                 onUrlChange={(url) => onSandboxPreviewUrl?.(url)}
+                refreshKey={sandboxRefreshKey}
               />
             ) : visible ? (
               <AppFrame html={visible} storageKey={storageKey} backend={visibleBackend} />

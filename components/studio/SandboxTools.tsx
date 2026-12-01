@@ -32,11 +32,14 @@ export function SandboxPreviewPane({
   threadId,
   previewUrl,
   onUrlChange,
+  refreshKey = 0,
 }: {
   projectId: string;
   threadId: string;
   previewUrl: string | null;
   onUrlChange: (url: string | null) => void;
+  /** Incremented by the workspace whenever a run finishes, forcing the iframe to reload. */
+  refreshKey?: number;
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [useProxy, setUseProxy] = useState(() => {
@@ -134,7 +137,7 @@ export function SandboxPreviewPane({
       {activeUrl ? (
         <div className="sbx-iframe-stage" data-viewport={viewport}>
           <iframe
-            key={`${activeUrl}-${nonce}`}
+            key={`${activeUrl}-${nonce}-${refreshKey}`}
             src={activeUrl}
             title="全栈应用实时预览"
             allow="clipboard-read; clipboard-write"

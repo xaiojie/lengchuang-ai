@@ -1,6 +1,6 @@
 import { agentRunManager } from "@/lib/agent/run-manager";
 import { isV2Snapshot } from "@/lib/agent/types";
-import { isLaunchProvider, type Provider, type ReasoningEffort } from "@/lib/models";
+import type { ReasoningEffort } from "@/lib/models";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, withApi } from "@/lib/platform/http";
 
@@ -43,19 +43,15 @@ export function GET(request: Request, { params }: Context) {
 
     if (!row) throw new ApiError(404, "未找到该生成任务。");
 
-    // If queued and sandbox agent is enabled, start execution immediately
-    if (process.env.LC_SANDBOX_AGENT === "1" && row.status === "queued" && !agentRunManager.isRunning(jobId)) {
-      const provider: Provider = isLaunchProvider(row.provider) ? row.provider : "deepseek";
-      agentRunManager.startJob({
-        jobId: row.id,
-        projectId: id,
-        threadId: thread.id,
-        messageId: row.messageId,
-        prompt: row.prompt,
-        provider,
-        model: row.model,
-        reasoningEffort: row.reasoningEffort,
-      });
+    // If queued and sandbox agent is enabled, start immediately ONLY when the thread is idle
+    // (never hijack or abort another active turn on the same thread).
+    if (
+      process.env.LC_SANDBOX_AGENT === "1" &&
+      row.status === "queued" &&
+      !agentRunManager.isRunning(jobId) &&
+      !agentRunManager.isThreadBusy(id, thread.id, jobId)
+    ) {
+      await agentRunManager.drainNextQueued(id, thread.id);
     }
 
     const encoder = new TextEncoder();

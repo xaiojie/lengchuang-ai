@@ -72,11 +72,27 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
   await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
     .bind(id, projectId, threadId, turn.prompt, turn.requestId, at).run();
   const goal = await readThreadGoal(tx, projectId, threadId, true);
-  // In Sandbox Agent v2 mode, mark as 'running' immediately so any remote legacy scheduler sharing MySQL never hijacks or flips it to waiting_key.
+  // In Sandbox Agent v2 mode, enforce strict per-thread FIFO serial execution:
+  // start immediately when the thread is idle, otherwise enqueue cleanly without aborting the active run.
   const isSandbox = process.env.LC_SANDBOX_AGENT === "1";
-  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,started_at,provider,model,reasoning_effort,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-    .bind(jobId, projectId, threadId, id, isSandbox ? "running" : "queued", isSandbox ? at : null, selected.provider, selected.model, selected.reasoningEffort ?? null, JSON.stringify(goal), at, at).run();
-  return { jobId, messageId: id };
+  let shouldQueue = !isSandbox;
+  if (isSandbox) {
+    const busyRow = await tx
+      .prepare(
+        `SELECT id FROM jobs
+          WHERE project_id=? AND COALESCE(thread_id,project_id)=?
+            AND status IN ('running','cancelling')
+          LIMIT 1 FOR UPDATE`,
+      )
+      .bind(projectId, threadId)
+      .first<{ id: string }>();
+    shouldQueue = Boolean(busyRow) || agentRunManager.isThreadBusy(projectId, threadId);
+  }
+  const initialStatus = shouldQueue ? "queued" : "running";
+  const initialDetail = isSandbox && shouldQueue ? "排队等待中，上一轮完成后将自动开始" : null;
+  await tx.prepare("INSERT INTO jobs(id,project_id,thread_id,message_id,status,detail,started_at,provider,model,reasoning_effort,goal_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .bind(jobId, projectId, threadId, id, initialStatus, initialDetail, shouldQueue ? null : at, selected.provider, selected.model, selected.reasoningEffort ?? null, JSON.stringify(goal), at, at).run();
+  return { jobId, messageId: id, queued: shouldQueue };
 }
 
 export async function createProject(db: PlatformDatabase, request: Request) {
@@ -111,7 +127,9 @@ export async function createProject(db: PlatformDatabase, request: Request) {
       .bind(id, owner.id, turn.requestId, title, selected.provider, selected.model, selected.reasoningEffort ?? null, at, at).run();
     await ensureDefaultThread(tx, id);
     const saved = await saveTurn(tx, id, id, turn, selected, at);
-    sandboxStart = { jobId: saved.jobId, projectId: id, threadId: id, messageId: saved.messageId, selected };
+    if (!saved.queued) {
+      sandboxStart = { jobId: saved.jobId, projectId: id, threadId: id, messageId: saved.messageId, selected };
+    }
     if (!turn.title) autoTitleSeed = { id, title, selected };
     return { id, title, updatedAt: at, ...selected };
   });
@@ -271,7 +289,9 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
         const created = await saveTurn(tx, id, thread.id, turn, selected, at);
         submittedTaskId = created.jobId;
-        startParams = { jobId: created.jobId, projectId: id, threadId: thread.id, messageId: created.messageId, prompt: turn.prompt, selected };
+        if (!created.queued) {
+          startParams = { jobId: created.jobId, projectId: id, threadId: thread.id, messageId: created.messageId, prompt: turn.prompt, selected };
+        }
         await tx.prepare("UPDATE project_threads SET provider=?,model=?,reasoning_effort=?,updated_at=? WHERE id=? AND project_id=?")
           .bind(selected.provider, selected.model, selected.reasoningEffort ?? null, at, thread.id, id).run();
         if (thread.id === id) {

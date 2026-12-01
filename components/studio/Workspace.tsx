@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowRight,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   CircleUserRound,
@@ -13,14 +14,17 @@ import {
   FolderGit2,
   Gamepad2,
   Globe,
+  ListPlus,
   MessageCircle,
   Monitor,
   Pencil,
   Plus,
   Search,
   Sparkles,
+  Square,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
 import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
@@ -332,10 +336,31 @@ export function Workspace({
   const versionNumbers = useMemo(() => new Map(versions?.versions.map((item, i) => [item.id, versions.versions.length - i])), [versions]);
   const pending = tasks.some(working);
   const foreground = tasks.find(task => task.status === "running") ?? tasks.find(working);
-  const handleStreamDone = useCallback(() => {
+  const runningTask = tasks.find(task => task.status === "running" || task.status === "cancelling");
+  const queuedTasks = useMemo(() => tasks.filter(task => task.status === "queued"), [tasks]);
+  const queuedCount = queuedTasks.length;
+  const [sandboxRefreshKey, setSandboxRefreshKey] = useState(0);
+  const [justFinished, setJustFinished] = useState<{ scope: string; status: string } | null>(null);
+  const followUpRefresh = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (followUpRefresh.current) clearTimeout(followUpRefresh.current); }, []);
+  const handleStreamDone = useCallback((info?: { status?: string }) => {
     void refreshDetail();
     void loadVersions();
-  }, [refreshDetail, loadVersions]);
+    const finalStatus = info?.status ?? "ready";
+    if (["ready", "failed", "cancelled"].includes(finalStatus)) {
+      setSandboxRefreshKey(v => v + 1);
+      setJustFinished({ scope, status: finalStatus });
+    }
+    // The server promotes the next queued turn right after the finished run settles; poll once
+    // more so the newly running job is picked up and streamed without a manual reload.
+    if (followUpRefresh.current) clearTimeout(followUpRefresh.current);
+    followUpRefresh.current = setTimeout(() => {
+      void refreshDetail();
+      if (queuedCount > 0) {
+        followUpRefresh.current = setTimeout(() => void refreshDetail(), 1500);
+      }
+    }, 700);
+  }, [refreshDetail, loadVersions, scope, queuedCount]);
   const handleStreamPreview = useCallback((url: string) => {
     setSandboxPreviewUrl(url);
     if (typeof window !== "undefined" && window.matchMedia("(min-width: 960px)").matches) {
@@ -475,6 +500,7 @@ export function Workspace({
       }
       const d = await api<Detail>(root + "/messages" + query, data);
       followLog.current = true;
+      setJustFinished(null);
       accept(d);
       setPrompt(""); setChoice(""); setPreviousRequest("");
     } catch (ex) {
@@ -528,7 +554,8 @@ export function Workspace({
           setPrompt(e.target.value);
           setSendError("");
         }}
-        placeholder={projectId ? "接下来，想怎么改？" : "例如，帮我做一个记账工具"}
+        placeholder={!projectId ? "例如，帮我做一个记账工具"
+          : runningTask ? "当前任务执行中，发送后将自动加入队列顺序执行…" : "接下来，想怎么改？"}
         maxLength={8000}
       />
       {sendError && (
@@ -553,18 +580,88 @@ export function Workspace({
           </button>
         )}
         <ModelPicker disabled={sending} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
-        <button
-          className="ws-submit"
-          type="submit"
-          disabled={!prompt.trim() || sending}
-          aria-label={projectId ? "发送" : "开始创作"}
-          title={projectId ? "发送" : "开始创作"}
-        >
-          <ArrowUp size={19} />
-        </button>
+        {projectId && runningTask ? (
+          <button
+            className="ws-submit ws-submit-queue"
+            type="submit"
+            disabled={!prompt.trim() || sending}
+            aria-label="加入队列"
+            title="当前任务完成后自动执行"
+          >
+            <ListPlus size={16} /> 加入队列
+          </button>
+        ) : (
+          <button
+            className="ws-submit"
+            type="submit"
+            disabled={!prompt.trim() || sending}
+            aria-label={projectId ? "发送" : "开始创作"}
+            title={projectId ? "发送" : "开始创作"}
+          >
+            <ArrowUp size={19} />
+          </button>
+        )}
       </div>
     </form>
   );
+  const promptOf = (task: { prompt?: string; messageId?: string }) =>
+    task.prompt ?? detail?.messages.find(m => m.id === task.messageId)?.content ?? "";
+  const finishedNotice = !runningTask && !queuedCount && justFinished && justFinished.scope === scope ? justFinished : null;
+  const statusDock = projectId && (runningTask || queuedCount > 0 || finishedNotice) ? (
+    <div className="ws-run-dock" role="status" aria-live="polite">
+      {runningTask && (
+        <div className="ws-run-row is-running">
+          <span className="ws-run-pulse" aria-hidden="true" />
+          <span className="ws-run-text">
+            <strong>{runningTask.status === "cancelling" ? "正在停止" : "执行中"}</strong>
+            <span>{activeV2Snapshot?.phase ?? taskLabel(runningTask)}</span>
+          </span>
+          <button
+            type="button"
+            className="ws-run-stop"
+            disabled={runningTask.status === "cancelling" || taskBusy.includes(runningTask.id)}
+            onClick={() => void taskAction(runningTask.id, "cancel")}
+          >
+            <Square size={12} /> 停止生成
+          </button>
+        </div>
+      )}
+      {queuedTasks.map((task, index) => (
+        <div className="ws-run-row is-queued" key={task.id}>
+          <span className="ws-run-badge">排队 #{index + 1}</span>
+          <span className="ws-run-prompt" title={promptOf(task)}>{promptOf(task) || "等待执行的需求"}</span>
+          <button
+            type="button"
+            className="ws-run-cancel"
+            disabled={taskBusy.includes(task.id)}
+            onClick={() => void taskAction(task.id, "cancel")}
+            aria-label="取消排队"
+          >
+            <X size={12} /> 取消
+          </button>
+        </div>
+      ))}
+      {finishedNotice && (
+        <div className={"ws-run-row " + (finishedNotice.status === "ready" ? "is-done" : "is-ended")}>
+          <CheckCircle2 size={15} aria-hidden="true" />
+          <span className="ws-run-text">
+            <strong>
+              {finishedNotice.status === "ready" ? "本轮已完成" : finishedNotice.status === "cancelled" ? "本轮已停止" : "本轮未完成"}
+            </strong>
+            <span>{finishedNotice.status === "ready" ? "右侧预览已自动刷新" : "可以继续补充需求重试"}</span>
+          </span>
+          {finishedNotice.status === "ready" && (
+            <button type="button" className="ws-run-open" onClick={() => { setPreviewVersion(null); selectTool("preview"); }}>
+              打开预览
+            </button>
+          )}
+          <button type="button" className="ws-run-cancel" aria-label="关闭提示" onClick={() => setJustFinished(null)}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
   return (
     <main
       className={"ws-app" + (collapsed ? " is-collapsed" : "")}
@@ -852,6 +949,7 @@ export function Workspace({
                   </AccountLink>
                 )}
                 {progress && !activeV2Snapshot && !progress.v2Activity && <CurrentProgress task={progress} reveal={() => revealProgress(progress.id)}/>}
+                {statusDock}
                 {composer}
               </div>
             </section>
@@ -882,6 +980,7 @@ export function Workspace({
               sandboxMode={isSandboxProject}
               sandboxPreviewUrl={effectiveSandboxUrl}
               onSandboxPreviewUrl={setSandboxPreviewUrl}
+              sandboxRefreshKey={sandboxRefreshKey}
               focusFile={focusFile}
             />
           </div>

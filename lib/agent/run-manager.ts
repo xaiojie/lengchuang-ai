@@ -172,6 +172,96 @@ class AgentRunManager {
     return Boolean(run && !run.done);
   }
 
+  isThreadBusy(projectId: string, threadId: string, excludeJobId?: string): boolean {
+    for (const existing of this.runs.values()) {
+      if (
+        !existing.done &&
+        existing.projectId === projectId &&
+        existing.threadId === threadId &&
+        existing.jobId !== excludeJobId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async drainNextQueued(projectId: string, threadId: string): Promise<boolean> {
+    if (process.env.LC_SANDBOX_AGENT !== "1") return false;
+    if (this.isThreadBusy(projectId, threadId)) return false;
+    const db = getDb();
+    try {
+      const nextJob = await db.transaction(async (tx) => {
+        const busy = await tx
+          .prepare(
+            `SELECT id, updated_at AS updatedAt FROM jobs
+              WHERE project_id=? AND COALESCE(thread_id,project_id)=?
+                AND status IN ('running','cancelling')
+              LIMIT 1 FOR UPDATE`,
+          )
+          .bind(projectId, threadId)
+          .first<{ id: string; updatedAt: string | null }>();
+        // A DB row left "running" by a crashed process (not alive in memory and silent past the
+        // 10-minute wall-clock cap) must not block the queue forever.
+        if (busy) {
+          const stale =
+            !this.isRunning(busy.id) &&
+            Date.now() - Date.parse(busy.updatedAt || "") > 11 * 60_000;
+          if (!stale) return null;
+          await tx
+            .prepare("UPDATE jobs SET status='failed', detail=?, updated_at=? WHERE id=?")
+            .bind("任务因服务重启中断，已自动结束。", new Date().toISOString(), busy.id)
+            .run();
+        }
+
+        const queued = await tx
+          .prepare(
+            `SELECT j.id, j.message_id AS messageId, j.provider, j.model,
+                    j.reasoning_effort AS reasoningEffort, m.content AS prompt
+               FROM jobs j
+               JOIN messages m ON m.id = j.message_id AND m.project_id = j.project_id
+              WHERE j.project_id = ? AND COALESCE(j.thread_id, j.project_id) = ?
+                AND j.status = 'queued'
+              ORDER BY j.seq ASC
+              LIMIT 1 FOR UPDATE`,
+          )
+          .bind(projectId, threadId)
+          .first<{
+            id: string;
+            messageId: string;
+            provider: string;
+            model: string;
+            reasoningEffort: ReasoningEffort | null;
+            prompt: string;
+          }>();
+        if (!queued) return null;
+
+        const nowIso = new Date().toISOString();
+        await tx
+          .prepare("UPDATE jobs SET status='running', detail=NULL, started_at=COALESCE(started_at,?), updated_at=? WHERE id=?")
+          .bind(nowIso, nowIso, queued.id)
+          .run();
+        return queued;
+      });
+
+      if (!nextJob) return false;
+      const provider: Provider = isLaunchProvider(nextJob.provider) ? nextJob.provider : "deepseek";
+      this.startJob({
+        jobId: nextJob.id,
+        projectId,
+        threadId,
+        messageId: nextJob.messageId,
+        prompt: nextJob.prompt,
+        provider,
+        model: nextJob.model,
+        reasoningEffort: nextJob.reasoningEffort,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   subscribe(jobId: string, listener: Listener): () => void {
     const run = this.runs.get(jobId);
     if (!run) return () => {};
@@ -226,14 +316,11 @@ class AgentRunManager {
       return;
     }
 
-    // Strict per-workspace concurrency lock: abort any earlier active job on the same thread
-    // so two agents NEVER overwrite each other's files or hold duplicate upstream concurrency slots!
-    let cancelledPrev = false;
-    for (const existing of this.runs.values()) {
-      if (!existing.done && existing.projectId === params.projectId && existing.threadId === params.threadId && existing.jobId !== params.jobId) {
-        existing.controller.abort();
-        cancelledPrev = true;
-      }
+    // Strict per-thread FIFO queue: NEVER abort an earlier active job on the same thread!
+    // If another job is currently running, keep this job queued in MySQL; drainNextQueued()
+    // will automatically pick it up in FIFO order as soon as the active run finishes.
+    if (this.isThreadBusy(params.projectId, params.threadId, params.jobId)) {
+      return;
     }
 
     const controller = new AbortController();
@@ -254,7 +341,7 @@ class AgentRunManager {
         version: 2,
         jobId: params.jobId,
         status: "running",
-        phase: cancelledPrev ? "已停止上一轮未结束任务，正在启动新一轮…" : "正在启动全栈 Docker 沙箱…",
+        phase: "正在启动全栈 Docker 沙箱…",
         previewUrl: null,
         steps: [],
         updatedAt: Date.now(),
@@ -263,18 +350,18 @@ class AgentRunManager {
     this.runs.set(params.jobId, run);
 
     void (async () => {
-      // Give cancelled upstream stream a short breath so Moonshot/DeepSeek releases its concurrency slot
-      if (cancelledPrev) await new Promise((r) => setTimeout(r, 1200));
       await this.executeRun(run, params);
     })().finally(() => {
       clearTimeout(wallTimeout);
       run.done = true;
+      // Automatically promote the next FIFO queued turn on this thread (if any)
+      void this.drainNextQueued(params.projectId, params.threadId);
       // Keep finished run in memory briefly so late SSE reconnects get final state cleanly
       setTimeout(() => {
         if (this.runs.get(params.jobId) === run && run.listeners.size === 0) {
           this.runs.delete(params.jobId);
         }
-      }, 5 * 60_000);
+      }, 5 * 60_000).unref?.();
     });
   }
 

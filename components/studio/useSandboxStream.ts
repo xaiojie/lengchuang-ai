@@ -13,7 +13,7 @@ export function useSandboxStream({
   projectId: string | undefined;
   threadId: string;
   activeJobId: string | undefined;
-  onDone: () => void;
+  onDone: (info?: { status?: string }) => void;
   onPreviewUrl?: (url: string) => void;
 }) {
   const [snapshots, setSnapshots] = useState<Record<string, AgentRunSnapshot>>({});
@@ -41,9 +41,15 @@ export function useSandboxStream({
       }
     });
 
-    source.addEventListener("done", () => {
+    source.addEventListener("done", (event) => {
       source.close();
-      callbacksRef.current.onDone();
+      let status: string | undefined;
+      try {
+        status = (JSON.parse((event as MessageEvent<string>).data) as { status?: string }).status;
+      } catch {
+        // ignore malformed frame
+      }
+      callbacksRef.current.onDone({ status });
     });
 
     return () => {

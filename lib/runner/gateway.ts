@@ -284,6 +284,8 @@ async function reconcileJob(db: PlatformDatabase, job: Job) {
 }
 
 export async function synchronizeJobs(db: PlatformDatabase, threadId?: string) {
+  // Sandbox Agent v2 owns every job in this mode; the legacy runner must never adopt them.
+  if (process.env.LC_SANDBOX_AGENT === "1") return;
   const active = await db
     .prepare(
       `SELECT ${jobFields} FROM jobs j WHERE j.created_at>=?
@@ -306,6 +308,7 @@ const inProgress = new Set<string>();
 const dispatching = new Set<string>();
 const pumps = new WeakMap<PlatformDatabase, { again: boolean }>();
 export function wakeQueue(db: PlatformDatabase) {
+  if (process.env.LC_SANDBOX_AGENT === "1") return;
   const config = instance("00000000-0000-4000-8000-000000000000");
   if (!config) return;
   const existing = pumps.get(db);
@@ -345,6 +348,7 @@ export function wakeQueue(db: PlatformDatabase) {
 }
 
 export async function dispatchNext(db: PlatformDatabase, projectId: string, threadId = projectId) {
+  if (process.env.LC_SANDBOX_AGENT === "1") return { state: "sandbox", canLaunch: false };
   if (!instance(threadId)) return { state: "unconfigured", canLaunch: false };
   wakeQueue(db);
   if (!process.env.LC_QUEUE_SINCE) await synchronizeJobs(db, threadId);
