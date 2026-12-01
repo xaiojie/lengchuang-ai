@@ -2,6 +2,7 @@ import { Provide, Scope, ScopeEnum, Destroy } from '@midwayjs/core';
 import { CoolCommException } from '@cool-midway/core';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as mysql from 'mysql2/promise';
+import { mysqlAuthOptions } from '../../../comm/mysql-auth';
 
 export type MembershipTier = 'free' | 'vip' | 'pro';
 const TIER_RANK: Record<MembershipTier, number> = { free: 0, vip: 1, pro: 2 };
@@ -95,6 +96,7 @@ export class LengchuangBusinessDbService {
     const url = process.env.LC_BUSINESS_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
     if (url && !process.env.LC_BUSINESS_DB_HOST) {
       this.pool = mysql.createPool({
+        ...mysqlAuthOptions(),
         uri: url,
         waitForConnections: true,
         connectionLimit: 10,
@@ -103,6 +105,7 @@ export class LengchuangBusinessDbService {
       return this.pool;
     }
     this.pool = mysql.createPool({
+      ...mysqlAuthOptions(),
       host: process.env.LC_BUSINESS_DB_HOST || process.env.LC_ADMIN_DB_HOST || '127.0.0.1',
       port: Number(process.env.LC_BUSINESS_DB_PORT || process.env.LC_ADMIN_DB_PORT || 3306),
       user: process.env.LC_BUSINESS_DB_USER || process.env.LC_ADMIN_DB_USER || 'root',

@@ -15,4 +15,4 @@ class LengchuangApi extends BaseService {
 }
 
 export const lcApi = new LengchuangApi();
-export default lcApi;
+export default LengchuangApi;

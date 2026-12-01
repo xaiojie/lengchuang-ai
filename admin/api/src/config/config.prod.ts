@@ -2,6 +2,7 @@ import { CoolConfig } from '@cool-midway/core';
 import { MidwayConfig } from '@midwayjs/core';
 import { entities } from '../entities';
 import { TenantSubscriber } from '../modules/base/db/tenant';
+import { mysqlAuthOptions } from '../comm/mysql-auth';
 
 /**
  * 生产环境配置：从环境变量读取独立的 lengchuang_cool_admin 库配置
@@ -19,6 +20,7 @@ export default {
         synchronize: false,
         logging: false,
         charset: 'utf8mb4',
+        extra: mysqlAuthOptions(),
         cache: true,
         entities,
         subscribers: [TenantSubscriber],

@@ -22,10 +22,8 @@ WHERE NOT EXISTS (
   SELECT 1 FROM base_sys_menu m WHERE m.parentId IS NULL AND m.name = dirs.name AND m.type = 0
 );
 
--- 3. Register child views (type = 1)
-INSERT INTO base_sys_menu (parentId, name, router, perms, type, icon, orderNum, viewPath, keepAlive, isShow, createTime, updateTime)
-SELECT p.id, items.name, items.router, items.perms, 1, items.icon, items.orderNum, items.viewPath, 1, 1, NOW(), NOW()
-FROM (
+-- Share the desired routes between new installations and in-place upgrades.
+CREATE TEMPORARY TABLE lc_menu_items AS
   SELECT '模型与计费中心' AS dirName, '供应商与密钥' AS name, '/lengchuang/providers' AS router,
          'lengchuang:providers:list,lengchuang:providers:save,lengchuang:providers:delete,lengchuang:providers:test' AS perms,
          'icon-key' AS icon, 10 AS orderNum, 'modules/lengchuang/views/providers.vue' AS viewPath
@@ -64,11 +62,24 @@ FROM (
          'icon-data', 50, 'modules/lengchuang/views/usage.vue'
   UNION ALL SELECT '用户与平台运维', '沙箱容器运维', '/lengchuang/sandboxes',
          'lengchuang:sandboxes:list,lengchuang:sandboxes:action',
-         'icon-box', 60, 'modules/lengchuang/views/sandboxes.vue'
-) AS items
+         'icon-box', 60, 'modules/lengchuang/views/sandboxes.vue';
+
+UPDATE base_sys_menu m
+JOIN lc_menu_items items ON m.router=items.router AND m.viewPath=items.viewPath
+JOIN base_sys_menu p ON p.name=items.dirName AND p.parentId IS NULL AND p.type=0
+SET m.parentId=p.id, m.name=items.name, m.orderNum=items.orderNum, m.perms=items.perms, m.icon=items.icon, m.updateTime=NOW()
+WHERE m.type=1 AND m.parentId<>p.id;
+
+-- 3. Register child views (type = 1)
+INSERT INTO base_sys_menu (parentId, name, router, perms, type, icon, orderNum, viewPath, keepAlive, isShow, createTime, updateTime)
+SELECT p.id, items.name, items.router, items.perms, 1, items.icon, items.orderNum, items.viewPath, 1, 1, NOW(), NOW()
+FROM lc_menu_items AS items
 JOIN base_sys_menu p ON p.name = items.dirName AND p.parentId IS NULL AND p.type = 0
 WHERE NOT EXISTS (
   SELECT 1 FROM base_sys_menu existing WHERE existing.router = items.router AND existing.type = 1
 );
 
+UPDATE base_sys_menu m LEFT JOIN base_sys_menu child ON child.parentId=m.id
+SET m.isShow=0 WHERE m.router='/lengchuang' AND m.type=0 AND child.id IS NULL;
+DROP TEMPORARY TABLE lc_menu_items;
 COMMIT;

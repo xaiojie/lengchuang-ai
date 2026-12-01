@@ -38,7 +38,9 @@ yarn-error.log*
 /admin/api/src/index.ts
 /admin/api/src/entities.ts
 /admin/web/dist/
-/admin/web/build/cool/
+/admin/web/build/cool/*
+# Offline production builds need the framework's API definitions.
+!/admin/web/build/cool/eps.json
 
 # Checkout-local tool state
 /.wrangler/
