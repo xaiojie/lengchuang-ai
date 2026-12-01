@@ -98,16 +98,31 @@ export async function proxyToContainer(params: {
   const hasBody = !["GET", "HEAD"].includes(request.method.toUpperCase());
   const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(targetUrl, {
-      method: request.method,
-      headers: forwardHeaders,
-      body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
-      redirect: "manual",
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch {
+  let upstream: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      upstream = await fetch(targetUrl, {
+        method: request.method,
+        headers: forwardHeaders,
+        body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+      break;
+    } catch {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      }
+    }
+  }
+  if (!upstream) {
+    const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
+    if (acceptsHtml && request.method.toUpperCase() === "GET") {
+      return new Response(
+        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>正在唤醒预览服务</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;"><div style="text-align:center;padding:24px;"><p style="font-size:15px;margin:0 0 8px;">应用预览服务正在唤醒，2 秒后自动刷新…</p><button onclick="location.reload()" style="padding:6px 14px;border-radius:8px;border:1px solid #475569;background:transparent;color:#e2e8f0;cursor:pointer;">立即重试</button></div></body></html>`,
+        { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+      );
+    }
     return new Response("应用容器正在唤醒或暂不可用，请稍后刷新重试。", {
       status: 502,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },

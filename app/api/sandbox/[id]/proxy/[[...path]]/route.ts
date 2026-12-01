@@ -33,7 +33,8 @@ async function handleProxy(request: Request, context: Context) {
       }
     }
 
-    const info = currentStatus.status === "running" && currentStatus.previewUrl
+    const isRootEntry = path.length === 0;
+    const info = !isRootEntry && currentStatus.status === "running" && currentStatus.previewUrl
       ? currentStatus
       : await sandboxManager.ensure(wsKey, seedFiles);
 

@@ -313,14 +313,35 @@ class DockerSandboxManager implements SandboxProvider {
     if (state === "running") {
       const port = await getMappedPort(containerName, 5173);
       if (port) {
-        return {
-          workspaceKey,
-          containerName,
-          status: "running",
-          port,
-          previewUrl: `http://127.0.0.1:${port}`,
-          lastActiveAt: this.lastActivity.get(containerName),
-        };
+        const alive = await waitForHttp(`http://127.0.0.1:${port}/`, 3000);
+        if (alive) {
+          return {
+            workspaceKey,
+            containerName,
+            status: "running",
+            port,
+            previewUrl: `http://127.0.0.1:${port}`,
+            lastActiveAt: this.lastActivity.get(containerName),
+          };
+        }
+        // Container is running but Vite dev server died/froze; auto-restart once to self-heal
+        try {
+          await dockerRun(["restart", "-t", "3", containerName], 15_000);
+          const restartedPort = await getMappedPort(containerName, 5173);
+          if (restartedPort && (await waitForHttp(`http://127.0.0.1:${restartedPort}/`, 15_000))) {
+            this.touch(containerName);
+            return {
+              workspaceKey,
+              containerName,
+              status: "running",
+              port: restartedPort,
+              previewUrl: `http://127.0.0.1:${restartedPort}`,
+              lastActiveAt: this.lastActivity.get(containerName),
+            };
+          }
+        } catch {
+          // fall through to recreate container cleanly
+        }
       }
       await dockerRun(["rm", "-f", containerName], 10_000).catch(() => {});
       state = "";
