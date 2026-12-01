@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpRight, Sparkles, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ExternalLink, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { showcaseCases, type ShowcaseCase } from "./gallery-data";
 import "./gallery.css";
@@ -77,11 +77,13 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
   return (
     <section id="cases" className="mk-cases" aria-labelledby="mk-cases-title">
       <div className="mk-container">
-        <div className="mk-chapter mk-cases__chapter">
-          <span lang="en">02 / MADE WITH LENGCHUANG</span>
-          <span>应用创作示例</span>
+        <div className="mk-eyebrow mk-cases__eyebrow" data-reveal="">
+          <Sparkles size={12} aria-hidden="true" />
+          <span lang="en">SHOWCASE</span>
+          <i aria-hidden="true">·</i>
+          <span>真实可运行案例</span>
         </div>
-        <div className="mk-cases__intro">
+        <div className="mk-cases__intro" data-reveal="">
           <h2 className="mk-heading mk-cases__title" id="mk-cases-title">
             看看大家用一句话<br /><span>做出了什么</span>
           </h2>
@@ -126,6 +128,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={item.image} alt="" width={1040} height={650} loading="lazy" decoding="async" />
                 <span className="mk-cases__badge">{item.category}</span>
+                {item.isLive && <span className="mk-cases__live">在线可体验</span>}
                 <span className="mk-cases__open"><ArrowUpRight size={16} aria-hidden="true" /></span>
               </span>
               <span className="mk-cases__body">
@@ -178,6 +181,17 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
                   <span><Sparkles size={12} aria-hidden="true" /> 一句话需求示例</span>
                   <blockquote>“{selected.prompt}”</blockquote>
                 </div>
+                {selected.previewUrl && (
+                  <a
+                    href={selected.previewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mk-case-dialog__live-link"
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    打开公网在线预览
+                  </a>
+                )}
               </div>
               <button className="mk-case-dialog__choose" type="button" disabled={disabled}
                 onClick={() => {

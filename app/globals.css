@@ -39,3 +39,95 @@ img { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+
+/* === Custom Prism Scrollbars (Viewport + Modals + Inner Containers) === */
+:root {
+  --sb-track: transparent;
+  --sb-thumb: rgb(99 102 241 / 24%);
+  --sb-thumb-hover: rgb(99 102 241 / 52%);
+  --sb-thumb-active: rgb(79 70 229 / 76%);
+}
+
+html[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sb-track: transparent;
+  --sb-thumb: rgb(148 163 214 / 26%);
+  --sb-thumb-hover: rgb(139 92 246 / 58%);
+  --sb-thumb-active: rgb(45 212 191 / 72%);
+}
+
+html[data-theme="dark"] {
+  background: #0d1122;
+}
+
+/* Firefox thin scrollbar fallback */
+html,
+body,
+dialog,
+dialog *,
+textarea,
+pre,
+.ws-pricing-sheet,
+.mk-case-dialog,
+.ws-dialog {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
+/* Main viewport & general containers (Chrome / Edge / Safari) */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--sb-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background-color 180ms ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--sb-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--sb-thumb-active);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Even slimmer floating pill scrollbar inside dialogs, modals & inputs */
+dialog::-webkit-scrollbar,
+dialog *::-webkit-scrollbar,
+textarea::-webkit-scrollbar,
+pre::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+dialog::-webkit-scrollbar-thumb,
+dialog *::-webkit-scrollbar-thumb,
+textarea::-webkit-scrollbar-thumb,
+pre::-webkit-scrollbar-thumb {
+  background-color: var(--sb-thumb);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+dialog::-webkit-scrollbar-thumb:hover,
+dialog *::-webkit-scrollbar-thumb:hover,
+textarea::-webkit-scrollbar-thumb:hover,
+pre::-webkit-scrollbar-thumb:hover {
+  background-color: var(--sb-thumb-hover);
+}

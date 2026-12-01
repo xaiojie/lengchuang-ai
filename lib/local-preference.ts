@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 const changed = "lc:preference";
 const fallbackValues = new Map<string, string>();
@@ -43,5 +43,9 @@ export function useBrandTheme() {
   const [saved, setTheme] = usePreference("lc-studio-theme", "light");
   const systemDark = useSyncExternalStore(watchSystemTheme, () => window.matchMedia(darkQuery).matches, () => false);
   const theme = saved === "system" || saved === "dark" ? saved : "light";
-  return { theme, dark: theme === "dark" || (theme === "system" && systemDark), setTheme } as const;
+  const dark = theme === "dark" || (theme === "system" && systemDark);
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  }, [dark]);
+  return { theme, dark, setTheme } as const;
 }

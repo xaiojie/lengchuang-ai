@@ -5,9 +5,61 @@ export type ShowcaseCase = {
   summary: string;
   prompt: string;
   image: string;
+  previewUrl?: string;
+  isLive?: boolean;
 };
 
 export const showcaseCases: ShowcaseCase[] = [
+  {
+    id: "jianxu-atelier",
+    title: "间序 JIANXU · 室内与品牌设计工作室",
+    category: "品牌网站",
+    summary: "极简建筑美学官网，涵盖精选作品集筛选、项目详情弹窗、设计服务流程展示与在线预约咨询表单。",
+    prompt: "给一家室内与品牌设计工作室做极简高级的官网，包含精选作品集筛选、项目详情弹窗、服务流程介绍与在线预约表单。",
+    image: "/cases/jianxu-atelier.jpg",
+    previewUrl: "/p/45018fa3-6a09-4c56-befe-1f7cc8949c79",
+    isLive: true,
+  },
+  {
+    id: "qingzhou-studio",
+    title: "轻舟 · 项目报价与收款管理工作台",
+    category: "数据工具",
+    summary: "面向独立开发者与设计工作室的全栈经营台，包含回款趋势图、分期里程碑跟踪与可打印报价单生成器。",
+    prompt: "为独立开发者和设计工作室做一个极简现代风的「轻舟 · 项目报价与收款管理工作台」，包含经营概览趋势图、客户项目与分期里程碑管理以及交互式报价单生成器，通过 Express + SQLite 持久化保存。",
+    image: "/cases/qingzhou-studio.jpg",
+    previewUrl: "/p/4004f201-3f41-4bce-a1ef-d6bb72fbb84f",
+    isLive: true,
+  },
+  {
+    id: "soundfield-mixer",
+    title: "声境 SOUNDFIELD · 拟物氛围混音台",
+    category: "互动游戏",
+    summary: "参考硬件美学的交互混音台，内置 Canvas 实时声学画布、6 轨纯 Web Audio 白噪音合成、番茄钟与持久化配方库。",
+    prompt: "做一个极具工业设计美学的交互创意全栈应用「声境 SOUNDFIELD · 拟物氛围音景与专注混音台」，内置实时声学画布、6 轨纯 Web Audio 白噪音混音、番茄钟和 SQLite 配方库。",
+    image: "/cases/soundfield-mixer.jpg",
+    previewUrl: "/p/52054512-07d1-46c8-95dc-1be67ea47942",
+    isLive: true,
+  },
+  {
+    id: "maixu-bakery",
+    title: "麦序 MAIXU · 社区烘焙店收银台",
+    category: "零售",
+    summary: "社区烘焙店全栈门店收银系统，支持商品分类点单、实时锯齿收银小票、数据库事务扣减库存与今日流水撤单对账。",
+    prompt: "为一家社区烘焙店开发中文商业收银系统「麦序」，使用 React + Express + SQLite，左侧分类陈列商品与余量，右侧实时收银小票，打通收银开单、事务扣减库存与今日流水撤单对账。",
+    image: "/cases/maixu-bakery.jpg",
+    previewUrl: "/p/3ede2ec9-ae9d-4cc3-8348-5a423060ea57",
+    isLive: true,
+  },
+  {
+    id: "supply-chain-erp",
+    title: "棱创供应链云 · 进销存与多仓订单平台",
+    category: "电商",
+    summary: "B2B 商业级进销存与 ERP 平台，包含总库存货值与采购销售趋势看板、低库存预警、多仓调拨与出入库单审核。",
+    prompt: "开发商业级「B2B 供应链进销存与多仓订单管理平台」，包含供应链看板、商品与多仓库存、采购与销售订单审核、仓库设置四大模块，使用 Express + SQLite 事务保障库存扣减准确。",
+    image: "/cases/supply-chain-erp.jpg",
+    previewUrl: "/p/744ae729-f7ac-425f-a011-7901eb5402c7",
+    isLive: true,
+  },
   {
     id: "headphones",
     title: "声形耳机配置器",

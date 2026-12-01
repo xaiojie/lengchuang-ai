@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { encodeShortUuid } from "@/lib/short-id";
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
@@ -55,18 +57,18 @@ const quickPrompts = [
   },
 ] as const;
 
-function Brand() {
+export function Brand() {
   return (
-    <a href="/" className="lc-brand" aria-label="棱创AI 首页">
+    <Link href="/" className="lc-brand" aria-label="棱创AI 首页">
       <BrandMark className="lc-brand-mark" />
       <span>
         棱创<span className="lc-brand-ai">AI</span>
       </span>
-    </a>
+    </Link>
   );
 }
 
-function Header({
+export function SiteHeader({
   user,
   hasDraft,
   onSignedIn,
@@ -75,12 +77,12 @@ function Header({
 }: {
   user: SessionUser | null;
   hasDraft: boolean;
-  onSignedIn: (user: SessionUser) => void;
+  onSignedIn?: (user: SessionUser) => void;
   dark: boolean;
   toggleTheme: () => void;
 }) {
+  const pathname = usePathname() || "/";
   const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<string>("#top");
   const header = useRef<HTMLElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
   const accountLink = {
@@ -88,18 +90,6 @@ function Header({
     onSignedIn: hasDraft ? onSignedIn : undefined,
     onOpen: () => setOpen(false),
   };
-
-  useEffect(() => {
-    const observer = new IntersectionObserver((entries) => {
-      const visible = entries.find(entry => entry.isIntersecting);
-      if (visible) setSection(visible.target.id ? "#" + visible.target.id : "#top");
-    }, { rootMargin: "-14% 0px -69% 0px" });
-    for (const [, anchor] of marketingLinks) {
-      const target = document.querySelector(anchor === "#top" ? ".mk-hero" : anchor);
-      if (target) observer.observe(target);
-    }
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -122,21 +112,28 @@ function Header({
 
   return (
     <header className="mk-header" ref={header}>
-      <a href="#workbench" className="mk-announcement">
+      <Link href="/workbench" className="mk-announcement">
         <span>全栈升级</span>
         <strong>支持 Python / Node.js 后端与云端自动实测</strong>
-        <i>体验咖啡店交互演示</i>
+        <i>体验交互工作台演示</i>
         <ArrowRight size={14} />
-      </a>
+      </Link>
       <div className="mk-navline">
         <Brand />
         <nav id="lc-main-nav" data-open={open} aria-label="主导航">
-          {marketingLinks.map(([title, anchor]) => (
-            <a key={anchor} href={anchor} aria-current={section === anchor ? "location" : undefined}
-              onClick={() => { setSection(anchor); setOpen(false); }}>
-              {title}
-            </a>
-          ))}
+          {marketingLinks.map(([title, href]) => {
+            const active = href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setOpen(false)}
+              >
+                {title}
+              </Link>
+            );
+          })}
         </nav>
         <div className="mk-actions">
           <button
@@ -148,9 +145,9 @@ function Header({
             {dark ? <Sun size={17} /> : <Moon size={17} />}
           </button>
           {user ? (
-            <a href="/workspace" className="mk-join">
+            <Link href="/workspace" className="mk-join">
               {user.membershipTier && <MembershipBadge tier={user.membershipTier} />} 我的工作台 <ArrowUpRight size={15} />
-            </a>
+            </Link>
           ) : (
             <>
               <AccountLink className="mk-login" mode="login" {...accountLink}>
@@ -175,6 +172,37 @@ function Header({
         </div>
       </div>
     </header>
+  );
+}
+
+export function SiteFooter() {
+  return (
+    <footer className="mk-footer">
+      <div className="mk-container">
+        <div className="mk-footer-main">
+          <div>
+            <Brand />
+            <p>用中文对话制作真实可运行的全栈 Web 应用。</p>
+          </div>
+          <Link className="mk-end-link" href="/#create">
+            开始做网页 <ArrowUpRight size={22} />
+          </Link>
+        </div>
+        <div className="mk-footer-bottom">
+          <small>© 2026 棱创AI</small>
+          <nav aria-label="页脚导航">
+            {marketingLinks.map(([name, href]) => (
+              <Link key={href} href={href}>
+                {name}
+              </Link>
+            ))}
+          </nav>
+          <a href="#top">
+            回到顶部 <ArrowUp size={13} />
+          </a>
+        </div>
+      </div>
+    </footer>
   );
 }
 
@@ -324,7 +352,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
       <a href="#create" className="lc-skip">
         跳到项目输入框
       </a>
-      <Header user={user} hasDraft={Boolean(draft.trim())} dark={dark} toggleTheme={toggleTheme}
+      <SiteHeader user={user} hasDraft={Boolean(draft.trim())} dark={dark} toggleTheme={toggleTheme}
         onSignedIn={member => {
           sessionRequest.current = Promise.resolve({ user: member });
           setUser(member);
@@ -334,9 +362,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <section className="mk-hero" aria-labelledby="lc-hero-title">
           <OrbitBackdrop />
           <div className="mk-hero-content">
-            <a className="mk-edition" href="#workbench">
+            <Link className="mk-edition" href="/workbench">
               <b>WEB STUDIO</b> 打开浏览器就能做全栈 Web 应用 <ArrowUpRight size={13} />
-            </a>
+            </Link>
             <div className="mk-wordmark" aria-hidden="true">
               <BrandMark className="mk-hero-mark" />
               <strong>棱创<span>AI</span></strong>
@@ -449,7 +477,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
           </div>
           <div className="mk-hero-baseline">
             <span>
-              <i /> 每一张卡片，都能做成真实可用的 Web 应用
+              <i /> 由棱创AI 全栈云沙箱驱动 · 写下想法即可实时运行与发布
             </span>
             <a href="#how">
               向下探索 <ArrowDown size={14} />
@@ -461,32 +489,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <WorkbenchTour />
         <MarketingDetails onChoose={(prompt) => chooseExample(prompt, true)} />
       </main>
-      <footer className="mk-footer">
-        <div className="mk-container">
-          <div className="mk-footer-main">
-            <div>
-              <Brand />
-              <p>用对话制作 Web 应用。</p>
-            </div>
-            <a className="mk-end-link" href="#create">
-              开始做网页 <ArrowUpRight size={22} />
-            </a>
-          </div>
-          <div className="mk-footer-bottom">
-            <small>© 2026 棱创AI</small>
-            <nav aria-label="页脚导航">
-              {marketingLinks.slice(1).map(([name, href]) => (
-                <a key={href} href={href}>
-                  {name}
-                </a>
-              ))}
-            </nav>
-            <a href="#top">
-              回到顶部 <ArrowUp size={13} />
-            </a>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
       <ReadingRail />
       <ChapterAccents />
     </div>

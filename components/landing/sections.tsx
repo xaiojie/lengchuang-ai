@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { MembershipBadge } from "@/components/MembershipBadge";
 import { PricingDialog, type PricingView, type PublicPricingPlan, type PublicPricingResponse } from "@/components/studio/PricingDialog";
@@ -26,13 +27,13 @@ import {
 } from "lucide-react";
 
 export const marketingLinks = [
-  ["首页", "#top"],
-  ["案例", "#cases"],
-  ["工作台演示", "#workbench"],
-  ["服务", "#services"],
-  ["教程", "#tutorials"],
-  ["价格", "#pricing"],
-  ["关于", "#about"],
+  ["首页", "/"],
+  ["案例", "/cases"],
+  ["工作台演示", "/workbench"],
+  ["服务", "/services"],
+  ["教程", "/tutorials"],
+  ["价格", "/pricing"],
+  ["关于", "/about"],
 ] as const;
 
 const steps = [
@@ -55,53 +56,47 @@ const steps = [
 
 function Chapter({ code, title }: { code: string; title: string }) {
   return (
-    <div className="mk-chapter">
+    <div className="mk-eyebrow" data-reveal="">
+      <Sparkles size={12} aria-hidden="true" />
       <span lang="en">{code}</span>
+      <i aria-hidden="true">·</i>
       <span>{title}</span>
     </div>
   );
 }
 
 export function HowItWorks() {
-  const words = [
-    "自然语言直出应用",
+  const stackBadges = [
     "React + TypeScript",
-    "Python / Node.js 后端",
-    "云端真浏览器自检",
-    "DeepSeek & Kimi 双引擎",
-    "多对话分支改版",
-    "固定网址热更新",
-    "完整源码随时导出",
+    "Python / Node.js 全栈",
+    "SQLite 真实持久化",
+    "DeepSeek · Kimi · GLM",
+    "云端真浏览器自动实测",
+    "一键发布固定链接",
   ];
   return (
     <>
-      <div className="mk-marquee" aria-hidden="true">
-        <div>
-          {[0, 1].map((copy) => (
-            <span key={copy}>
-              {words.map((word) => (
-                <b key={word}>
-                  {word}
-                  <i>✦</i>
-                </b>
-              ))}
-            </span>
-          ))}
+      <div className="mk-eco-strip" aria-label="核心技术栈与能力">
+        <div className="mk-container">
+          <div className="mk-eco-pills">
+            {stackBadges.map((item) => (
+              <span key={item} className="mk-eco-pill">
+                <i aria-hidden="true" />
+                {item}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
       <section id="how" className="mk-section mk-how">
         <div className="mk-container">
-          <Chapter code="01 / HOW IT WORKS" title="三步上手" />
-          <div className="mk-split-head">
+          <div className="mk-center-head" data-reveal="">
+            <Chapter code="WORKFLOW" title="三步上手" />
             <h2 className="mk-heading">
-              从想法到可访问应用，
-              <br />
-              <span>只需要三步</span>
+              从想法到可访问应用，<span>只需要三步</span>
             </h2>
             <p>
-              省掉搭框架、装依赖、配服务器和调适配的繁琐步骤，
-              <br />
-              把时间留给真正重要的业务和创意。
+              省掉搭框架、装依赖、配服务器和调适配的繁琐步骤，把时间留给真正重要的业务和创意。
             </p>
           </div>
           <div className="mk-step-grid">
@@ -281,7 +276,227 @@ function planIconFor(tier: PublicPricingPlan["tier"]): LucideIcon {
   return Layers3;
 }
 
-export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
+export function CapabilitiesSection({ standalone = false }: { standalone?: boolean }) {
+  return (
+    <section className="mk-section mk-services" id="services">
+      <div className="mk-container">
+        <Chapter code="CAPABILITIES" title="全栈核心能力" />
+        <div className="mk-split-head" data-reveal="">
+          <h2 className="mk-heading">
+            不止做静态页面，
+            <br />
+            <span>而是交付能跑起来的完整应用</span>
+          </h2>
+          <p>
+            前后端运行、自动真机检查、多模型推理与源码导出全部内置，
+            <br />
+            让每一次对话产出都更接近真实上线的成品。
+            {!standalone && (
+              <>
+                {" "}
+                <Link href="/services" className="mk-inline-more">
+                  查看完整服务矩阵 <ArrowUpRight size={14} />
+                </Link>
+              </>
+            )}
+          </p>
+        </div>
+        <div className="mk-bento-grid">
+          {capabilities.map(({ title, badge, text, tags, icon: Icon }) => (
+            <article key={title} className="mk-bento-card" data-reveal="">
+              <div className="mk-bento-top">
+                <span className="mk-bento-icon" aria-hidden="true">
+                  <Icon size={21} />
+                </span>
+                <span className="mk-bento-badge" lang="en">{badge}</span>
+              </div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+              <div className="mk-bento-tags">
+                {tags.map((tag) => (
+                  <span key={tag}>{tag}</span>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const comparisonRows = [
+  { dim: "启动门槛", traditional: "配置 Node / Python / 数据库 / 域名 SSL", lengchuang: "打开浏览器写中文需求即可开工" },
+  { dim: "前后端联调", traditional: "前后端分离写接口、排查跨域与构建报错", lengchuang: "云沙箱自动生成 Express/Python + SQLite 并自检" },
+  { dim: "上线交付周期", traditional: "数天至数周，修改一次需重新打包部署", lengchuang: "3~10 分钟生成初版，固定公网链接一键热更新" },
+  { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出" },
+];
+
+const hubCards = [
+  { title: "真实案例库", desc: "体验 5 个公网在线全栈案例，复制完整提示词一键做同款。", href: "/cases", tag: "在线体验" },
+  { title: "工作台演示", desc: "沉浸式感受对话改功能、双端视口切换与固定链接发布。", href: "/workbench", tag: "交互实演" },
+  { title: "全栈服务能力", desc: "了解多模型矩阵、Docker 沙箱隔离与自动化浏览器验证。", href: "/services", tag: "技术架构" },
+  { title: "零基础教程", desc: "4 套高转化中文提示词公式与常见问题，5 分钟上手。", href: "/tutorials", tag: "新手必看" },
+  { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信与兑换码。", href: "/pricing", tag: "透明计费" },
+  { title: "关于棱创AI", desc: "了解我们的产品理念、技术路线与商务合作方式。", href: "/about", tag: "品牌故事" },
+];
+
+export function HomeValueMatrix() {
+  return (
+    <section className="mk-section mk-value-section" aria-labelledby="mk-value-title">
+      <div className="mk-container">
+        <div className="mk-center-head" data-reveal="">
+          <Chapter code="WHY LENGCHUANG" title="为什么选择棱创AI" />
+          <h2 id="mk-value-title" className="mk-heading">
+            把数周工程交付，<span>压缩到几分钟对话</span>
+          </h2>
+          <p>
+            面向个体经营者、产品团队与独立开发者，提供真正“能存数据、能过实测、能发公网”的商业级交付体验。
+          </p>
+        </div>
+
+        <div className="mk-metrics-bar" data-reveal="">
+          <div className="mk-metric-item">
+            <strong>3~10 min</strong>
+            <span>平均生成可交互全栈初版</span>
+          </div>
+          <div className="mk-metric-item">
+            <strong>100%</strong>
+            <span>标准源码支持随时 ZIP 导出</span>
+          </div>
+          <div className="mk-metric-item">
+            <strong>3 大引擎</strong>
+            <span>DeepSeek · Kimi · 智谱 GLM 自由切换</span>
+          </div>
+          <div className="mk-metric-item">
+            <strong>0 运维</strong>
+            <span>自带云沙箱、SQLite 持久化与公网域名</span>
+          </div>
+        </div>
+
+        <div className="mk-compare-card" data-reveal="">
+          <div className="mk-compare-head">
+            <span>对比维度</span>
+            <span>传统开发 / 外包</span>
+            <span className="is-highlight">棱创AI 全栈工作台</span>
+          </div>
+          {comparisonRows.map((row) => (
+            <div key={row.dim} className="mk-compare-row">
+              <strong>{row.dim}</strong>
+              <span className="is-muted">{row.traditional}</span>
+              <span className="is-highlight">
+                <Check size={14} aria-hidden="true" />
+                {row.lengchuang}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="mk-hub-grid">
+          {hubCards.map((item) => (
+            <Link key={item.href} href={item.href} className="mk-hub-card" data-reveal="">
+              <div className="mk-hub-top">
+                <span>{item.tag}</span>
+                <ArrowUpRight size={15} aria-hidden="true" />
+              </div>
+              <h3>{item.title}</h3>
+              <p>{item.desc}</p>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function AboutAudienceSection() {
+  return (
+    <section className="mk-section mk-about" id="about">
+      <div className="mk-container">
+        <Chapter code="WHO IT’S FOR" title="适用场景与关于我们" />
+        <div className="mk-about-layout" data-reveal="">
+          <div>
+            <h2 className="mk-heading">
+              不管会不会写代码，
+              <br />
+              <span>都能把脑子里的工具做出来</span>
+            </h2>
+          </div>
+          <div className="mk-about-text">
+            <p>
+              很多好点子最后没落地，并不是想得不够清楚，而是卡在「为了一个具体需求，不值当去搭服务器、写接口、调手机兼容」。
+            </p>
+            <p>
+              棱创AI想做的事很简单：把写代码、跑接口、测浏览器、发线上链接这些工程门槛全部包圆，让你把精力留在真正懂的业务和创意上。
+            </p>
+            <Link href="/cases">
+              逛逛真实案例 <ArrowUpRight size={16} />
+            </Link>
+          </div>
+        </div>
+        <div className="mk-persona-grid">
+          {personas.map(({ role, title, text, icon: Icon }) => (
+            <article key={role} className="mk-persona-card" data-reveal="">
+              <div className="mk-persona-head">
+                <span className="mk-persona-icon" aria-hidden="true"><Icon size={18} /></span>
+                <small>{role}</small>
+              </div>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function TutorialsFaqSection({ onChoose }: { onChoose: (prompt: string) => void }) {
+  return (
+    <section className="mk-section" id="tutorials">
+      <div className="mk-container">
+        <Chapter code="FAQ & GUIDE" title="常见问题与上手" />
+        <div className="mk-guide-layout">
+          <div data-reveal="">
+            <BookOpen className="mk-section-icon" />
+            <h2 className="mk-heading">
+              第一次用？
+              <br />
+              <span>你关心的问题都在这里</span>
+            </h2>
+            <p className="mk-guide-sub">
+              关于零代码上手、后端数据存储、版本回滚和源码导出的常见疑问，一页看明白。
+            </p>
+            <Link href="/tutorials" className="mk-inline-more" style={{ marginTop: 14, display: "inline-flex" }}>
+              进入完整提示词教程页 <ArrowUpRight size={15} />
+            </Link>
+          </div>
+          <div className="mk-guides">
+            {guides.map(({ title, note, content, sample }, i) => (
+              <details key={title} open={i === 0}>
+                <summary>
+                  <span>
+                    <small>{note}</small>
+                    {title}
+                  </span>
+                  <ChevronDown size={19} />
+                </summary>
+                <p>{content}</p>
+                {sample && (
+                  <button type="button" className="mk-text-link" onClick={() => onChoose(sample)}>
+                    用这条需求试试 <ArrowRight size={15} />
+                  </button>
+                )}
+              </details>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function PricingSection({ standalone = false }: { standalone?: boolean }) {
   const [dialogState, setDialogState] = useState<{ view: PricingView; planId?: string } | null>(null);
   const [subscriptions, setSubscriptions] = useState<PublicPricingPlan[]>(fallbackSubscriptions);
   const [pricingSettings, setPricingSettings] = useState({ creditsPerYuan: 100, trialFreeMode: true });
@@ -304,211 +519,120 @@ export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => v
       cancelled = true;
     };
   }, []);
+
+  return (
+    <section className="mk-section mk-pricing" id="pricing">
+      <div className="mk-container">
+        <Chapter code="PRICING" title="价格与用量" />
+        <div className="mk-split-head" data-reveal="">
+          <h2 className="mk-heading">会员方案<span>与积分套餐</span></h2>
+          <p>
+            {pricingSettings.trialFreeMode ? (
+              <>试运营期间默认开启免费体验，暂不扣积分。<br />支持在线套餐预览、兑换码激活及全系国产模型与全栈沙箱能力。</>
+            ) : (
+              <>按实际模型 Token 消耗精准计费，1 元 = {pricingSettings.creditsPerYuan} 积分。<br />会员立赠大额通用积分并享模型调用折扣与更高沙箱并发配额。</>
+            )}
+            {!standalone && (
+              <>
+                {" "}
+                <Link href="/pricing" className="mk-inline-more">
+                  查看计费说明 <ArrowUpRight size={14} />
+                </Link>
+              </>
+            )}
+          </p>
+        </div>
+        <div className="mk-plans">
+          {subscriptions.map((plan) => {
+            const Icon = planIconFor(plan.tier);
+            const priceYuan = plan.priceFen / 100;
+            const priceLabel = Number.isInteger(priceYuan) ? String(priceYuan) : priceYuan.toFixed(2);
+            return (
+              <article key={plan.id} className={plan.isFeatured ? "mk-plan mk-plan--featured mk-price-card" : "mk-plan mk-price-card"} data-reveal="">
+                <div className="mk-plan-top">
+                  <span className="mk-plan-icon" aria-hidden="true">
+                    <Icon size={20} />
+                  </span>
+                  {plan.badge && <span className="mk-plan-pill">{plan.badge}</span>}
+                </div>
+                <h3>
+                  <span>{plan.name}</span>
+                  {plan.tier && <MembershipBadge tier={plan.tier} />}
+                </h3>
+                <div className="mk-plan-price">
+                  <strong>
+                    <span className="mk-plan-currency">¥</span>
+                    {priceLabel}
+                    <small>{plan.durationDays > 0 ? ` / ${plan.durationDays} 天` : " / 月"}</small>
+                  </strong>
+                </div>
+                <p>{plan.description || ""}</p>
+                <ul>
+                  {plan.features.map((item) => (
+                    <li key={item}>
+                      <span className="mk-plan-check" aria-hidden="true"><Check size={12} /></span>
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+                {plan.priceFen === 0 ? (
+                  <Link className="mk-plan-cta" href="/#create">
+                    开始体验 <ArrowUpRight size={16} />
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    className="mk-plan-cta"
+                    onClick={() => setDialogState({ view: "plans", planId: plan.id })}
+                  >
+                    选择{plan.name} <ArrowRight size={15} />
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+        <div className="mk-credit-note" data-reveal="">
+          <div className="mk-credit-copy">
+            <span className="mk-credit-badge">
+              {pricingSettings.trialFreeMode ? "试运营免扣积分" : `1 元 = ${pricingSettings.creditsPerYuan} 积分`}
+            </span>
+            <h3>模型积分怎么用？</h3>
+            <p>
+              {pricingSettings.trialFreeMode
+                ? `试运营期间，平台内置 DeepSeek 和 Kimi 暂不扣积分。正式计费按 1 元 = ${pricingSettings.creditsPerYuan} 积分结算，已支持兑换码立即激活权益。`
+                : `按实际 Token 消耗折算积分（1 元 = ${pricingSettings.creditsPerYuan} 积分），可随时按需加购永久有效积分包或使用兑换码激活。`}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="mk-credit-action"
+            aria-haspopup="dialog"
+            onClick={() => setDialogState({ view: "credits" })}
+          >
+            积分充值与兑换 <ArrowRight size={15} />
+          </button>
+          {dialogState && (
+            <PricingDialog
+              initialView={dialogState.view}
+              initialPlanId={dialogState.planId}
+              onClose={() => setDialogState(null)}
+            />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function MarketingDetails({ onChoose }: { onChoose: (prompt: string) => void }) {
   return (
     <>
-      <section className="mk-section mk-services" id="services">
-        <div className="mk-container">
-          <Chapter code="04 / CAPABILITIES" title="核心能力" />
-          <div className="mk-split-head">
-            <h2 className="mk-heading">
-              不止做静态页面，
-              <br />
-              <span>而是交付能跑起来的完整应用</span>
-            </h2>
-            <p>
-              前后端运行、自动真机检查、多模型推理与源码导出全部内置，
-              <br />
-              让每一次对话产出都更接近真实上线的成品。
-            </p>
-          </div>
-          <div className="mk-bento-grid">
-            {capabilities.map(({ title, badge, text, tags, icon: Icon }) => (
-              <article key={title} className="mk-bento-card">
-                <div className="mk-bento-top">
-                  <span className="mk-bento-icon" aria-hidden="true">
-                    <Icon size={21} />
-                  </span>
-                  <span className="mk-bento-badge" lang="en">{badge}</span>
-                </div>
-                <h3>{title}</h3>
-                <p>{text}</p>
-                <div className="mk-bento-tags">
-                  {tags.map((tag) => (
-                    <span key={tag}>{tag}</span>
-                  ))}
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-      <section className="mk-section mk-about" id="about">
-        <div className="mk-container">
-          <Chapter code="05 / WHO IT’S FOR" title="适用场景与关于我们" />
-          <div className="mk-about-layout">
-            <div>
-              <h2 className="mk-heading">
-                不管会不会写代码，
-                <br />
-                <span>都能把脑子里的工具做出来</span>
-              </h2>
-            </div>
-            <div className="mk-about-text">
-              <p>
-                很多好点子最后没落地，并不是想得不够清楚，而是卡在「为了一个具体需求，不值当去搭服务器、写接口、调手机兼容」。
-              </p>
-              <p>
-                棱创AI想做的事很简单：把写代码、跑接口、测浏览器、发线上链接这些工程门槛全部包圆，让你把精力留在真正懂的业务和创意上。
-              </p>
-              <a href="#cases">
-                逛逛真实案例 <ArrowUpRight size={16} />
-              </a>
-            </div>
-          </div>
-          <div className="mk-persona-grid">
-            {personas.map(({ role, title, text, icon: Icon }) => (
-              <article key={role} className="mk-persona-card">
-                <div className="mk-persona-head">
-                  <span className="mk-persona-icon" aria-hidden="true"><Icon size={18} /></span>
-                  <small>{role}</small>
-                </div>
-                <h3>{title}</h3>
-                <p>{text}</p>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-      <section className="mk-section" id="tutorials">
-        <div className="mk-container">
-          <Chapter code="06 / FAQ & GUIDE" title="常见问题与上手" />
-          <div className="mk-guide-layout">
-            <div>
-              <BookOpen className="mk-section-icon" />
-              <h2 className="mk-heading">
-                第一次用？
-                <br />
-                <span>你关心的问题都在这里</span>
-              </h2>
-              <p className="mk-guide-sub">
-                关于零代码上手、后端数据存储、版本回滚和源码导出的常见疑问，一页看明白。
-              </p>
-            </div>
-            <div className="mk-guides">
-              {guides.map(({ title, note, content, sample }, i) => (
-                <details key={title} open={i === 0}>
-                  <summary>
-                    <span>
-                      <small>{note}</small>
-                      {title}
-                    </span>
-                    <ChevronDown size={19} />
-                  </summary>
-                  <p>{content}</p>
-                  {sample && (
-                    <button type="button" className="mk-text-link" onClick={() => onChoose(sample)}>
-                      用这条需求试试 <ArrowRight size={15} />
-                    </button>
-                  )}
-                </details>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-      <section className="mk-section mk-pricing" id="pricing">
-        <div className="mk-container">
-          <Chapter code="07 / PRICING" title="价格与用量" />
-          <div className="mk-split-head">
-            <h2 className="mk-heading">会员方案<span>与积分套餐</span></h2>
-            <p>
-              {pricingSettings.trialFreeMode ? (
-                <>试运营期间默认开启免费体验，暂不扣积分。<br />支持在线套餐预览、兑换码激活及全系国产模型与全栈沙箱能力。</>
-              ) : (
-                <>按实际模型 Token 消耗精准计费，1 元 = {pricingSettings.creditsPerYuan} 积分。<br />会员立赠大额通用积分并享模型调用折扣与更高沙箱并发配额。</>
-              )}
-            </p>
-          </div>
-          <div className="mk-plans">
-            {subscriptions.map((plan) => {
-              const Icon = planIconFor(plan.tier);
-              const priceYuan = plan.priceFen / 100;
-              const priceLabel = Number.isInteger(priceYuan) ? String(priceYuan) : priceYuan.toFixed(2);
-              return (
-                <article key={plan.id} className={plan.isFeatured ? "mk-plan mk-plan--featured" : "mk-plan"}>
-                  <div className="mk-plan-top">
-                    <span className="mk-plan-icon" aria-hidden="true">
-                      <Icon size={20} />
-                    </span>
-                    {plan.badge && <span className="mk-plan-pill">{plan.badge}</span>}
-                  </div>
-                  <h3>
-                    <span>{plan.name}</span>
-                    {plan.tier && <MembershipBadge tier={plan.tier} />}
-                  </h3>
-                  <div className="mk-plan-price">
-                    <strong>
-                      <span className="mk-plan-currency">¥</span>
-                      {priceLabel}
-                      <small>{plan.durationDays > 0 ? ` / ${plan.durationDays} 天` : " / 月"}</small>
-                    </strong>
-                  </div>
-                  <p>{plan.description || ""}</p>
-                  <ul>
-                    {plan.features.map((item) => (
-                      <li key={item}>
-                        <span className="mk-plan-check" aria-hidden="true"><Check size={12} /></span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  {plan.priceFen === 0 ? (
-                    <a className="mk-plan-cta" href="#create">
-                      开始体验 <ArrowUpRight size={16} />
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      className="mk-plan-cta"
-                      onClick={() => setDialogState({ view: "plans", planId: plan.id })}
-                    >
-                      选择{plan.name} <ArrowRight size={15} />
-                    </button>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-          <div className="mk-credit-note">
-            <div className="mk-credit-copy">
-              <span className="mk-credit-badge">
-                {pricingSettings.trialFreeMode ? "试运营免扣积分" : `1 元 = ${pricingSettings.creditsPerYuan} 积分`}
-              </span>
-              <h3>模型积分怎么用？</h3>
-              <p>
-                {pricingSettings.trialFreeMode
-                  ? `试运营期间，平台内置 DeepSeek 和 Kimi 暂不扣积分。正式计费按 1 元 = ${pricingSettings.creditsPerYuan} 积分结算，已支持兑换码立即激活权益。`
-                  : `按实际 Token 消耗折算积分（1 元 = ${pricingSettings.creditsPerYuan} 积分），可随时按需加购永久有效积分包或使用兑换码激活。`}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="mk-credit-action"
-              aria-haspopup="dialog"
-              onClick={() => setDialogState({ view: "credits" })}
-            >
-              积分充值与兑换 <ArrowRight size={15} />
-            </button>
-            {dialogState && (
-              <PricingDialog
-                initialView={dialogState.view}
-                initialPlanId={dialogState.planId}
-                onClose={() => setDialogState(null)}
-              />
-            )}
-          </div>
-        </div>
-      </section>
+      <CapabilitiesSection />
+      <HomeValueMatrix />
+      <AboutAudienceSection />
+      <TutorialsFaqSection onChoose={onChoose} />
+      <PricingSection />
     </>
   );
 }

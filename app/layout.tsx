@@ -1,11 +1,27 @@
 import type { Metadata } from "next";
 import { AccountDialogProvider } from "@/components/studio/AccountDialog";
+import { DEFAULT_KEYWORDS, SITE_NAME, SITE_URL } from "@/lib/seo";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "棱创AI · 用对话制作 Web 应用", template: "%s · 棱创AI" },
-  description: "把网页想法写给棱创AI，在浏览器中创建项目，持续用对话完善你的 Web 应用。",
+  metadataBase: new URL(SITE_URL),
+  title: { default: "棱创AI · 用对话制作全栈 Web 应用", template: "%s · 棱创AI" },
+  description:
+    "把想法写给棱创AI，无需配环境或部署服务器，用中文对话几分钟生成带后端接口、SQLite 持久化与双端实测的完整 Web 应用。",
+  keywords: DEFAULT_KEYWORDS,
   icons: { icon: { url: "/lingchuang-icon.png", sizes: "64x64", type: "image/png" } },
+  openGraph: {
+    type: "website",
+    locale: "zh_CN",
+    siteName: SITE_NAME,
+    url: SITE_URL,
+    title: "棱创AI · 用对话制作全栈 Web 应用",
+    description: "用中文对话生成真实可运行、可存数据、可一键发布公网的完整 Web 应用。",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
