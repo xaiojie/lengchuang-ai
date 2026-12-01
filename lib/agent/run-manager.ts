@@ -495,6 +495,8 @@ class AgentRunManager {
       let completedNaturally = false;
       let stepCounter = 0;
       let dirtySinceLastBuild = false;
+      let wroteAnyFile = false;
+      let emptyWriteNudgeRounds = 0;
       let autoHealRounds = 0;
       const nextStepId = () => `${params.jobId}-s${++stepCounter}`;
 
@@ -697,8 +699,19 @@ class AgentRunManager {
           ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
         });
 
-        // If no tool calls, run automatic fast build & backend health gate before delivering!
+        // If no tool calls, nudge once/twice if the model stopped after only reading files or outputting an opener without writing any code
         if (turnResult.toolCalls.length === 0) {
+          if (!wroteAnyFile && emptyWriteNudgeRounds < 2) {
+            emptyWriteNudgeRounds++;
+            run.snapshot.phase = "检测到尚未写入代码，正在自动继续生成…";
+            this.emit(run, true, db);
+            messages.push({
+              role: "user",
+              content:
+                "你还没有创建或修改任何项目文件，请不要只输出开场白或规划说明。请立即调用 write_files / write_file / edit_file 在工作区中完整实现需求，完成后再运行 npm run build 验证。",
+            });
+            continue;
+          }
           if (dirtySinceLastBuild && autoHealRounds < MAX_AUTO_HEAL_ROUNDS) {
             const buildStep: Extract<AgentStep, { kind: "command" }> = {
               id: nextStepId(),
@@ -852,6 +865,8 @@ class AgentRunManager {
                 try {
                   const mut = await sandboxManager.writeFile(wsKey, path, content);
                   dirtySinceLastBuild = true;
+              wroteAnyFile = true;
+                  wroteAnyFile = true;
                   step.action = mut.action;
                   step.status = "done";
                   step.addedLines = mut.addedLines;
@@ -887,6 +902,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.writeFile(wsKey, path, content);
               dirtySinceLastBuild = true;
+              wroteAnyFile = true;
               step.action = mut.action;
               step.status = "done";
               step.addedLines = mut.addedLines;
@@ -920,6 +936,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.editFile(wsKey, path, oldText, newText);
               dirtySinceLastBuild = true;
+              wroteAnyFile = true;
               step.status = "done";
               step.addedLines = mut.addedLines;
               step.removedLines = mut.removedLines;
@@ -950,6 +967,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.deleteFile(wsKey, path);
               dirtySinceLastBuild = true;
+              wroteAnyFile = true;
               step.status = "done";
               step.removedLines = mut.removedLines;
               step.summary = `已删除 (-${mut.removedLines} 行)`;
