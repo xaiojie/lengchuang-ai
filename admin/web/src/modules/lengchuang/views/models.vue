@@ -61,11 +61,16 @@
 						<el-tag v-if="row.isDefault" size="small" type="success" class="ml-1">默认</el-tag>
 					</template>
 				</el-table-column>
-				<el-table-column label="状态" width="90" align="center">
+				<el-table-column label="状态" width="85" align="center">
 					<template #default="{ row }">
-						<el-tag :type="row.enabled ? 'success' : 'danger'" size="small">
-							{{ row.enabled ? '已上架' : '已下架' }}
-						</el-tag>
+						<el-switch
+							:model-value="Boolean(row.enabled)"
+							:loading="togglingId === row.id"
+							inline-prompt
+							active-text="开"
+							inactive-text="关"
+							@change="(val: any) => toggleEnabled(row, Boolean(val))"
+						/>
 					</template>
 				</el-table-column>
 				<el-table-column label="操作" width="145" fixed="right">
@@ -77,8 +82,67 @@
 			</el-table>
 		</el-card>
 
-		<el-dialog v-model="visible" :title="isCreate ? '新增模型配置' : `编辑模型：${form.displayName}`" width="660px">
-			<el-form :model="form" label-width="135px" size="default">
+		<el-dialog v-model="visible" :title="isCreate ? '快速添加上游模型' : `编辑模型：${form.displayName}`" :width="isCreate ? '580px' : '660px'">
+			<el-form v-if="isCreate" label-width="110px" size="default">
+				<el-form-item label="选择供应商" required>
+					<div class="flex gap-2 w-full">
+						<el-select v-model="quickForm.providerId" style="flex: 1" @change="onQuickProviderChange">
+							<el-option v-for="p in providers" :key="p.id" :label="`${p.name} (${p.id})`" :value="p.id" />
+						</el-select>
+						<el-button type="primary" plain :loading="fetchingModels" @click="fetchUpstreamModels">
+							拉取上游模型
+						</el-button>
+					</div>
+				</el-form-item>
+				<el-form-item label="选择模型" required>
+					<el-select
+						v-model="quickForm.modelIds"
+						multiple
+						filterable
+						allow-create
+						default-first-option
+						collapse-tags
+						collapse-tags-tooltip
+						placeholder="先点右侧拉取上游模型，或直接输入模型 ID 后回车"
+						style="width: 100%"
+					>
+						<el-option
+							v-for="m in upstreamModels"
+							:key="m.modelId"
+							:label="m.added ? `${m.modelId}（已添加）` : m.modelId"
+							:value="m.modelId"
+							:disabled="m.added"
+						/>
+					</el-select>
+					<div class="text-xs text-gray-400 mt-1">
+						支持多选批量添加（已添加的自动跳过）；默认使用通用计费（2 / 0.04 / 8）与全思考强度，添加后可随时编辑调价。
+					</div>
+				</el-form-item>
+				<el-row :gutter="12">
+					<el-col :span="12">
+						<el-form-item label="会员门槛">
+							<el-select v-model="quickForm.minTier" style="width: 100%">
+								<el-option label="免费可用 (free)" value="free" />
+								<el-option label="VIP 起用 (vip)" value="vip" />
+								<el-option label="PRO 专属 (pro)" value="pro" />
+							</el-select>
+						</el-form-item>
+					</el-col>
+					<el-col :span="12">
+						<el-form-item label="独立倍率">
+							<el-input
+								v-model="quickForm.billingMultiplier"
+								:placeholder="`留空继承全局 ${settings.globalBillingMultiplier}x`"
+							/>
+						</el-form-item>
+					</el-col>
+				</el-row>
+				<el-form-item label="添加后状态">
+					<el-switch v-model="quickForm.enabled" active-text="立即上架" inactive-text="先下架" />
+				</el-form-item>
+			</el-form>
+
+			<el-form v-else :model="form" label-width="135px" size="default">
 				<el-row :gutter="12">
 					<el-col :span="12">
 						<el-form-item label="所属供应商" required>
@@ -165,7 +229,10 @@
 			</el-form>
 			<template #footer>
 				<el-button @click="visible = false">取消</el-button>
-				<el-button type="primary" :loading="saving" @click="save">保存并秒级生效</el-button>
+				<el-button v-if="isCreate" type="primary" :loading="saving" @click="submitQuickAdd">
+					一键添加所选模型（{{ quickForm.modelIds.length }}）
+				</el-button>
+				<el-button v-else type="primary" :loading="saving" @click="save">保存并秒级生效</el-button>
 			</template>
 		</el-dialog>
 	</div>
@@ -182,11 +249,75 @@ const providers = ref<any[]>([]);
 const settings = ref({ creditsPerYuan: 100, globalBillingMultiplier: '1.5' });
 const loading = ref(false);
 const saving = ref(false);
+const togglingId = ref('');
+const fetchingModels = ref(false);
 const visible = ref(false);
 const isCreate = ref(true);
 const batchMult = ref('');
 const batchTier = ref('');
 const selectedIds = ref<string[]>([]);
+const upstreamModels = ref<Array<{ modelId: string; added: boolean }>>([]);
+const quickForm = reactive({
+	providerId: 'deepseek',
+	modelIds: [] as string[],
+	minTier: 'free',
+	billingMultiplier: '',
+	enabled: true
+});
+
+function onQuickProviderChange() {
+	upstreamModels.value = [];
+	quickForm.modelIds = [];
+}
+
+async function fetchUpstreamModels() {
+	if (!quickForm.providerId) return ElMessage.warning('请先选择供应商');
+	fetchingModels.value = true;
+	try {
+		const res = await lcApi.post('/providers/models', { id: quickForm.providerId });
+		upstreamModels.value = res.models || [];
+		const avail = upstreamModels.value.filter(m => !m.added).length;
+		ElMessage.success(`拉取成功：共 ${upstreamModels.value.length} 个上游模型（${avail} 个可新增）`);
+	} catch (err: any) {
+		ElMessage.error(err?.message || '拉取上游模型失败');
+	} finally {
+		fetchingModels.value = false;
+	}
+}
+
+async function submitQuickAdd() {
+	if (!quickForm.modelIds.length) return ElMessage.warning('请至少选择或输入 1 个模型 ID');
+	saving.value = true;
+	try {
+		const res = await lcApi.post('/models/quickAdd', {
+			providerId: quickForm.providerId,
+			modelIds: quickForm.modelIds,
+			minTier: quickForm.minTier,
+			billingMultiplier: quickForm.billingMultiplier.trim() || null,
+			enabled: quickForm.enabled
+		});
+		ElMessage.success(`已新增 ${res.added || 0} 个模型${res.skipped ? `（跳过 ${res.skipped} 个已存在）` : ''}`);
+		visible.value = false;
+		await load();
+	} catch (err: any) {
+		ElMessage.error(err?.message || '快速添加失败');
+	} finally {
+		saving.value = false;
+	}
+}
+
+async function toggleEnabled(row: any, enabled: boolean) {
+	togglingId.value = row.id;
+	try {
+		const res = await lcApi.post('/models/batchUpdate', { ids: [row.id], enabled });
+		row.enabled = enabled;
+		ElMessage.success(`${row.displayName} 已${enabled ? '启用' : '停用'}${res.note ? `（${res.note}）` : ''}`);
+	} catch (err: any) {
+		ElMessage.error(err?.message || '切换状态失败');
+	} finally {
+		togglingId.value = '';
+	}
+}
 
 function onSelectionChange(rows: any[]) {
 	selectedIds.value = rows.map(r => r.id);
@@ -248,6 +379,14 @@ async function load() {
 
 function openForm(row?: any) {
 	isCreate.value = !row;
+	if (!row) {
+		quickForm.providerId = providers.value[0]?.id || 'deepseek';
+		quickForm.modelIds = [];
+		quickForm.minTier = 'free';
+		quickForm.billingMultiplier = '';
+		quickForm.enabled = true;
+		upstreamModels.value = [];
+	}
 	Object.assign(form, {
 		id: row?.id || '',
 		providerId: row?.providerId || providers.value[0]?.id || 'deepseek',

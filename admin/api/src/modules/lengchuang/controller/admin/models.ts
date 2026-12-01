@@ -193,6 +193,78 @@ export class AdminLengchuangModelsController extends BaseController {
     return this.ok({ affected: res.affectedRows, ...refresh });
   }
 
+  @Post('/quickAdd', { summary: '从上游模型列表批量快速添加模型（带默认计费与思考参数）' })
+  async quickAdd(
+    @Body()
+    body: {
+      providerId?: string;
+      modelIds?: string[];
+      minTier?: 'free' | 'vip' | 'pro';
+      billingMultiplier?: string | null;
+      enabled?: boolean;
+    }
+  ) {
+    const providerId = String(body.providerId || '').trim().toLowerCase();
+    if (!providerId) throw new CoolCommException('请选择供应商');
+    const provider = await this.bizDb.first('SELECT id FROM ai_providers WHERE id = ?', [providerId]);
+    if (!provider) throw new CoolCommException('所属供应商不存在');
+
+    const modelIds = Array.isArray(body.modelIds)
+      ? [...new Set(body.modelIds.map(v => String(v || '').trim()).filter(Boolean))]
+      : [];
+    if (!modelIds.length) throw new CoolCommException('请至少选择或输入 1 个模型 ID');
+
+    const minTier = body.minTier === 'vip' || body.minTier === 'pro' ? body.minTier : 'free';
+    const mult = validDecimal(body.billingMultiplier, '独立扣费倍率', true);
+    const enabled = body.enabled === false ? 0 : 1;
+    const nowIso = new Date().toISOString();
+    const defaultEfforts = JSON.stringify(['none', 'low', 'high', 'max']);
+
+    let added = 0;
+    let skipped = 0;
+    for (let i = 0; i < modelIds.length; i++) {
+      const modelId = modelIds[i];
+      if (!/^[a-zA-Z0-9._:/-]{2,96}$/.test(modelId)) {
+        throw new CoolCommException(`模型 ID 格式无效：${modelId}`);
+      }
+      const id = `${providerId}/${modelId}`;
+      const exists = await this.bizDb.first('SELECT id FROM ai_models WHERE id = ?', [id]);
+      if (exists) {
+        skipped++;
+        continue;
+      }
+      await this.bizDb.execute(
+        `INSERT INTO ai_models
+          (id, provider_id, model_id, display_name, description, context_length,
+           effort_options_json, default_effort, official_input_cny, official_cache_read_cny,
+           official_output_cny, billing_multiplier, min_tier, is_default, enabled, sort_order, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          id,
+          providerId,
+          modelId,
+          modelId,
+          '',
+          128000,
+          defaultEfforts,
+          'high',
+          '2',
+          '0.04',
+          '8',
+          mult,
+          minTier,
+          0,
+          enabled,
+          100 + i * 10,
+          nowIso,
+        ]
+      );
+      added++;
+    }
+    const refresh = await this.bizDb.notifyWebConfigRefresh();
+    return this.ok({ added, skipped, ...refresh });
+  }
+
   @Post('/delete', { summary: '删除模型' })
   async delete(@Body('id') id = '') {
     const cleanId = String(id || '').trim();

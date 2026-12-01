@@ -5,6 +5,7 @@
 				<div class="flex items-center justify-between">
 					<strong>模型供应商与加密密钥管理</strong>
 					<div class="flex gap-2">
+						<el-button @click="refreshAllBalances" :loading="refreshingAll">刷新全部额度</el-button>
 						<el-button @click="load" :loading="loading">刷新</el-button>
 						<el-button type="primary" @click="openForm()">新增供应商</el-button>
 					</div>
@@ -36,6 +37,26 @@
 							</div>
 						</div>
 						<el-tag v-else type="danger" size="small">未配置密钥</el-tag>
+					</template>
+				</el-table-column>
+				<el-table-column label="可用额度" width="175">
+					<template #default="{ row }">
+						<div class="flex items-center justify-between gap-2">
+							<div class="min-w-0">
+								<template v-if="balanceMap[row.id]">
+									<el-tag :type="balanceMap[row.id].ok ? 'success' : 'info'" size="small" :title="balanceMap[row.id].detail || ''">
+										{{ balanceMap[row.id].balanceText }}
+									</el-tag>
+									<div v-if="balanceMap[row.id].detail" class="text-xs text-gray-400 truncate">
+										{{ balanceMap[row.id].detail }}
+									</div>
+								</template>
+								<span v-else class="text-xs text-gray-400">未查询</span>
+							</div>
+							<el-button size="small" link type="primary" :loading="balanceLoadingId === row.id" @click="refreshBalance(row)">
+								刷新
+							</el-button>
+						</div>
 					</template>
 				</el-table-column>
 				<el-table-column label="状态" width="90" align="center">
@@ -110,6 +131,9 @@ const list = ref<any[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const testingId = ref('');
+const balanceLoadingId = ref('');
+const refreshingAll = ref(false);
+const balanceMap = reactive<Record<string, { ok: boolean; balanceText: string; detail?: string }>>({});
 const visible = ref(false);
 const isCreate = ref(true);
 const editingHasDbKey = ref(false);
@@ -199,6 +223,37 @@ async function testConn(row: any) {
 		ElMessage.error(err?.message || '探测异常');
 	} finally {
 		testingId.value = '';
+	}
+}
+
+async function refreshBalance(row: any, silent = false) {
+	balanceLoadingId.value = row.id;
+	try {
+		const res = await lcApi.post('/providers/balance', { id: row.id });
+		balanceMap[row.id] = {
+			ok: Boolean(res.ok),
+			balanceText: res.balanceText || '未知',
+			detail: res.detail || res.error || ''
+		};
+		if (!silent) {
+			if (res.ok) ElMessage.success(`${row.name} 可用额度：${res.balanceText}`);
+			else ElMessage.info(`${row.name}：${res.detail || res.balanceText || '暂不支持查询'}`);
+		}
+	} catch (err: any) {
+		if (!silent) ElMessage.error(err?.message || '查询额度失败');
+	} finally {
+		balanceLoadingId.value = '';
+	}
+}
+
+async function refreshAllBalances() {
+	if (!list.value.length) return;
+	refreshingAll.value = true;
+	try {
+		await Promise.all(list.value.map(row => refreshBalance(row, true)));
+		ElMessage.success('已刷新全部供应商额度');
+	} finally {
+		refreshingAll.value = false;
 	}
 }
 
