@@ -4,6 +4,7 @@ import {
   defaultSelection,
   effortOptions,
   isLaunchProvider,
+  isValidProviderId,
   launchGroups,
   type ModelSelection,
   type Provider,
@@ -647,7 +648,7 @@ export function envPlatformKeyFor(providerId: string): string | undefined {
   if (isLaunchProvider(providerId)) {
     return platformKey(providerId);
   }
-  const envKey = `${providerId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+  const envKey = `${String(providerId).toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
   return process.env[envKey]?.trim() || undefined;
 }
 
@@ -796,7 +797,7 @@ export async function getDynamicModelCatalog(db: PlatformDatabase) {
 
   const defaultModel = config.models.find((item) => item.enabled && item.isDefault)
     ?? config.models.find((item) => item.enabled);
-  const selection: ModelSelection = defaultModel && isLaunchProvider(defaultModel.providerId)
+  const selection: ModelSelection = defaultModel && isValidProviderId(defaultModel.providerId)
     ? {
         provider: defaultModel.providerId,
         model: defaultModel.modelId,

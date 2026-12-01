@@ -286,10 +286,10 @@ export function Workspace({
     }
   }, [projects, projectId, router]);
   const thread = detail?.thread;
-  const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"));
+  const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"), catalog);
   const replacement = catalog.groups.find(group => group.provider === thread?.provider)?.models[0];
-  const model = readModelChoice(choice) ?? threadSelection ??
-    (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id)) ?? catalog.default;
+  const model = readModelChoice(choice, catalog) ?? threadSelection ??
+    (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id, catalog)) ?? catalog.default;
   function selectModel(selection: ModelSelection) { setChoice(encodeModelChoice(selection)); }
   const appearance: Appearance = {
     theme,

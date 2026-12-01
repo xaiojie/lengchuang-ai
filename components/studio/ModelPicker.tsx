@@ -1,11 +1,11 @@
 "use client";
 
-import { Check, ChevronDown, RotateCcw, Zap } from "lucide-react";
+import { Check, ChevronDown, Cpu, RotateCcw, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
 import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
 import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
-import { defaultEffort, defaultSelection, effortOptions, isLaunchProvider, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
+import { defaultEffort, defaultSelection, effortOptions, isValidProviderId, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
 type CatalogModelItem = {
   id: string;
@@ -38,12 +38,12 @@ export function useModelCatalog() {
         const groups = result.groups.map(group => ({
           ...group,
           models: group.models.filter(model =>
-            isLaunchProvider(group.provider) && typeof model.id === "string" && model.id.trim().length > 0 &&
+            isValidProviderId(group.provider) && typeof model.id === "string" && model.id.trim().length > 0 &&
             (Boolean(model.effortOptions?.length) || validLaunchSelection(group.provider, model.id)),
           ),
         })).filter(group => group.models.length);
         if (!groups.length) return;
-        const preferred = result.default && isLaunchProvider(result.default.provider)
+        const preferred = result.default && isValidProviderId(result.default.provider)
           ? {
               provider: result.default.provider,
               model: result.default.model,
@@ -61,10 +61,14 @@ export function useModelCatalog() {
   return { ...catalog, failed };
 }
 
-export function readModelChoice(value: string): ModelSelection | null {
+export function readModelChoice(value: string, catalog?: { groups: CatalogGroup[] }): ModelSelection | null {
   const [provider, model, effort] = value.split(":");
-  if (!isLaunchProvider(provider) || !validLaunchSelection(provider, model)) return null;
-  const reasoningEffort = effortOptions(provider, model).find(option => option === effort) ?? defaultEffort(provider, model);
+  if (!isValidProviderId(provider) || !model?.trim()) return null;
+  const matched = catalog?.groups.find(g => g.provider === provider)?.models.find(m => m.id === model);
+  if (catalog && !matched && !validLaunchSelection(provider, model)) return null;
+  const options = matched?.effortOptions?.length ? matched.effortOptions : effortOptions(provider, model);
+  const fallbackEffort = matched?.defaultEffort ?? defaultEffort(provider, model);
+  const reasoningEffort = options.find(option => option === effort) ?? fallbackEffort;
   return { provider, model, reasoningEffort };
 }
 
@@ -73,8 +77,9 @@ export function encodeModelChoice(selection: ModelSelection) {
 }
 
 function ModelIcon({ provider }: { provider: Provider }) {
-  const Icon = provider === "moonshotai" ? KimiIcon : DeepSeekIcon;
-  return <Icon className="model-icon" size={17} aria-hidden="true" />;
+  if (provider === "moonshotai") return <KimiIcon className="model-icon" size={17} aria-hidden="true" />;
+  if (provider === "deepseek") return <DeepSeekIcon className="model-icon" size={17} aria-hidden="true" />;
+  return <Cpu className="model-icon" size={16} aria-hidden="true" />;
 }
 
 function sourceLabel(source: CatalogGroup["keySource"]) {
@@ -175,9 +180,11 @@ function effortHint(effort: ReasoningEffort) {
   }
 }
 
-function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
+function EffortPicker({ value, modelName, allowedEfforts, fallbackEffort, onChange, enhanced, disabled }: {
   value: ModelSelection;
   modelName: string;
+  allowedEfforts?: readonly ReasoningEffort[];
+  fallbackEffort?: ReasoningEffort;
   onChange: (selection: ModelSelection) => void;
   enhanced: boolean;
   disabled: boolean;
@@ -187,8 +194,9 @@ function EffortPicker({ value, modelName, onChange, enhanced, disabled }: {
   const panel = useRef<HTMLDivElement>(null);
   const slider = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
-  const levels = effortOptions(value.provider, value.model);
-  const standard = defaultEffort(value.provider, value.model);
+  const staticLevels = effortOptions(value.provider, value.model);
+  const levels = allowedEfforts?.length ? allowedEfforts : staticLevels.length ? staticLevels : (["none", "low", "high", "max"] as const);
+  const standard = fallbackEffort ?? defaultEffort(value.provider, value.model);
   const effort = levels.find(item => item === value.reasoningEffort) ?? standard;
   const levelIndex = Math.max(0, levels.indexOf(effort));
   const effortPct = levels.length > 1 ? Math.round((levelIndex / (levels.length - 1)) * 100) : 100;
@@ -263,7 +271,12 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
   const [active, setActive] = useState<string | null>(null);
   const open = enhanced && !disabled && active !== null;
   const choices = catalog.groups.flatMap(item => item.models.map(model => ({
-    provider: item.provider, model: model.id, name: model.name, code: item.provider + ":" + model.id,
+    provider: item.provider,
+    model: model.id,
+    name: model.name,
+    code: item.provider + ":" + model.id,
+    effortOptions: model.effortOptions,
+    defaultEffort: model.defaultEffort,
   })));
   const code = value.provider + ":" + value.model;
   const selected = choices.find(choice => choice.code === code);
@@ -372,7 +385,8 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
         </button>)}
       </div>)}
     </div>}
-    {hydrated && <EffortPicker key={code} value={value} modelName={selected?.name ?? value.model} onChange={onChange}
+    {hydrated && <EffortPicker key={code} value={value} modelName={selected?.name ?? value.model}
+      allowedEfforts={selected?.effortOptions} fallbackEffort={selected?.defaultEffort} onChange={onChange}
       enhanced={enhanced} disabled={disabled} />}
     <span id={id + "-status"} className="model-readiness">{status}</span>
     {native && <><input type="hidden" name="provider" value={value.provider} /><input type="hidden" name="model" value={value.model} />

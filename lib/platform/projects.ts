@@ -2,7 +2,7 @@ import { agentRunManager } from "@/lib/agent/run-manager";
 import { isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
-import { defaultEffort, defaultSelection, effortOptions, isProvider, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
+import { defaultEffort, defaultSelection, effortOptions, isProvider, isValidProviderId, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
 import { wakeQueue } from "@/lib/runner/gateway";
 import { queuePositions } from "@/lib/runner/scheduler";
 import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
@@ -34,11 +34,19 @@ async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
   }
   if (provider === undefined && model === undefined && reasoningEffort === undefined) return { prompt, requestId, title: customTitle };
   const config = await getCommercialConfig(db);
+  const dynamicProvider = typeof provider === "string"
+    ? config.providers.find((item) => item.id === provider && item.enabled)
+    : undefined;
   const dynamicModel = typeof provider === "string" && typeof model === "string"
     ? config.models.find((item) => item.providerId === provider && item.modelId === model && item.enabled)
     : undefined;
-  if (!isProvider(provider) || typeof model !== "string" || (!dynamicModel && !validSelection(provider, model)))
+  if (
+    !isValidProviderId(provider) ||
+    typeof model !== "string" ||
+    !(dynamicModel && dynamicProvider) && (!isProvider(provider) || !validSelection(provider, model))
+  ) {
     throw new ApiError(400, "这个模型当前不可选，请重新选择。");
+  }
   const allowedEfforts = dynamicModel ? dynamicModel.effortOptions : effortOptions(provider, model);
   const effort = allowedEfforts.find(value => value === reasoningEffort);
   if (reasoningEffort !== undefined && !effort)
@@ -56,13 +64,23 @@ function matchesReplay(original: ModelSelection, selection?: ModelSelection) {
     (selection.reasoningEffort === undefined || original.reasoningEffort === selection.reasoningEffort));
 }
 
-function resolveTurnSelection(turn: Turn, thread?: ModelSelection): ModelSelection {
-  const previous = thread && validLaunchSelection(thread.provider, thread.model) ? thread : defaultSelection;
+async function resolveTurnSelection(db: PlatformDatabase, turn: Turn, thread?: ModelSelection): Promise<ModelSelection> {
+  const config = await getCommercialConfig(db).catch(() => null);
+  const isDynamicActive = (p: string, m: string) =>
+    Boolean(
+      config?.providers.some(pr => pr.id === p && pr.enabled) &&
+      config?.models.find(mo => mo.providerId === p && mo.modelId === m && mo.enabled),
+    );
+  const previous = thread && (isDynamicActive(thread.provider, thread.model) || validLaunchSelection(thread.provider, thread.model))
+    ? thread
+    : defaultSelection;
   const selected = turn.selection ?? previous;
-  if (!validLaunchSelection(selected.provider, selected.model))
+  const dynamicModel = config?.models.find(mo => mo.providerId === selected.provider && mo.modelId === selected.model && mo.enabled);
+  const dynamicOk = Boolean(dynamicModel && config?.providers.some(pr => pr.id === selected.provider && pr.enabled));
+  if (!dynamicOk && !validLaunchSelection(selected.provider, selected.model))
     throw new ApiError(400, "此模型已停止接受新任务，请重新选择模型。");
   const inherited = selected.provider === previous.provider && selected.model === previous.model ? previous.reasoningEffort : undefined;
-  const reasoningEffort = selected.reasoningEffort ?? inherited ?? defaultEffort(selected.provider, selected.model);
+  const reasoningEffort = selected.reasoningEffort ?? inherited ?? dynamicModel?.defaultEffort ?? defaultEffort(selected.provider, selected.model);
   return {provider: selected.provider, model: selected.model, reasoningEffort};
 }
 
@@ -118,7 +136,7 @@ export async function createProject(db: PlatformDatabase, request: Request) {
       if (!replay) throw new ApiError(409, "这个请求标识已用于其他项目或模型，请重新发送。");
       return summary(replay);
     }
-    const selected = resolveTurnSelection(turn);
+    const selected = await resolveTurnSelection(tx, turn);
     await assertCanStartGeneration(tx, owner.id, selected.provider, selected.model);
     const id = crypto.randomUUID();
     const at = new Date(now).toISOString();
@@ -284,7 +302,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         submittedTaskId = saved.jobId;
       }
       else {
-        const selected = resolveTurnSelection(turn, thread);
+        const selected = await resolveTurnSelection(tx, turn, thread);
         await assertCanStartGeneration(tx, project.ownerId, selected.provider, selected.model);
         const at = new Date(Math.max(Date.now(), Date.parse(project.updatedAt), Date.parse(thread.updatedAt))).toISOString();
         const created = await saveTurn(tx, id, thread.id, turn, selected, at);

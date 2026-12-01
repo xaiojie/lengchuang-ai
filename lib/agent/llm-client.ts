@@ -51,7 +51,7 @@ export interface StreamTurnResult {
   upstreamStatus: number;
 }
 
-const ENDPOINTS: Record<Provider, string> = {
+const ENDPOINTS: Record<string, string> = {
   deepseek: "https://api.deepseek.com/v1/chat/completions",
   moonshotai: "https://api.moonshot.cn/v1/chat/completions",
 };

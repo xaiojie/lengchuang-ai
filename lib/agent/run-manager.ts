@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { getDb, type PlatformDatabase } from "@/db";
-import { isLaunchProvider, type Provider, type ReasoningEffort } from "@/lib/models";
+import { isValidProviderId, type Provider, type ReasoningEffort } from "@/lib/models";
 import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
 import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
@@ -267,7 +267,7 @@ class AgentRunManager {
       });
 
       if (!nextJob) return false;
-      const provider: Provider = isLaunchProvider(nextJob.provider) ? nextJob.provider : "deepseek";
+      const provider: Provider = isValidProviderId(nextJob.provider) ? nextJob.provider : "deepseek";
       this.startJob({
         jobId: nextJob.id,
         projectId,
@@ -423,7 +423,7 @@ class AgentRunManager {
   ) {
     const db = getDb();
     const wsKey = workspaceKeyFor(params.projectId, params.threadId);
-    const provider: Provider = isLaunchProvider(params.provider) ? params.provider : "deepseek";
+    const provider: Provider = isValidProviderId(params.provider) ? params.provider : "deepseek";
     const startedIso = new Date().toISOString();
 
     try {

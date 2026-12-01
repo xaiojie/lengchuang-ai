@@ -1,10 +1,15 @@
 import catalog from "@/services/harness/models.json";
 
-export type Provider = "deepseek" | "moonshotai";
+export type Provider = string;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 export interface ModelSelection { provider: Provider; model: string; reasoningEffort?: ReasoningEffort }
 export interface ModelGroup { provider: Provider; name: string; models: { id: string; name: string }[] }
 export const modelGroups = catalog as ModelGroup[];
+
+export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
+export function isValidProviderId(value: unknown): value is Provider {
+  return typeof value === "string" && PROVIDER_ID_RE.test(value);
+}
 
 export function isLaunchProvider(value: unknown): value is Provider {
   return value === "deepseek" || value === "moonshotai";
