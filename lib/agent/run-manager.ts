@@ -5,7 +5,15 @@ import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
 import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
-import { streamChatCompletion, type ChatMessageParam, type ChatToolDefinition } from "./llm-client";
+import { MAX_TEXT_IN_PROMPT_CHARS, parseMessageAttachments } from "./attachments";
+import {
+  analyzeImagesWithVisionBridge,
+  streamChatCompletion,
+  supportsNativeVision,
+  type ChatContentPart,
+  type ChatMessageParam,
+  type ChatToolDefinition,
+} from "./llm-client";
 import { buildSandboxSystemPrompt } from "./prompt";
 import { compactSnapshotForDb, isTerminalRun, reconcileSnapshot, type AgentRunSnapshot, type AgentStep } from "./types";
 
@@ -507,9 +515,81 @@ class AgentRunManager {
 
       for (const msg of history) {
         if (msg.id === params.messageId) continue;
-        messages.push({ role: msg.role, content: msg.content });
+        if (msg.role === "user") {
+          const parsedHist = parseMessageAttachments(msg.content);
+          const attHint = parsedHist.attachments.length
+            ? `\n[历史附带文件：${parsedHist.attachments.map((a) => `${a.name} (${a.workspacePath})`).join("、")}]`
+            : "";
+          messages.push({ role: "user", content: `${parsedHist.text}${attHint}`.trim() });
+        } else {
+          messages.push({ role: msg.role, content: msg.content });
+        }
       }
-      messages.push({ role: "user", content: params.prompt });
+
+      // Build current user turn message (supports both multimodal image_url and text/code file attachments)
+      const parsedTurn = parseMessageAttachments(params.prompt);
+      if (parsedTurn.attachments.length === 0) {
+        messages.push({ role: "user", content: parsedTurn.text });
+      } else {
+        const attachmentNotes: string[] = [];
+        const imageParts: ChatContentPart[] = [];
+        const bridgeImages: Array<{ name: string; dataUrl: string }> = [];
+        for (const att of parsedTurn.attachments) {
+          if (att.kind === "image") {
+            const webPath = att.publicUrl || `./uploads/${att.workspacePath.split("/").pop() || att.name}`;
+            attachmentNotes.push(
+              `- [图片] ${att.name}：已保存到工作区 \`${att.workspacePath}\`（网页中请用 \`${webPath}\` 引用）`,
+            );
+            try {
+              if (att.mimeType === "image/svg+xml") {
+                const svgText = await sandboxManager.readRawFile(wsKey, att.workspacePath);
+                const snippet = svgText.slice(0, MAX_TEXT_IN_PROMPT_CHARS);
+                attachmentNotes.push(`  SVG 源码预览：\n\`\`\`xml\n${snippet}\n\`\`\``);
+              } else {
+                const buf = await sandboxManager.readRawBuffer(wsKey, att.workspacePath);
+                const dataUrl = `data:${att.mimeType};base64,${buf.toString("base64")}`;
+                imageParts.push({ type: "image_url", image_url: { url: dataUrl } });
+                bridgeImages.push({ name: att.name, dataUrl });
+              }
+            } catch {
+              // Image file missing on disk; still keep path reference
+            }
+          } else {
+            attachmentNotes.push(`- [文件] ${att.name}：已保存到工作区 \`${att.workspacePath}\``);
+            try {
+              const rawText = await sandboxManager.readRawFile(wsKey, att.workspacePath);
+              const truncated = rawText.length > MAX_TEXT_IN_PROMPT_CHARS;
+              const body = truncated
+                ? `${rawText.slice(0, MAX_TEXT_IN_PROMPT_CHARS)}\n...(内容已截断，完整文件请用 read_file 读取 ${att.workspacePath})`
+                : rawText;
+              attachmentNotes.push(`\`\`\`\n${body}\n\`\`\``);
+            } catch {
+              // File missing on disk
+            }
+          }
+        }
+        let enrichedText = `${parsedTurn.text}\n\n[用户本轮上传的附件]\n${attachmentNotes.join("\n")}`;
+        if (imageParts.length > 0 && supportsNativeVision(provider, params.model)) {
+          messages.push({
+            role: "user",
+            content: [{ type: "text", text: enrichedText }, ...imageParts],
+          });
+        } else {
+          if (bridgeImages.length > 0) {
+            run.snapshot.phase = "正在用视觉引擎解析上传图片…";
+            this.emit(run, false, db);
+            const visionSummary = await analyzeImagesWithVisionBridge(
+              bridgeImages,
+              parsedTurn.text,
+              run.controller.signal,
+            );
+            if (visionSummary) {
+              enrichedText += `\n\n[视觉引擎对上传图片的详细解析]\n${visionSummary}`;
+            }
+          }
+          messages.push({ role: "user", content: enrichedText });
+        }
+      }
 
       let finalAssistantText = "";
       let completedNaturally = false;

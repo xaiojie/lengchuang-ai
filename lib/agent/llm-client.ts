@@ -21,9 +21,13 @@ export interface ToolCallItem {
   };
 }
 
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export type ChatMessageParam =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string | ChatContentPart[] }
   | {
       role: "assistant";
       content: string | null;
@@ -35,6 +39,105 @@ export type ChatMessageParam =
       tool_call_id: string;
       content: string;
     };
+
+export function supportsNativeVision(provider: string, model: string): boolean {
+  const key = `${provider}/${model}`.toLowerCase();
+  if (key === "deepseek/deepseek-flash") return true;
+  if (provider === "moonshotai" && /^kimi-k(2\.7|3)/i.test(model)) return true;
+  if (provider === "zhipu" && /(4v|5v|vision|vl)/i.test(model)) return true;
+  return false;
+}
+
+const VISION_BRIDGE_CANDIDATES: Array<{ provider: Provider; model: string; disableThinking?: boolean }> = [
+  { provider: "deepseek", model: "deepseek-flash", disableThinking: true },
+  { provider: "moonshotai", model: "kimi-k3.1-pro", disableThinking: true },
+  { provider: "moonshotai", model: "kimi-k2.7-code-highspeed" },
+];
+
+/**
+ * Extracts a structured UI/layout/color/copy specification from uploaded images using
+ * a native vision model, so text-only coding models (e.g. deepseek-v4-pro, glm-5.3-flash)
+ * can faithfully reproduce uploaded mockups and screenshots.
+ */
+export async function analyzeImagesWithVisionBridge(
+  images: Array<{ name: string; dataUrl: string }>,
+  userPrompt: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (!images.length) return null;
+  const promptText = [
+    "你是资深前端 UI 视觉分析师。用户上传了以下参考图片/截图，并附带需求：",
+    `「${userPrompt.slice(0, 600)}」`,
+    `图片列表：${images.map((img, i) => `图${i + 1}: ${img.name}`).join("、")}。`,
+    "请按开发可直接落地的精度，用中文简洁列出每张图的：",
+    "1. 整体风格、主背景色/卡片色/强调色（给出接近的 HEX 色值）；",
+    "2. 页面分区与布局结构（导航、首屏、栅格列数、侧栏/弹窗等）；",
+    "3. 关键文字标题、按钮文案、数据字段与视觉细节（圆角、阴影、图标、图表类型）。",
+    "直接输出结构化要点，控制在 700 字以内。",
+  ].join("\n");
+
+  const content: ChatContentPart[] = [
+    { type: "text", text: promptText },
+    ...images.map((img) => ({ type: "image_url" as const, image_url: { url: img.dataUrl } })),
+  ];
+
+  for (const candidate of VISION_BRIDGE_CANDIDATES) {
+    if (signal?.aborted) return null;
+    const runtime = await resolveProviderRuntime(getDb(), candidate.provider).catch(() => null);
+    if (runtime && !runtime.enabled) continue;
+    const key = runtime?.apiKey || platformKey(candidate.provider);
+    const endpoint = runtime?.baseUrl || ENDPOINTS[candidate.provider];
+    if (!key || !endpoint) continue;
+
+    try {
+      const body: Record<string, unknown> = {
+        model: candidate.model,
+        max_tokens: 1500,
+        messages: [{ role: "user", content }],
+      };
+      if (candidate.disableThinking) {
+        body.thinking = { type: "disabled" };
+      }
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const text = json.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+    } catch {
+      // Try next vision bridge candidate
+    }
+  }
+  return null;
+}
+
+function hasMultimodalContent(messages: ChatMessageParam[]): boolean {
+  return messages.some((m) => m.role === "user" && Array.isArray(m.content));
+}
+
+function downgradeMultimodalMessages(messages: ChatMessageParam[]): ChatMessageParam[] {
+  return messages.map((m) => {
+    if (m.role !== "user" || !Array.isArray(m.content)) return m;
+    const textParts: string[] = [];
+    let imageCount = 0;
+    for (const part of m.content) {
+      if (part.type === "text") textParts.push(part.text);
+      else if (part.type === "image_url") imageCount++;
+    }
+    const suffix =
+      imageCount > 0
+        ? `\n\n[系统说明：当前所选模型暂不支持直接视觉识图（已自动降级为纯文本模式）。上述 ${imageCount} 张用户上传的图片已保存到工作区 public/uploads/，你仍可在网页中直接通过 ./uploads/... 引用它们，并依据用户的文字描述完成界面与功能开发。]`
+        : "";
+    return { role: "user", content: `${textParts.join("\n")}${suffix}`.trim() };
+  });
+}
 
 export interface StreamTurnUsage {
   inputTokens: number | null;
@@ -122,6 +225,7 @@ export async function streamChatCompletion(params: {
 
   const extra = effortPayload(params.provider, params.reasoningEffort);
   let useExtra = Object.keys(extra).length > 0;
+  let allowMultimodal = hasMultimodalContent(params.messages);
   let res!: Response;
   const MAX_RETRIES = 6;
 
@@ -129,9 +233,10 @@ export async function streamChatCompletion(params: {
     if (params.signal?.aborted) {
       throw new Error("任务已取消。");
     }
+    const outboundMessages = allowMultimodal ? params.messages : downgradeMultimodalMessages(params.messages);
     const baseBody: Record<string, unknown> = {
       model: params.model,
-      messages: params.messages,
+      messages: outboundMessages,
       tools: params.tools,
       tool_choice: "auto",
       stream: true,
@@ -149,9 +254,16 @@ export async function streamChatCompletion(params: {
       signal: params.signal,
     });
 
-    // Fallback on HTTP 400: step down max_tokens if rejected, or drop provider-specific thinking param
-    if (res.status === 400 && attempt < MAX_RETRIES) {
+    // Fallback on HTTP 400/422: downgrade multimodal image_url for text-only models, step down max_tokens, or drop thinking param
+    if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
+      if (
+        allowMultimodal &&
+        /image_url|image|vision|multimodal|content.*string|unknown variant|deserialize/i.test(errBody)
+      ) {
+        allowMultimodal = false;
+        continue;
+      }
       if (/max_tokens|max_completion_tokens|output.*token|token.*limit/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
         maxTokenIdx++;
         continue;
@@ -161,7 +273,7 @@ export async function streamChatCompletion(params: {
         continue;
       }
       const brief = errBody.slice(0, 300).replace(/\s+/g, " ");
-      throw new Error(`模型服务请求失败（HTTP 400）：${brief || res.statusText}`);
+      throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
     }
 
     // Auto backoff on HTTP 429 (RPM / concurrency) or transient 502/503/504

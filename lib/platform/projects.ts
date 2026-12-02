@@ -1,5 +1,13 @@
-import { agentRunManager } from "@/lib/agent/run-manager";
+import {
+  buildAttachmentWorkspacePath,
+  encodeMessageWithAttachments,
+  validateAttachments,
+  type StoredAttachmentMeta,
+  type UploadedAttachmentInput,
+} from "@/lib/agent/attachments";
+import { agentRunManager, workspaceKeyFor } from "@/lib/agent/run-manager";
 import { isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
+import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
 import { defaultEffort, defaultSelection, effortOptions, isProvider, isValidProviderId, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
@@ -17,22 +25,71 @@ import { getTurnUsage } from "./usage-cost";
 import { readThreadGoal } from "./thread-goal";
 import { assertCanStartGeneration } from "./wallet";
 
-interface Turn { prompt: string; requestId: string; selection?: ModelSelection; title?: string }
+interface Turn {
+  prompt: string;
+  storedPrompt: string;
+  attachments: UploadedAttachmentInput[];
+  storedAttachments: StoredAttachmentMeta[];
+  requestId: string;
+  selection?: ModelSelection;
+  title?: string;
+}
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
+const MAX_TURN_BODY_BYTES = 14 * 1024 * 1024; // Supports up to 5 base64 images + text prompt
+
+async function persistTurnAttachments(
+  projectId: string,
+  threadId: string,
+  attachments: UploadedAttachmentInput[],
+  metas: StoredAttachmentMeta[],
+) {
+  if (!attachments.length) return;
+  const wsKey = workspaceKeyFor(projectId, threadId);
+  for (let i = 0; i < attachments.length; i++) {
+    const att = attachments[i];
+    const meta = metas[i];
+    if (!meta) continue;
+    if (att.kind === "image") {
+      const commaIdx = att.data.indexOf(",");
+      const b64 = commaIdx >= 0 ? att.data.slice(commaIdx + 1) : att.data;
+      const buf = Buffer.from(b64, "base64");
+      await sandboxManager.writeBinaryFile(wsKey, meta.workspacePath, buf);
+    } else {
+      await sandboxManager.writeFile(wsKey, meta.workspacePath, att.data);
+    }
+  }
+}
+
 async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
-  const { prompt, requestId, provider, model, reasoningEffort, title } = await readObject(request);
-  if (typeof prompt !== "string" || !prompt.trim()) throw new ApiError(400, "请输入你的想法。");
+  const { prompt: rawPrompt, requestId, provider, model, reasoningEffort, title, attachments: rawAttachments } =
+    await readObject(request, MAX_TURN_BODY_BYTES);
+  const validatedAtt = validateAttachments(rawAttachments);
+  if (!validatedAtt.ok) throw new ApiError(400, validatedAtt.error);
+  const attachments = validatedAtt.items;
+  const promptText = typeof rawPrompt === "string" ? rawPrompt.trim() : "";
+  if (!promptText && attachments.length === 0) throw new ApiError(400, "请输入你的想法或上传参考图片/文件。");
+  const prompt = promptText || "请参考我上传的图片或文件实现需求。";
   if (prompt.length > 8000) throw new ApiError(400, "每条消息最多可输入 8000 个字符。");
   if (typeof requestId !== "string" || !/^[A-Za-z0-9._:~-]{1,128}$/.test(requestId))
     throw new ApiError(400, "请求标识无效，请重新提交。");
+  const storedAttachments: StoredAttachmentMeta[] = attachments.map((att, idx) => ({
+    name: att.name,
+    mimeType: att.mimeType,
+    size: att.size,
+    kind: att.kind,
+    ...buildAttachmentWorkspacePath(att, `${requestId}:${idx}`),
+  }));
+  const storedPrompt = encodeMessageWithAttachments(prompt, storedAttachments);
   let customTitle: string | undefined;
   if (typeof title === "string" && title.trim()) {
     const normalized = title.trim().replace(/\s+/g, " ");
     if (Array.from(normalized).length > 96) throw new ApiError(400, "项目名称最多 96 个字符。");
     customTitle = normalized;
   }
-  if (provider === undefined && model === undefined && reasoningEffort === undefined) return { prompt, requestId, title: customTitle };
+  if (provider === undefined && model === undefined && reasoningEffort === undefined) {
+    return { prompt, storedPrompt, attachments, storedAttachments, requestId, title: customTitle };
+  }
   const config = await getCommercialConfig(db);
   const dynamicProvider = typeof provider === "string"
     ? config.providers.find((item) => item.id === provider && item.enabled)
@@ -51,7 +108,15 @@ async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
   const effort = allowedEfforts.find(value => value === reasoningEffort);
   if (reasoningEffort !== undefined && !effort)
     throw new ApiError(400, "此模型不支持所选推理强度，请重新选择。");
-  return { prompt, requestId, title: customTitle, selection: { provider, model, reasoningEffort: effort } };
+  return {
+    prompt,
+    storedPrompt,
+    attachments,
+    storedAttachments,
+    requestId,
+    title: customTitle,
+    selection: { provider, model, reasoningEffort: effort },
+  };
 }
 
 function summary(project: Project) {
@@ -88,7 +153,7 @@ async function saveTurn(tx: PlatformDatabase, projectId: string, threadId: strin
   const id = crypto.randomUUID();
   const jobId = crypto.randomUUID();
   await tx.prepare("INSERT INTO messages(id,project_id,thread_id,role,content,request_id,created_at) VALUES(?,?,?,'user',?,?,?)")
-    .bind(id, projectId, threadId, turn.prompt, turn.requestId, at).run();
+    .bind(id, projectId, threadId, turn.storedPrompt, turn.requestId, at).run();
   const goal = await readThreadGoal(tx, projectId, threadId, true);
   // In Sandbox Agent v2 mode, enforce strict per-thread FIFO serial execution:
   // start immediately when the thread is idle, otherwise enqueue cleanly without aborting the active run.
@@ -131,7 +196,7 @@ export async function createProject(db: PlatformDatabase, request: Request) {
         WHERE p.creation_request_id=? AND p.owner_id IN (${accessibleOwners}) ORDER BY p.seq`,
     ).bind(turn.requestId, visitor.tokenHash, now).all<Project & { content: string | null; sentProvider: ModelSelection["provider"] | null; sentModel: string | null; sentEffort: ReasoningEffort | null }>();
     if (existing.results.length) {
-      const replay = existing.results.find(row => row.content === turn.prompt && row.sentProvider && row.sentModel &&
+      const replay = existing.results.find(row => row.content === turn.storedPrompt && row.sentProvider && row.sentModel &&
         matchesReplay({provider: row.sentProvider, model: row.sentModel, reasoningEffort: row.sentEffort ?? undefined}, turn.selection));
       if (!replay) throw new ApiError(409, "这个请求标识已用于其他项目或模型，请重新发送。");
       return summary(replay);
@@ -151,6 +216,9 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     if (!turn.title) autoTitleSeed = { id, title, selected };
     return { id, title, updatedAt: at, ...selected };
   });
+  if (turn.attachments.length > 0) {
+    await persistTurnAttachments(project.id, project.id, turn.attachments, turn.storedAttachments);
+  }
   if (process.env.LC_SANDBOX_AGENT === "1" && sandboxStart) {
     const start = sandboxStart as { jobId: string; projectId: string; threadId: string; messageId: string; selected: ModelSelection };
     agentRunManager.startJob({
@@ -158,7 +226,7 @@ export async function createProject(db: PlatformDatabase, request: Request) {
       projectId: start.projectId,
       threadId: start.threadId,
       messageId: start.messageId,
-      prompt: turn.prompt,
+      prompt: turn.storedPrompt,
       provider: start.selected.provider,
       model: start.selected.model,
       reasoningEffort: start.selected.reasoningEffort,
@@ -297,7 +365,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         WHERE m.project_id=? AND m.request_thread_id=? AND m.request_id=?`)
         .bind(id,thread.id,turn.requestId).first<SavedTurn>();
       if (saved) {
-        if (saved.content !== turn.prompt || !matchesReplay(saved, turn.selection))
+        if (saved.content !== turn.storedPrompt || !matchesReplay(saved, turn.selection))
           throw new ApiError(409, "这个请求已提交过不同的内容、模型或推理强度，请重新发送。");
         submittedTaskId = saved.jobId;
       }
@@ -308,7 +376,7 @@ async function detail(db: PlatformDatabase, request: Request, id: string, turn?:
         const created = await saveTurn(tx, id, thread.id, turn, selected, at);
         submittedTaskId = created.jobId;
         if (!created.queued) {
-          startParams = { jobId: created.jobId, projectId: id, threadId: thread.id, messageId: created.messageId, prompt: turn.prompt, selected };
+          startParams = { jobId: created.jobId, projectId: id, threadId: thread.id, messageId: created.messageId, prompt: turn.storedPrompt, selected };
         }
         await tx.prepare("UPDATE project_threads SET provider=?,model=?,reasoning_effort=?,updated_at=? WHERE id=? AND project_id=?")
           .bind(selected.provider, selected.model, selected.reasoningEffort ?? null, at, thread.id, id).run();
@@ -335,7 +403,11 @@ export async function getProject(db: PlatformDatabase, request: Request, id: str
 }
 
 export async function addMessage(db: PlatformDatabase, request: Request, id: string) {
-  const { payload, startParams } = await detail(db, request, id, await readTurn(db, request));
+  const turn = await readTurn(db, request);
+  const { payload, startParams } = await detail(db, request, id, turn);
+  if (turn.attachments.length > 0) {
+    await persistTurnAttachments(id, payload.thread.id, turn.attachments, turn.storedAttachments);
+  }
   if (process.env.LC_SANDBOX_AGENT === "1" && startParams) {
     agentRunManager.startJob({
       jobId: startParams.jobId,

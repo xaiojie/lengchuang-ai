@@ -36,7 +36,38 @@ const TEMPLATE_DIR = resolve(process.cwd(), "docker/sandbox-base/template");
 const IGNORED_NAMES = new Set(["node_modules", "dist", ".git", ".vite", "data", ".DS_Store"]);
 const MAX_SNAPSHOT_FILES = 150;
 const MAX_SNAPSHOT_FILE_BYTES = 256 * 1024;
+const MAX_BINARY_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+const BINARY_SNAPSHOT_PREFIX = "__LC_BASE64__:";
+const BINARY_SNAPSHOT_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".ico",
+  ".avif",
+  ".woff",
+  ".woff2",
+]);
 const MAX_EXEC_OUTPUT = 24_000;
+
+function isBinaryAssetPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  for (const ext of BINARY_SNAPSHOT_EXTS) {
+    if (lower.endsWith(ext)) return true;
+  }
+  return false;
+}
+
+function writeSnapshotEntry(absPath: string, content: string) {
+  mkdirSync(dirname(absPath), { recursive: true });
+  if (content.startsWith(BINARY_SNAPSHOT_PREFIX)) {
+    const buf = Buffer.from(content.slice(BINARY_SNAPSHOT_PREFIX.length), "base64");
+    writeFileSync(absPath, buf);
+    return;
+  }
+  writeFileSync(absPath, content, "utf8");
+}
 
 function safeWorkspaceDir(workspaceKey: string): string {
   const hash = createHash("sha256").update(workspaceKey).digest("hex").slice(0, 20);
@@ -95,8 +126,7 @@ function seedWorkspace(dir: string, seedFiles?: Record<string, string>) {
       for (const [rel, content] of Object.entries(seedFiles)) {
         try {
           const { absPath } = resolveSafePath(dir, rel);
-          mkdirSync(dirname(absPath), { recursive: true });
-          writeFileSync(absPath, content, "utf8");
+          writeSnapshotEntry(absPath, content);
         } catch {
           // Skip invalid paths
         }
@@ -122,8 +152,7 @@ function syncPublishedFiles(dir: string, files: Record<string, string>) {
     if (rel === "data" || rel.startsWith("data/")) continue;
     try {
       const { absPath } = resolveSafePath(dir, rel);
-      mkdirSync(dirname(absPath), { recursive: true });
-      writeFileSync(absPath, content, "utf8");
+      writeSnapshotEntry(absPath, content);
     } catch {
       // Skip invalid paths
     }
@@ -719,6 +748,22 @@ class DockerSandboxManager implements SandboxProvider {
     return readFileSync(absPath, "utf8");
   }
 
+  async readRawBuffer(workspaceKey: string, relPath: string): Promise<Buffer> {
+    const dir = safeWorkspaceDir(workspaceKey);
+    const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    if (!existsSync(absPath)) throw new Error(`文件不存在：${cleanRel}`);
+    return readFileSync(absPath);
+  }
+
+  async writeBinaryFile(workspaceKey: string, relPath: string, data: Buffer): Promise<{ path: string; bytes: number }> {
+    const dir = safeWorkspaceDir(workspaceKey);
+    const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    this.touch(containerNameFor(workspaceKey));
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, data);
+    return { path: cleanRel, bytes: data.byteLength };
+  }
+
   async writeFile(workspaceKey: string, relPath: string, content: string): Promise<FileMutationResult> {
     const dir = safeWorkspaceDir(workspaceKey);
     const { absPath, cleanRel } = resolveSafePath(dir, relPath);
@@ -880,11 +925,18 @@ class DockerSandboxManager implements SandboxProvider {
     const dir = safeWorkspaceDir(workspaceKey);
     const snapshot: Record<string, string> = {};
     for (const entry of entries.slice(0, MAX_SNAPSHOT_FILES)) {
-      if (entry.size > MAX_SNAPSHOT_FILE_BYTES) continue;
+      const isBinary = isBinaryAssetPath(entry.path);
+      const limit = isBinary ? MAX_BINARY_SNAPSHOT_BYTES : MAX_SNAPSHOT_FILE_BYTES;
+      if (entry.size > limit) continue;
       const full = join(dir, entry.path);
       try {
         const st = statSync(full);
-        if (st.isFile()) snapshot[entry.path] = readFileSync(full, "utf8");
+        if (!st.isFile()) continue;
+        if (isBinary) {
+          snapshot[entry.path] = BINARY_SNAPSHOT_PREFIX + readFileSync(full).toString("base64");
+        } else {
+          snapshot[entry.path] = readFileSync(full, "utf8");
+        }
       } catch {
         // skip
       }

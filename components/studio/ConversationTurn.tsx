@@ -1,4 +1,5 @@
-import { MonitorPlay } from "lucide-react";
+import { FileText, MonitorPlay } from "lucide-react";
+import { formatAttachmentSize, parseMessageAttachments } from "@/lib/agent/attachments";
 import { isTerminalRun, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { AgentTimeline } from "./AgentTimeline";
 import { GenerationActivity, hasActivity, taskAnchor, VersionChecks } from "./GenerationActivity";
@@ -8,16 +9,80 @@ import { TurnUsage } from "./TurnUsage";
 import type { TurnUsageSummary } from "@/lib/platform/usage-cost";
 import type { ChatMessage, TurnTask } from "./thread-state";
 
-function Message({message}: {message: ChatMessage}) {
-  return <article className={"ws-turn " + message.role}>
-    <div className="ws-turn-meta"><strong>{message.role === "user" ? "你" : "棱创AI"}</strong>
-      <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit"})}</time>
-    </div>
-    {message.role === "assistant" ? <MessageText text={message.content}/> : <p className="turn-content">{message.content}</p>}
-  </article>;
+function Message({
+  message,
+  projectId,
+  threadId,
+  onOpenSandboxFile,
+}: {
+  message: ChatMessage;
+  projectId?: string;
+  threadId?: string | null;
+  onOpenSandboxFile?: (path: string) => void;
+}) {
+  if (message.role === "assistant") {
+    return (
+      <article className="ws-turn assistant">
+        <div className="ws-turn-meta">
+          <strong>棱创AI</strong>
+          <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>
+        </div>
+        <MessageText text={message.content} />
+      </article>
+    );
+  }
+  const { text, attachments } = parseMessageAttachments(message.content);
+  const threadParam = threadId && threadId !== projectId ? `&thread=${encodeURIComponent(threadId)}` : "";
+  return (
+    <article className="ws-turn user">
+      <div className="ws-turn-meta">
+        <strong>你</strong>
+        <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>
+      </div>
+      {text && <p className="turn-content">{text}</p>}
+      {attachments.length > 0 && (
+        <div className="ws-turn-attachments" aria-label="本条消息附件">
+          {attachments.map((att) => {
+            if (att.kind === "image" && projectId) {
+              const rawUrl = `/api/sandbox/${encodeURIComponent(projectId)}/files?path=${encodeURIComponent(att.workspacePath)}&raw=1${threadParam}`;
+              return (
+                <a
+                  key={att.workspacePath}
+                  href={rawUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ws-turn-att-img"
+                  title={`${att.name} (${formatAttachmentSize(att.size)}) — 点击查看原图`}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={rawUrl} alt={att.name} loading="lazy" decoding="async" />
+                  <span>{att.name}</span>
+                </a>
+              );
+            }
+            return (
+              <button
+                key={att.workspacePath}
+                type="button"
+                className="ws-turn-att-file"
+                title={`在源码面板查看 ${att.workspacePath}`}
+                onClick={() => onOpenSandboxFile?.(att.workspacePath)}
+              >
+                <FileText size={13} aria-hidden="true" />
+                <span>{att.name}</span>
+                {att.size > 0 && <small>{formatAttachmentSize(att.size)}</small>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </article>
+  );
 }
 
 export function ConversationTurn({
+  projectId,
+  threadId,
   message,
   task,
   liveSnapshot,
@@ -32,6 +97,8 @@ export function ConversationTurn({
   onOpenSandboxFile,
   usage,
 }: {
+  projectId?: string;
+  threadId?: string | null;
   message?: ChatMessage;
   task?: TurnTask;
   liveSnapshot?: AgentRunSnapshot;
@@ -52,8 +119,8 @@ export function ConversationTurn({
   const v2 = snapshot && task ? reconcileSnapshot(snapshot, task.status) : snapshot;
 
   return <div className={"ws-conversation-turn" + (task ? " ws-task" : "")} data-state={v2?.status ?? task?.status}>
-    {message && <Message message={message}/>}
-    {!message && task?.prompt && <small className="ws-task-prompt">{task.prompt}</small>}
+    {message && <Message message={message} projectId={projectId} threadId={threadId} onOpenSandboxFile={onOpenSandboxFile} />}
+    {!message && task?.prompt && <small className="ws-task-prompt">{parseMessageAttachments(task.prompt).text}</small>}
     {task && <div id={taskAnchor(task.id)} tabIndex={-1} className="ws-turn-progress">
       <TaskStatus
         task={v2 && !isTerminalRun(task.status) && task.status !== "cancelling" ? { ...task, status: v2.status } : task}

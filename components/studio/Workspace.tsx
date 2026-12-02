@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import {
   ArrowRight,
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   CircleUserRound,
+  FileText,
   Folder,
   FolderGit2,
   Gamepad2,
@@ -17,6 +18,7 @@ import {
   ListPlus,
   MessageCircle,
   Monitor,
+  Paperclip,
   Pencil,
   Plus,
   Search,
@@ -36,7 +38,15 @@ import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
 import { ConversationTurn } from "./ConversationTurn";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
+import {
+  FILE_INPUT_ACCEPT,
+  formatAttachmentSize,
+  MAX_ATTACHMENTS_PER_TURN,
+  stripAttachmentMarker,
+  type UploadedAttachmentInput,
+} from "@/lib/agent/attachments";
 import { isTerminalRun } from "@/lib/agent/types";
+import { readBrowserAttachmentFile } from "./attachment-reader";
 import { useSandboxStream } from "./useSandboxStream";
 import type { SandboxInfo } from "@/lib/sandbox/types";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
@@ -140,6 +150,26 @@ export function Workspace({
   const [prompt, setPrompt] = useTabDraft(scope + "prompt");
   const [choice, setChoice] = useTabDraft(scope + "model");
   const [previousRequest, setPreviousRequest] = useTabDraft(scope + "send");
+  const [attachmentsState, setAttachmentsState] = useState<{ scope: string; items: UploadedAttachmentInput[] }>({
+    scope: "",
+    items: [],
+  });
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachments = useMemo(
+    () => (attachmentsState.scope === scope ? attachmentsState.items : []),
+    [attachmentsState, scope],
+  );
+  const setAttachments = useCallback(
+    (updater: UploadedAttachmentInput[] | ((prev: UploadedAttachmentInput[]) => UploadedAttachmentInput[])) => {
+      setAttachmentsState((prev) => {
+        const current = prev.scope === scope ? prev.items : [];
+        const next = typeof updater === "function" ? updater(current) : updater;
+        return { scope, items: next };
+      });
+    },
+    [scope],
+  );
   const [newThreadState, setNewThreadState] = useState<{ scope: string; base: string | null } | null>(null);
   const [taskBusy, setTaskBusy] = useState<string[]>([]);
   const [taskNoticeState, setTaskNoticeState] = useState<{ scope: string; text: string }>({ scope: "", text: "" });
@@ -475,23 +505,94 @@ export function Workspace({
       setSending(false);
     }
   }, [model, router, setSendError]);
+  const addAttachmentFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (!list.length) return;
+      setSendError("");
+      const remaining = MAX_ATTACHMENTS_PER_TURN - attachments.length;
+      if (remaining <= 0) {
+        setSendError(`单条消息最多上传 ${MAX_ATTACHMENTS_PER_TURN} 个图片或文件。`);
+        return;
+      }
+      const slice = list.slice(0, remaining);
+      if (list.length > remaining) {
+        setSendError(`超出数量上限，已自动选取前 ${remaining} 个文件（单次最多 ${MAX_ATTACHMENTS_PER_TURN} 个）。`);
+      }
+      const added: UploadedAttachmentInput[] = [];
+      for (const file of slice) {
+        try {
+          added.push(await readBrowserAttachmentFile(file));
+        } catch (err) {
+          setSendError(err instanceof Error ? err.message : `读取 ${file.name} 失败。`);
+        }
+      }
+      if (added.length) {
+        setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_TURN));
+      }
+    },
+    [attachments.length, setAttachments, setSendError],
+  );
+
+  function handleComposerPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = event.clipboardData?.items;
+    if (!items?.length) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      event.preventDefault();
+      void addAttachmentFiles(files);
+    }
+  }
+
+  function handleComposerDragOver(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    if (!dragOver) setDragOver(true);
+  }
+
+  function handleComposerDragLeave(event: DragEvent<HTMLFormElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  }
+
+  function handleComposerDrop(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    setDragOver(false);
+    void addAttachmentFiles(event.dataTransfer.files);
+  }
+
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!prompt.trim() || lock.current) return;
+    if ((!prompt.trim() && attachments.length === 0) || lock.current) return;
     lock.current = true;
     setSending(true);
     setSendError("");
-    const identity = JSON.stringify([prompt, model.provider, model.model, model.reasoningEffort]);
+    const attFingerprint = attachments.map((a) => `${a.name}:${a.size}:${a.kind}`).join(",");
+    const identity = JSON.stringify([prompt, attFingerprint, model.provider, model.model, model.reasoningEffort]);
     const remembered = previousRequest.indexOf("\n");
     const requestId = remembered > 0 && previousRequest.slice(remembered + 1) === identity
       ? previousRequest.slice(0, remembered) : crypto.randomUUID();
     selectModel(model);
     setPreviousRequest(requestId + "\n" + identity);
     try {
-      const data = { prompt, provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort, requestId };
+      const data = {
+        prompt,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        provider: model.provider,
+        model: model.model,
+        reasoningEffort: model.reasoningEffort,
+        requestId,
+      };
       if (!projectId) {
         const result = await api<{ project: ProjectSummary }>("/api/projects", data);
-        setPrompt(""); setChoice(""); setPreviousRequest("");
+        setPrompt(""); setChoice(""); setPreviousRequest(""); setAttachments([]);
         const created: ProjectSummary = {
           ...result.project,
           threads: [{ id: result.project.id, projectId: result.project.id, title: "默认对话", updatedAt: result.project.updatedAt }],
@@ -505,7 +606,7 @@ export function Workspace({
       followLog.current = true;
       setJustFinished(null);
       accept(d);
-      setPrompt(""); setChoice(""); setPreviousRequest("");
+      setPrompt(""); setChoice(""); setPreviousRequest(""); setAttachments([]);
     } catch (ex) {
       const msg = errorText(ex);
       setSendError(msg);
@@ -545,20 +646,67 @@ export function Workspace({
     setPreviewVersion(id);
     selectTool("preview");
   }
+  const canSubmit = (Boolean(prompt.trim()) || attachments.length > 0) && !sending;
   const composer = (
-    <form className={"ws-composer size-" + inputSize} onSubmit={send}>
+    <form
+      className={"ws-composer size-" + inputSize + (dragOver ? " is-drag-over" : "")}
+      onSubmit={send}
+      onDragOver={handleComposerDragOver}
+      onDragLeave={handleComposerDragLeave}
+      onDrop={handleComposerDrop}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={FILE_INPUT_ACCEPT}
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) void addAttachmentFiles(e.target.files);
+          e.currentTarget.value = "";
+        }}
+      />
+      {attachments.length > 0 && (
+        <div className="ws-attach-tray" aria-label="已选附件">
+          {attachments.map((att, idx) => (
+            <div key={`${att.name}-${att.size}-${idx}`} className="ws-attach-chip">
+              {att.kind === "image" ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img src={att.data} alt={att.name} className="ws-attach-thumb" />
+              ) : (
+                <span className="ws-attach-file-icon" aria-hidden="true">
+                  <FileText size={16} />
+                </span>
+              )}
+              <div className="ws-attach-meta">
+                <span title={att.name}>{att.name}</span>
+                <small>{formatAttachmentSize(att.size)}</small>
+              </div>
+              <button
+                type="button"
+                className="ws-attach-remove"
+                aria-label={`移除 ${att.name}`}
+                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <textarea
         ref={field}
         aria-label={projectId ? "补充需求" : "描述新应用"}
         value={prompt}
         readOnly={sending}
         onKeyDown={followKeys}
+        onPaste={handleComposerPaste}
         onChange={(e) => {
           setPrompt(e.target.value);
           setSendError("");
         }}
-        placeholder={!projectId ? "例如，帮我做一个记账工具"
-          : runningTask ? "当前任务执行中，发送后将自动加入队列顺序执行…" : "接下来，想怎么改？"}
+        placeholder={!projectId ? "例如，帮我做一个记账工具（支持粘贴/拖拽参考图或文档）"
+          : runningTask ? "当前任务执行中，发送后将自动加入队列顺序执行…" : "接下来，想怎么改？（支持粘贴/拖拽图片或文件）"}
         maxLength={8000}
       />
       {sendError && (
@@ -567,27 +715,40 @@ export function Workspace({
         </p>
       )}
       <div className="ws-composer-bar">
-        {!projectId ? (
+        <div className="ws-composer-left">
+          {!projectId ? (
+            <button
+              className="ws-plus"
+              type="button"
+              title="从已有源代码开始"
+              aria-label="从源码创建"
+              onClick={() => setShowImport(true)}
+            >
+              <Plus size={20} />
+            </button>
+          ) : (
+            <button type="button" className="ws-plain" onClick={() => selectTool("code")}>
+              <FolderGit2 size={16} /> 源码
+            </button>
+          )}
           <button
-            className="ws-plus"
             type="button"
-            title="从已有源代码开始"
-            aria-label="从源码创建"
-            onClick={() => setShowImport(true)}
+            className="ws-attach-btn"
+            disabled={sending || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
+            title={`上传图片或文件（最多 ${MAX_ATTACHMENTS_PER_TURN} 个，也支持直接粘贴截图或拖拽）`}
+            aria-label="上传图片或文件"
+            onClick={() => fileInputRef.current?.click()}
           >
-            <Plus size={20} />
+            <Paperclip size={15} aria-hidden="true" />
+            <span>{attachments.length > 0 ? `附件 ${attachments.length}/${MAX_ATTACHMENTS_PER_TURN}` : "图片/文件"}</span>
           </button>
-        ) : (
-          <button type="button" className="ws-plain" onClick={() => selectTool("code")}>
-            <FolderGit2 size={16} /> 源码
-          </button>
-        )}
+        </div>
         <ModelPicker disabled={sending} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
         {projectId && runningTask ? (
           <button
             className="ws-submit ws-submit-queue"
             type="submit"
-            disabled={!prompt.trim() || sending}
+            disabled={!canSubmit}
             aria-label="加入队列"
             title="当前任务完成后自动执行"
           >
@@ -597,7 +758,7 @@ export function Workspace({
           <button
             className="ws-submit"
             type="submit"
-            disabled={!prompt.trim() || sending}
+            disabled={!canSubmit}
             aria-label={projectId ? "发送" : "开始创作"}
             title={projectId ? "发送" : "开始创作"}
           >
@@ -608,7 +769,7 @@ export function Workspace({
     </form>
   );
   const promptOf = (task: { prompt?: string; messageId?: string }) =>
-    task.prompt ?? detail?.messages.find(m => m.id === task.messageId)?.content ?? "";
+    stripAttachmentMarker(task.prompt ?? detail?.messages.find(m => m.id === task.messageId)?.content ?? "");
   const latestTask = detail?.task;
   const noticeKey = latestTask ? `${scope}:${latestTask.id}` : null;
   const finishedNotice = !runningTask && !queuedCount && latestTask && noticeKey !== dismissedNoticeKey && (detail?.activities?.some(a => a.jobId === latestTask.id && a.v2Activity) || justFinished?.jobId === latestTask.id) && isTerminalRun(latestTask.status)
@@ -923,6 +1084,7 @@ export function Workspace({
                 followLog.current = element.scrollHeight - element.scrollTop - element.clientHeight < 36;
               }}>
                 {conversation.turns.map(({message, task, reply}) => <ConversationTurn key={message.id}
+                  projectId={projectId} threadId={selected}
                   message={message} task={task}
                   liveSnapshot={task ? liveSnapshots[task.id] : undefined}
                   reply={reply}
@@ -938,7 +1100,7 @@ export function Workspace({
                     {versions.thread.headVersionId ? "从这个版本继续，告诉棱创AI你想改哪里。" : "写下第一条需求，开始这个对话。"}
                   </p>
                 )}
-                {conversation.unlinked.map(task => <ConversationTurn key={task.id} task={task}
+                {conversation.unlinked.map(task => <ConversationTurn key={task.id} projectId={projectId} threadId={selected} task={task}
                   liveSnapshot={liveSnapshots[task.id]}
                   usage={detail.usage?.[task.id]}
                   versionNumber={detail.messages.some(message => message.id === task.id) ? undefined : versionNumbers.get(task.id)}
