@@ -61,6 +61,17 @@ export const showcaseCases: ShowcaseCase[] = [
     isLive: true,
   },
   {
+    id: "zhuazhua-pet",
+    title: "爪爪账本 · 宠物美容门店管家",
+    category: "商业系统",
+    summary: "面向社区宠物洗护门店的全栈经营管家，支持客户与多宠档案、到店洗护登记、会员储值扣款、近 7 日营收趋势看板与收支报表统计。",
+    prompt:
+      "我开了家小的宠物美容洗澡店，平时用本子记太乱了，帮我弄个网页能记一下客户和他们家猫猫狗狗的信息，还有啥时候来洗过澡、充了多少钱还剩多少，最好能看出来这个月赚了多少钱，做得好看点，我手机和电脑都要用",
+    image: "/cases/zhuazhua-pet.jpg",
+    previewUrl: "/p/b68ecde4-f41e-4d78-beda-995af13c9874",
+    isLive: true,
+  },
+  {
     id: "headphones",
     title: "声形耳机配置器",
     category: "电商",

@@ -3,7 +3,7 @@ import { BaseController, CoolCommException, CoolController } from '@cool-midway/
 import { LengchuangBusinessDbService } from '../../service/business-db';
 
 interface CaseModelTag {
-  provider: 'deepseek' | 'moonshotai' | 'zhipu';
+  provider: 'deepseek' | 'moonshotai' | 'zhipu' | 'openai' | 'anthropic' | 'google';
   name: string;
 }
 
@@ -17,7 +17,13 @@ function parseModelsJson(raw: unknown): CaseModelTag[] {
             ? 'moonshotai'
             : item.provider === 'zhipu'
               ? 'zhipu'
-              : 'deepseek';
+              : item.provider === 'openai'
+                ? 'openai'
+                : item.provider === 'anthropic'
+                  ? 'anthropic'
+                  : item.provider === 'google'
+                    ? 'google'
+                    : 'deepseek';
         return {
           provider,
           name: String(item.name || '').trim(),

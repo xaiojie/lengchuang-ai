@@ -1,5 +1,7 @@
 import type { PlatformDatabase } from "@/db";
 
+export type ShowcaseModelProvider = "deepseek" | "moonshotai" | "zhipu" | "openai" | "anthropic" | "google";
+
 export interface DynamicShowcaseCase {
   id: string;
   title: string;
@@ -10,7 +12,7 @@ export interface DynamicShowcaseCase {
   coverBg?: string;
   previewUrl?: string;
   stack: string;
-  models: Array<{ provider: "deepseek" | "moonshotai" | "zhipu"; name: string }>;
+  models: Array<{ provider: ShowcaseModelProvider; name: string }>;
   showOnHome: boolean;
   showOnWorkspace: boolean;
   isLive: boolean;
@@ -24,20 +26,26 @@ export function invalidateShowcaseCasesCache() {
   cachedCases = null;
 }
 
-function parseModels(raw: string | null | undefined): Array<{ provider: "deepseek" | "moonshotai" | "zhipu"; name: string }> {
+function parseModels(raw: string | null | undefined): Array<{ provider: ShowcaseModelProvider; name: string }> {
   if (!raw) return [];
   try {
     const arr = JSON.parse(raw) as unknown;
     if (!Array.isArray(arr)) return [];
     return arr
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map((item): { provider: "deepseek" | "moonshotai" | "zhipu"; name: string } => {
-        const provider: "deepseek" | "moonshotai" | "zhipu" =
+      .map((item): { provider: ShowcaseModelProvider; name: string } => {
+        const provider: ShowcaseModelProvider =
           item.provider === "moonshotai"
             ? "moonshotai"
             : item.provider === "zhipu"
               ? "zhipu"
-              : "deepseek";
+              : item.provider === "openai"
+                ? "openai"
+                : item.provider === "anthropic"
+                  ? "anthropic"
+                  : item.provider === "google"
+                    ? "google"
+                    : "deepseek";
         return {
           provider,
           name: String(item.name || "").trim(),

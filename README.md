@@ -108,7 +108,7 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
+    <td width="50%" valign="top">
       <a href="https://lengchuang.papaclaoud.top/p/744ae729-f7ac-425f-a011-7901eb5402c7">
         <img src="public/cases/supply-chain-erp.jpg" alt="棱创供应链云 进销存与多仓订单管理平台" />
       </a>
@@ -116,6 +116,16 @@
         <strong>棱创供应链云 · 进销存与多仓订单管理平台</strong> <code>商业系统</code><br />
         B2B 商业级进销存与 ERP 平台，涵盖总库存货值与采购销售趋势看板、低库存预警、多仓 SKU 库存调拨及采购/销售单原子审核出入库。<br />
         <sub>技术栈：React + Recharts + Express + SQLite · <a href="https://lengchuang.papaclaoud.top/p/744ae729-f7ac-425f-a011-7901eb5402c7">在线体验 →</a></sub>
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://lengchuang.papaclaoud.top/p/b68ecde4-f41e-4d78-beda-995af13c9874">
+        <img src="public/cases/zhuazhua-pet.jpg" alt="爪爪账本 宠物美容门店管家" />
+      </a>
+      <p>
+        <strong>爪爪账本 · 宠物美容门店管家</strong> <code>商业系统</code><br />
+        面向社区宠物洗护门店的全栈经营管家，支持客户与多宠档案、到店洗护登记、会员储值扣款、近 7 日营收趋势看板与收支报表统计。<br />
+        <sub>技术栈：React + Recharts + Express + SQLite · <a href="https://lengchuang.papaclaoud.top/p/b68ecde4-f41e-4d78-beda-995af13c9874">在线体验 →</a></sub>
       </p>
     </td>
   </tr>
