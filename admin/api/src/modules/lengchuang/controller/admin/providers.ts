@@ -112,8 +112,11 @@ export class AdminLengchuangProvidersController extends BaseController {
       'SELECT COUNT(*) AS cnt FROM ai_models WHERE provider_id = ?',
       [cleanId]
     );
-    if (Number(used?.cnt ?? 0) > 0) {
-      throw new CoolCommException('请先移除该供应商下关联的模型后再删除');
+    const usedImages = await this.bizDb
+      .first<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM ai_image_models WHERE provider_id = ?', [cleanId])
+      .catch(() => ({ cnt: 0 }));
+    if (Number(used?.cnt ?? 0) > 0 || Number(usedImages?.cnt ?? 0) > 0) {
+      throw new CoolCommException('请先移除该供应商下关联的对话模型或生图模型后再删除');
     }
     await this.bizDb.execute('DELETE FROM ai_providers WHERE id = ?', [cleanId]);
     const refresh = await this.bizDb.notifyWebConfigRefresh();
@@ -178,9 +181,10 @@ export class AdminLengchuangProvidersController extends BaseController {
     }
   }
 
-  @Post('/models', { summary: '从供应商上游拉取可用模型列表' })
-  async fetchModels(@Body('id') id: string) {
+  @Post('/models', { summary: '从供应商上游拉取可用模型列表（支持区分对话/生图）' })
+  async fetchModels(@Body('id') id: string, @Body('kind') kind = 'chat') {
     const cleanId = String(id || '').trim();
+    const isImageMode = kind === 'image';
     const row = await this.bizDb.first<any>(
       'SELECT id, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey FROM ai_providers WHERE id = ?',
       [cleanId]
@@ -188,7 +192,7 @@ export class AdminLengchuangProvidersController extends BaseController {
     if (!row) throw new CoolCommException('未找到该供应商');
     const apiKey = decryptProviderApiKey(row.id, row.encryptedApiKey) || envKeyForProvider(row.id);
     if (!apiKey) {
-      throw new CoolCommException('该供应商尚未配置 API Key，请先在供应商管理中填写');
+      throw new CoolCommException('该供应商尚未配置 API Key，请先在「供应商与密钥」中填写');
     }
     const probeUrl = deriveProbeUrl(row.baseUrl);
     let ids: string[] = [];
@@ -210,14 +214,30 @@ export class AdminLengchuangProvidersController extends BaseController {
       if (err instanceof CoolCommException) throw err;
       throw new CoolCommException(err?.message || '拉取上游模型列表超时');
     }
-    const existingRows = await this.bizDb.query<{ modelId: string }>(
-      'SELECT model_id AS modelId FROM ai_models WHERE provider_id = ?',
-      [cleanId]
-    );
+    const existingRows = isImageMode
+      ? await this.bizDb.query<{ modelId: string }>(
+          'SELECT model_id AS modelId FROM ai_image_models WHERE provider_id = ?',
+          [cleanId]
+        )
+      : await this.bizDb.query<{ modelId: string }>(
+          'SELECT model_id AS modelId FROM ai_models WHERE provider_id = ?',
+          [cleanId]
+        );
     const existing = new Set(existingRows.map(r => r.modelId));
+    const IMAGE_MODEL_RE =
+      /(gpt-image|dall-?e|imagen|flux|stable-?diffusion|^sd\d|sdxl|sd3|midjourney|^mj[-_]|cogview|wanx|kolors|recraft|ideogram|seedream|jimeng|kling-image|nano-?banana|image-?gen|text-?to-?image|t2i|4o-image|image-preview|image-01)/i;
+    const mapped = ids.map(modelId => ({
+      modelId,
+      added: existing.has(modelId),
+      isImageCandidate: IMAGE_MODEL_RE.test(modelId),
+    }));
+    if (isImageMode) {
+      mapped.sort((a, b) => Number(b.isImageCandidate) - Number(a.isImageCandidate) || a.modelId.localeCompare(b.modelId));
+    }
     return this.ok({
       providerId: cleanId,
-      models: ids.map(modelId => ({ modelId, added: existing.has(modelId) })),
+      kind: isImageMode ? 'image' : 'chat',
+      models: mapped,
     });
   }
 

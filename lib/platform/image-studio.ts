@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type { PlatformDatabase } from "@/db";
 import {
   decryptProviderApiKey,
+  envPlatformKeyFor,
   getCommercialConfig,
   normalizeTier,
   type MembershipTier,
@@ -12,6 +13,7 @@ import { ensureWalletTx, isCommercialSchemaMissing } from "./wallet";
 
 export interface ImageModelConfig {
   id: string;
+  providerId: string | null;
   providerName: string;
   modelId: string;
   displayName: string;
@@ -31,6 +33,7 @@ export interface ImageModelConfig {
 
 interface InternalImageModel extends ImageModelConfig {
   encryptedApiKey: string | null;
+  providerEncryptedApiKey: string | null;
 }
 
 export interface ImageGenerationRecord {
@@ -93,33 +96,76 @@ function parseJsonList(raw: string | null | undefined, fallback: string[]): stri
 
 const TIER_RANK: Record<MembershipTier, number> = { free: 0, vip: 1, pro: 2 };
 
+async function resolveImageModelKey(item: {
+  id: string;
+  providerId: string | null;
+  encryptedApiKey: string | null;
+  providerEncryptedApiKey: string | null;
+}): Promise<string | null> {
+  if (item.providerId) {
+    const provKey =
+      (await decryptProviderApiKey(item.providerId, item.providerEncryptedApiKey)) ||
+      envPlatformKeyFor(item.providerId) ||
+      null;
+    if (provKey) return provKey;
+  }
+  const legacyModelKey = await decryptProviderApiKey(`image-model:${item.id}`, item.encryptedApiKey);
+  if (legacyModelKey) return legacyModelKey;
+  if (!item.providerId || item.providerId === "openai") {
+    return process.env.OPENAI_IMAGE_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim() || null;
+  }
+  return null;
+}
+
+function deriveImageEndpointFromBaseUrl(baseUrl: string): string {
+  const clean = baseUrl.trim().replace(/\/+$/, "");
+  if (!clean) return "https://api.openai.com/v1/images/generations";
+  if (clean.endsWith("/images/generations")) return clean;
+  for (const suffix of ["/chat/completions", "/responses", "/messages", "/models"]) {
+    if (clean.endsWith(suffix)) {
+      return `${clean.slice(0, -suffix.length)}/images/generations`;
+    }
+  }
+  if (/\/v\d+(?:alpha|beta)?$/i.test(clean) || /\/openai$/i.test(clean)) {
+    return `${clean}/images/generations`;
+  }
+  return `${clean}/v1/images/generations`;
+}
+
 async function loadInternalImageModels(db: PlatformDatabase, forceRefresh = false): Promise<InternalImageModel[]> {
   const now = Date.now();
   if (!forceRefresh && cachedImageModels && now - cachedImageModels.loadedAt < CACHE_TTL_MS) {
     return cachedImageModels.items;
   }
-  const envFallback = process.env.OPENAI_IMAGE_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim() || null;
   try {
     const res = await db
       .prepare(
-        `SELECT id, provider_name AS providerName, model_id AS modelId, display_name AS displayName,
-                description, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey,
-                sizes_json AS sizesJson, qualities_json AS qualitiesJson,
-                default_size AS defaultSize, default_quality AS defaultQuality,
-                credits_per_image AS creditsPerImage, min_tier AS minTier,
-                is_default AS isDefault, enabled, sort_order AS sortOrder
-           FROM ai_image_models
-          WHERE enabled = 1
-          ORDER BY is_default DESC, sort_order ASC, id ASC`,
+        `SELECT m.id, m.provider_id AS providerId,
+                COALESCE(p.name, m.provider_name) AS providerName,
+                m.model_id AS modelId, m.display_name AS displayName,
+                m.description, m.base_url AS customBaseUrl, p.base_url AS providerBaseUrl,
+                m.encrypted_api_key AS encryptedApiKey, p.encrypted_api_key AS providerEncryptedApiKey,
+                m.sizes_json AS sizesJson, m.qualities_json AS qualitiesJson,
+                m.default_size AS defaultSize, m.default_quality AS defaultQuality,
+                m.credits_per_image AS creditsPerImage, m.min_tier AS minTier,
+                m.is_default AS isDefault, m.enabled, m.sort_order AS sortOrder
+           FROM ai_image_models m
+           LEFT JOIN ai_providers p ON p.id = m.provider_id
+          WHERE m.enabled = 1
+            AND (p.id IS NULL OR p.enabled = 1)
+          ORDER BY m.is_default DESC, m.sort_order ASC, m.id ASC`,
       )
       .all<{
         id: string;
+        providerId: string | null;
         providerName: string;
         modelId: string;
         displayName: string;
         description: string | null;
-        baseUrl: string;
+        customBaseUrl: string | null;
+        providerBaseUrl: string | null;
         encryptedApiKey: string | null;
+        providerEncryptedApiKey: string | null;
         sizesJson: string;
         qualitiesJson: string;
         defaultSize: string;
@@ -133,17 +179,29 @@ async function loadInternalImageModels(db: PlatformDatabase, forceRefresh = fals
 
     const items: InternalImageModel[] = [];
     for (const row of res.results) {
-      const dbPlain = await decryptProviderApiKey(`image-model:${row.id}`, row.encryptedApiKey);
+      const effectiveBaseUrl = row.customBaseUrl?.trim()
+        ? row.customBaseUrl.trim()
+        : row.providerBaseUrl?.trim()
+          ? deriveImageEndpointFromBaseUrl(row.providerBaseUrl)
+          : "https://api.openai.com/v1/images/generations";
+      const resolvedKey = await resolveImageModelKey({
+        id: row.id,
+        providerId: row.providerId,
+        encryptedApiKey: row.encryptedApiKey,
+        providerEncryptedApiKey: row.providerEncryptedApiKey,
+      });
       const sizes = parseJsonList(row.sizesJson, ["1024x1024", "1536x1024", "1024x1536"]);
       const qualities = parseJsonList(row.qualitiesJson, ["auto", "low", "medium", "high"]);
       items.push({
         id: row.id,
+        providerId: row.providerId,
         providerName: row.providerName,
         modelId: row.modelId,
         displayName: row.displayName,
         description: row.description || "",
-        baseUrl: row.baseUrl,
+        baseUrl: effectiveBaseUrl,
         encryptedApiKey: row.encryptedApiKey,
+        providerEncryptedApiKey: row.providerEncryptedApiKey,
         sizes,
         qualities,
         defaultSize: row.defaultSize || sizes[0] || "1024x1024",
@@ -152,7 +210,7 @@ async function loadInternalImageModels(db: PlatformDatabase, forceRefresh = fals
         minTier: normalizeTier(row.minTier),
         isDefault: Boolean(row.isDefault),
         enabled: Boolean(row.enabled),
-        configured: Boolean(dbPlain || envFallback),
+        configured: Boolean(resolvedKey),
         sortOrder: Number(row.sortOrder) || 100,
       });
     }
@@ -168,6 +226,7 @@ export async function listPublicImageModels(db: PlatformDatabase): Promise<Image
   return items.map((item) => {
     const pub: ImageModelConfig = {
       id: item.id,
+      providerId: item.providerId,
       providerName: item.providerName,
       modelId: item.modelId,
       displayName: item.displayName,
@@ -189,10 +248,7 @@ export async function listPublicImageModels(db: PlatformDatabase): Promise<Image
 }
 
 function resolveEndpoint(baseUrl: string): string {
-  const clean = baseUrl.trim().replace(/\/+$/, "");
-  if (clean.endsWith("/images/generations")) return clean;
-  if (clean.endsWith("/v1")) return `${clean}/images/generations`;
-  return `${clean}/v1/images/generations`;
+  return deriveImageEndpointFromBaseUrl(baseUrl);
 }
 
 export async function generateStudioImage(
@@ -218,12 +274,9 @@ export async function generateStudioImage(
     throw new ApiError(503, "暂未配置可用的 AI 生图模型，请联系管理员在后台「生图模型管理」中开启。");
   }
 
-  const apiKey =
-    (await decryptProviderApiKey(`image-model:${chosen.id}`, chosen.encryptedApiKey)) ||
-    process.env.OPENAI_IMAGE_API_KEY?.trim() ||
-    process.env.OPENAI_API_KEY?.trim();
+  const apiKey = await resolveImageModelKey(chosen);
   if (!apiKey) {
-    throw new ApiError(503, `生图模型「${chosen.displayName}」尚未配置 API Key，请先在后台「生图模型管理」填入密钥。`);
+    throw new ApiError(503, `生图模型「${chosen.displayName}」所属供应商尚未配置 API Key，请先在后台「供应商与密钥」中配置。`);
   }
 
   if (TIER_RANK[params.accountTier] < TIER_RANK[chosen.minTier]) {
