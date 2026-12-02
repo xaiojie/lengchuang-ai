@@ -49,7 +49,7 @@ export function supportsNativeVision(provider: string, model: string): boolean {
   if (p === "zhipu" && /(4v|5v|vision|vl)/i.test(m)) return true;
   if (p === "anthropic" || /claude-(3|4|sonnet|opus|haiku)/i.test(m)) return true;
   if (p === "gemini" || /gemini-(1\.5|2|3)/i.test(m)) return true;
-  if (p === "openai" && /(gpt-4o|gpt-4\.1|gpt-5|o3|o4)/i.test(m)) return true;
+  if (p === "openai" && /(gpt-4o|gpt-4\.1|gpt-[5-9]|o3|o4)/i.test(m)) return true;
   if (/(qwen.*vl|vision|omni)/i.test(m)) return true;
   return false;
 }
@@ -202,11 +202,23 @@ const ENDPOINTS: Record<string, string> = {
   moonshotai: "https://api.moonshot.cn/v1/chat/completions",
 };
 
+// Models discovered at runtime to require /v1/responses when tools are attached (e.g. gpt-6.2-sol)
+const responsesPreferredModels = new Set<string>();
+
+function deriveResponsesEndpoint(endpoint: string): string | null {
+  const trimmed = endpoint.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/responses")) return trimmed;
+  if (trimmed.endsWith("/chat/completions")) {
+    return `${trimmed.slice(0, -"/chat/completions".length)}/responses`;
+  }
+  return null;
+}
+
 function isOpenAiReasoningModel(provider: string, model: string): boolean {
   const p = provider.toLowerCase();
   const m = model.toLowerCase();
-  if (p !== "openai" && !/^(o1|o3|o4|gpt-5|codex)/i.test(m)) return false;
-  return /^(o1|o3|o4|gpt-5|codex)/i.test(m) || m.includes("-codex");
+  if (p !== "openai" && !/^(o1|o3|o4|gpt-[5-9]|codex)/i.test(m)) return false;
+  return /^(o1|o3|o4|gpt-[5-9]|codex)/i.test(m) || m.includes("-codex");
 }
 
 function maxTokenTiersFor(provider: string, model: string): number[] {
@@ -592,6 +604,301 @@ async function streamAnthropicCompletion(params: {
   };
 }
 
+class ResponsesEndpointUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ResponsesEndpointUnsupportedError";
+  }
+}
+
+function buildResponsesPayload(params: {
+  model: string;
+  messages: ChatMessageParam[];
+  tools?: ChatToolDefinition[];
+  maxOutputTokens: number;
+  reasoningEffort?: ReasoningEffort | null;
+  includeSummary: boolean;
+  allowMultimodal: boolean;
+}): Record<string, unknown> {
+  const instructionsParts: string[] = [];
+  const input: Array<Record<string, unknown>> = [];
+  const sourceMsgs = params.allowMultimodal ? params.messages : downgradeMultimodalMessages(params.messages);
+
+  for (const msg of sourceMsgs) {
+    if (msg.role === "system") {
+      if (msg.content.trim()) instructionsParts.push(msg.content.trim());
+      continue;
+    }
+    if (msg.role === "user") {
+      if (typeof msg.content === "string") {
+        input.push({ role: "user", content: msg.content });
+      } else {
+        const parts: Array<Record<string, unknown>> = [];
+        for (const part of msg.content) {
+          if (part.type === "text") {
+            parts.push({ type: "input_text", text: part.text });
+          } else if (part.type === "image_url") {
+            parts.push({ type: "input_image", image_url: part.image_url.url });
+          }
+        }
+        if (parts.length) input.push({ role: "user", content: parts });
+      }
+      continue;
+    }
+    if (msg.role === "assistant") {
+      if (msg.content) {
+        input.push({
+          role: "assistant",
+          content: [{ type: "output_text", text: msg.content }],
+        });
+      }
+      if (msg.tool_calls?.length) {
+        for (const call of msg.tool_calls) {
+          input.push({
+            type: "function_call",
+            call_id: call.id,
+            name: call.function.name,
+            arguments: call.function.arguments || "{}",
+          });
+        }
+      }
+      continue;
+    }
+    if (msg.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: msg.tool_call_id,
+        output: msg.content || "(空)",
+      });
+    }
+  }
+
+  const body: Record<string, unknown> = {
+    model: params.model,
+    input,
+    max_output_tokens: params.maxOutputTokens,
+    stream: true,
+    store: false,
+  };
+  if (instructionsParts.length) {
+    body.instructions = instructionsParts.join("\n\n");
+  }
+  if (params.tools && params.tools.length > 0) {
+    body.tools = params.tools.map((t) => ({
+      type: "function",
+      name: t.function.name,
+      description: t.function.description,
+      parameters: t.function.parameters,
+    }));
+    body.tool_choice = "auto";
+  }
+  if (params.reasoningEffort && params.reasoningEffort !== "none") {
+    const mapped =
+      params.reasoningEffort === "xhigh" || params.reasoningEffort === "max"
+        ? "high"
+        : params.reasoningEffort;
+    body.reasoning = {
+      effort: mapped,
+      ...(params.includeSummary ? { summary: "auto" } : {}),
+    };
+  }
+  return body;
+}
+
+async function streamOpenAiResponsesCompletion(params: {
+  endpoint: string;
+  apiKey: string;
+  provider: Provider;
+  model: string;
+  reasoningEffort?: ReasoningEffort | null;
+  messages: ChatMessageParam[];
+  tools?: ChatToolDefinition[];
+  signal?: AbortSignal;
+  onReasoningDelta?: (chunk: string) => void;
+  onContentDelta?: (chunk: string) => void;
+  onToolDelta?: (toolName: string) => void;
+  onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
+}): Promise<StreamTurnResult> {
+  const maxTokenTiers = maxTokenTiersFor(params.provider, params.model);
+  let maxTokenIdx = 0;
+  let includeSummary = true;
+  let allowMultimodal = hasMultimodalContent(params.messages);
+  let res!: Response;
+  const MAX_RETRIES = 5;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (params.signal?.aborted) throw new Error("任务已取消。");
+    const body = buildResponsesPayload({
+      model: params.model,
+      messages: params.messages,
+      tools: params.tools,
+      maxOutputTokens: maxTokenTiers[maxTokenIdx],
+      reasoningEffort: params.reasoningEffort,
+      includeSummary,
+      allowMultimodal,
+    });
+    res = await fetch(params.endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal: params.signal,
+    });
+
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      const errBody = await res.text().catch(() => "");
+      throw new ResponsesEndpointUnsupportedError(
+        `Responses API 不可用（HTTP ${res.status}）：${errBody.slice(0, 200)}`,
+      );
+    }
+
+    if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      if (allowMultimodal && /input_image|image|vision|multimodal/i.test(errBody)) {
+        allowMultimodal = false;
+        continue;
+      }
+      if (includeSummary && /reasoning\.summary|summary|verified|organization/i.test(errBody)) {
+        includeSummary = false;
+        continue;
+      }
+      if (/max_output_tokens|output.*token|token.*limit/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
+        maxTokenIdx++;
+        continue;
+      }
+      if (/unsupported|not found|invalid.*url|unknown endpoint/i.test(errBody)) {
+        throw new ResponsesEndpointUnsupportedError(errBody.slice(0, 240));
+      }
+      throw new Error(`Responses API 请求失败（HTTP ${res.status}）：${errBody.slice(0, 300).replace(/\s+/g, " ")}`);
+    }
+
+    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason: `HTTP ${res.status}` });
+      await waitWithAbort(backoffMs, params.signal);
+      continue;
+    }
+    break;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Responses API 请求失败（HTTP ${res.status}）：${errText.slice(0, 300).replace(/\s+/g, " ") || res.statusText}`);
+  }
+  if (!res.body) throw new Error("模型服务未返回流式响应体。");
+
+  let content = "";
+  let reasoning = "";
+  let finishReason: string | null = null;
+  const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
+  const toolSlots = new Map<number, ToolCallItem>();
+  const itemIdToSlot = new Map<string, number>();
+  let nextSlot = 0;
+
+  await readSseStream(res.body, (parsed) => {
+    const evtType = String(parsed.type || "");
+    if (evtType === "response.reasoning_summary_text.delta" || evtType === "response.reasoning_text.delta") {
+      if (typeof parsed.delta === "string" && parsed.delta) {
+        reasoning += parsed.delta;
+        params.onReasoningDelta?.(parsed.delta);
+      }
+    } else if (evtType === "response.output_text.delta") {
+      if (typeof parsed.delta === "string" && parsed.delta) {
+        content += parsed.delta;
+        params.onContentDelta?.(parsed.delta);
+      }
+    } else if (evtType === "response.output_item.added") {
+      const item = parsed.item as { type?: string; id?: string; call_id?: string; name?: string; arguments?: string } | undefined;
+      if (item?.type === "function_call") {
+        const slot = typeof parsed.output_index === "number" ? parsed.output_index : nextSlot++;
+        if (slot >= nextSlot) nextSlot = slot + 1;
+        const toolItem: ToolCallItem = {
+          id: item.call_id || item.id || `fc_${slot}_${Date.now()}`,
+          type: "function",
+          function: {
+            name: item.name || "",
+            arguments: typeof item.arguments === "string" ? item.arguments : "",
+          },
+        };
+        toolSlots.set(slot, toolItem);
+        if (item.id) itemIdToSlot.set(item.id, slot);
+        if (toolItem.function.name) params.onToolDelta?.(toolItem.function.name);
+      }
+    } else if (evtType === "response.function_call_arguments.delta") {
+      const itemId = typeof parsed.item_id === "string" ? parsed.item_id : "";
+      const slot =
+        typeof parsed.output_index === "number"
+          ? parsed.output_index
+          : itemId && itemIdToSlot.has(itemId)
+            ? itemIdToSlot.get(itemId)!
+            : Math.max(0, nextSlot - 1);
+      const toolItem = toolSlots.get(slot);
+      if (toolItem && typeof parsed.delta === "string") {
+        toolItem.function.arguments += parsed.delta;
+        if (toolItem.function.name) params.onToolDelta?.(toolItem.function.name);
+      }
+    } else if (evtType === "response.function_call_arguments.done") {
+      const itemId = typeof parsed.item_id === "string" ? parsed.item_id : "";
+      const slot =
+        typeof parsed.output_index === "number"
+          ? parsed.output_index
+          : itemId && itemIdToSlot.has(itemId)
+            ? itemIdToSlot.get(itemId)!
+            : -1;
+      const toolItem = slot >= 0 ? toolSlots.get(slot) : undefined;
+      if (toolItem && !toolItem.function.arguments && typeof parsed.arguments === "string") {
+        toolItem.function.arguments = parsed.arguments;
+      }
+    } else if (evtType === "response.completed" || evtType === "response.incomplete") {
+      const resp = parsed.response as {
+        status?: string;
+        incomplete_details?: { reason?: string };
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          input_tokens_details?: { cached_tokens?: number };
+        };
+      } | undefined;
+      if (resp?.usage) {
+        if (typeof resp.usage.input_tokens === "number") usage.inputTokens = resp.usage.input_tokens;
+        if (typeof resp.usage.output_tokens === "number") usage.outputTokens = resp.usage.output_tokens;
+        if (typeof resp.usage.input_tokens_details?.cached_tokens === "number") {
+          usage.cacheReadTokens = resp.usage.input_tokens_details.cached_tokens;
+        }
+      }
+      if (evtType === "response.incomplete") {
+        finishReason = resp?.incomplete_details?.reason === "max_output_tokens" ? "length" : "incomplete";
+      } else {
+        finishReason = toolSlots.size > 0 ? "tool_calls" : "stop";
+      }
+    } else if (evtType === "error" || evtType === "response.failed") {
+      const errObj = (parsed.error || (parsed.response as { error?: { message?: string } } | undefined)?.error) as
+        | { message?: string }
+        | undefined;
+      if (errObj?.message) {
+        throw new Error(`Responses API 错误：${errObj.message}`);
+      }
+    }
+  });
+
+  const toolCalls = Array.from(toolSlots.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, item]) => item);
+
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    usage,
+    finishReason,
+    upstreamStatus: res.status,
+  };
+}
+
 export async function streamChatCompletion(params: {
   provider: Provider;
   model: string;
@@ -634,6 +941,53 @@ export async function streamChatCompletion(params: {
     });
   }
 
+  const modelKey = `${params.provider}/${params.model}`.toLowerCase();
+  const hasTools = Boolean(params.tools && params.tools.length > 0);
+  const responsesEndpoint = deriveResponsesEndpoint(endpoint);
+  let triedResponses = false;
+  let forceReasoningNone = false;
+
+  if (endpoint.trim().replace(/\/+$/, "").endsWith("/responses")) {
+    return streamOpenAiResponsesCompletion({
+      endpoint,
+      apiKey: key,
+      provider: params.provider,
+      model: params.model,
+      reasoningEffort: params.reasoningEffort,
+      messages: params.messages,
+      tools: params.tools,
+      signal: params.signal,
+      onReasoningDelta: params.onReasoningDelta,
+      onContentDelta: params.onContentDelta,
+      onToolDelta: params.onToolDelta,
+      onRetryWait: params.onRetryWait,
+    });
+  }
+
+  if (hasTools && responsesEndpoint && responsesPreferredModels.has(modelKey)) {
+    triedResponses = true;
+    try {
+      return await streamOpenAiResponsesCompletion({
+        endpoint: responsesEndpoint,
+        apiKey: key,
+        provider: params.provider,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
+        messages: params.messages,
+        tools: params.tools,
+        signal: params.signal,
+        onReasoningDelta: params.onReasoningDelta,
+        onContentDelta: params.onContentDelta,
+        onToolDelta: params.onToolDelta,
+        onRetryWait: params.onRetryWait,
+      });
+    } catch (err) {
+      if (!(err instanceof ResponsesEndpointUnsupportedError)) throw err;
+      responsesPreferredModels.delete(modelKey);
+      forceReasoningNone = true;
+    }
+  }
+
   const maxTokenTiers = maxTokenTiersFor(params.provider, params.model);
   let maxTokenIdx = 0;
   let useMaxCompletionTokens = isOpenAiReasoningModel(params.provider, params.model);
@@ -652,8 +1006,12 @@ export async function streamChatCompletion(params: {
     }
     const sanitized = sanitizeOpenAiMessages(params.messages, keepReasoningHistory);
     const outboundMessages = allowMultimodal ? sanitized : downgradeMultimodalMessages(sanitized);
-    const hasTools = Boolean(params.tools && params.tools.length > 0);
     const tokenLimit = maxTokenTiers[maxTokenIdx];
+    const effectiveExtra = forceReasoningNone
+      ? { reasoning_effort: "none" }
+      : useExtra
+        ? extra
+        : {};
     const baseBody: Record<string, unknown> = {
       model: params.model,
       messages: outboundMessages,
@@ -661,6 +1019,7 @@ export async function streamChatCompletion(params: {
       stream: true,
       ...(includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
       ...(useMaxCompletionTokens ? { max_completion_tokens: tokenLimit } : { max_tokens: tokenLimit }),
+      ...effectiveExtra,
     };
     res = await fetch(endpoint, {
       method: "POST",
@@ -669,13 +1028,45 @@ export async function streamChatCompletion(params: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify(useExtra ? { ...baseBody, ...extra } : baseBody),
+      body: JSON.stringify(baseBody),
       signal: params.signal,
     });
 
     // Intelligent HTTP 400/422 compatibility fallbacks across diverse OpenAI-compatible vendors
     if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
+      if (
+        hasTools &&
+        !forceReasoningNone &&
+        /use \/v1\/responses|Function tools with reasoning_effort are not supported|set reasoning_effort to ['"]?none/i.test(errBody)
+      ) {
+        if (!triedResponses && responsesEndpoint) {
+          triedResponses = true;
+          try {
+            const respResult = await streamOpenAiResponsesCompletion({
+              endpoint: responsesEndpoint,
+              apiKey: key,
+              provider: params.provider,
+              model: params.model,
+              reasoningEffort: params.reasoningEffort,
+              messages: params.messages,
+              tools: params.tools,
+              signal: params.signal,
+              onReasoningDelta: params.onReasoningDelta,
+              onContentDelta: params.onContentDelta,
+              onToolDelta: params.onToolDelta,
+              onRetryWait: params.onRetryWait,
+            });
+            responsesPreferredModels.add(modelKey);
+            return respResult;
+          } catch (err) {
+            if (!(err instanceof ResponsesEndpointUnsupportedError)) throw err;
+          }
+        }
+        forceReasoningNone = true;
+        useExtra = false;
+        continue;
+      }
       if (
         allowMultimodal &&
         /image_url|image|vision|multimodal|content.*string|unknown variant|deserialize/i.test(errBody)
