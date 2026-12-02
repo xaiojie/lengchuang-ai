@@ -203,7 +203,7 @@ export async function streamChatCompletion(params: {
   model: string;
   reasoningEffort?: ReasoningEffort | null;
   messages: ChatMessageParam[];
-  tools: ChatToolDefinition[];
+  tools?: ChatToolDefinition[];
   signal?: AbortSignal;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
@@ -234,11 +234,11 @@ export async function streamChatCompletion(params: {
       throw new Error("任务已取消。");
     }
     const outboundMessages = allowMultimodal ? params.messages : downgradeMultimodalMessages(params.messages);
+    const hasTools = Boolean(params.tools && params.tools.length > 0);
     const baseBody: Record<string, unknown> = {
       model: params.model,
       messages: outboundMessages,
-      tools: params.tools,
-      tool_choice: "auto",
+      ...(hasTools ? { tools: params.tools, tool_choice: "auto" } : {}),
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: maxTokenTiers[maxTokenIdx],

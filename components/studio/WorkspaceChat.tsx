@@ -1,0 +1,591 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import {
+  ArrowUp,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  LoaderCircle,
+  MessageSquare,
+  Paperclip,
+  Plus,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
+import {
+  FILE_INPUT_ACCEPT,
+  formatAttachmentSize,
+  MAX_ATTACHMENTS_PER_TURN,
+  type UploadedAttachmentInput,
+} from "@/lib/agent/attachments";
+import { api, errorText } from "@/lib/browser-api";
+import type { ModelSelection } from "@/lib/models";
+import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
+import { readBrowserAttachmentFile } from "./attachment-reader";
+import { MessageText } from "./MessageText";
+import { ModelPicker, type ModelCatalog } from "./ModelPicker";
+import type { PricingView } from "./PricingDialog";
+
+const CHAT_STARTERS = [
+  {
+    label: "拆解产品 PRD 方案",
+    prompt: "帮我拆解一个面向独立设计师的「作品集 + 在线预约咨询」网站需求，列出核心页面、数据字段和 MVP 优先级。",
+  },
+  {
+    label: "润色商业推广文案",
+    prompt: "帮我写一段适合发在朋友圈和即刻的产品介绍文案：主打用中文对话 5 分钟生成全栈 Web 应用，突出真实后端与一键上线。",
+  },
+  {
+    label: "排查前端/后端报错",
+    prompt: "帮我解释一下 Next.js App Router 里 Server Component 和 Client Component 传递数据时常见的坑，以及最佳实践。",
+  },
+  {
+    label: "多轮头脑风暴",
+    prompt: "我想做一个适合小微实体店（烘焙/咖啡/花店）的轻量经营工具，先和我讨论 3 个最容易让老板愿意付费的痛点场景。",
+  },
+];
+
+interface LiveMessage extends ChatMessageRecord {
+  streaming?: boolean;
+}
+
+export function WorkspaceChat({
+  sessionId,
+  catalog,
+  model,
+  onSelectModel,
+  onSessionCreated,
+  onSessionTitleUpdated,
+  onStartNewChat,
+  onOpenPricing,
+}: {
+  sessionId?: string;
+  catalog: ModelCatalog;
+  model: ModelSelection;
+  onSelectModel: (choice: ModelSelection) => void;
+  onSessionCreated: (session: ChatSessionSummary) => void;
+  onSessionTitleUpdated: (sessionId: string, title: string) => void;
+  onStartNewChat: () => void;
+  onOpenPricing: (view: PricingView, banner?: string) => void;
+}) {
+  const [title, setTitle] = useState("自由对话");
+  const [messages, setMessages] = useState<LiveMessage[]>([]);
+  const [loading, setLoading] = useState(Boolean(sessionId));
+  const [prompt, setPrompt] = useState("");
+  const [attachments, setAttachments] = useState<UploadedAttachmentInput[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({});
+  const activeSessionRef = useRef<string | undefined>(sessionId);
+  const abortRef = useRef<AbortController | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const skipNextFetchRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeSessionRef.current = sessionId;
+    let active = true;
+    async function syncSession() {
+      if (!sessionId) {
+        await Promise.resolve();
+        if (!active) return;
+        setTitle("自由对话");
+        setMessages([]);
+        setLoading(false);
+        setErrorMsg("");
+        return;
+      }
+      // Skip re-fetching if we just created and streamed this session in-place
+      if (skipNextFetchRef.current === sessionId) {
+        skipNextFetchRef.current = null;
+        return;
+      }
+      await Promise.resolve();
+      if (!active) return;
+      setLoading(true);
+      setErrorMsg("");
+      try {
+        const res = await api<{ session: ChatSessionSummary; messages: ChatMessageRecord[] }>(
+          `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+        );
+        if (!active) return;
+        setTitle(res.session.title);
+        setMessages(res.messages || []);
+      } catch (err) {
+        if (active) setErrorMsg(errorText(err));
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void syncSession();
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages, streaming]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const addFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (!list.length) return;
+      setErrorMsg("");
+      const remaining = MAX_ATTACHMENTS_PER_TURN - attachments.length;
+      if (remaining <= 0) {
+        setErrorMsg(`单条消息最多上传 ${MAX_ATTACHMENTS_PER_TURN} 个图片或文件。`);
+        return;
+      }
+      const added: UploadedAttachmentInput[] = [];
+      for (const f of list.slice(0, remaining)) {
+        try {
+          added.push(await readBrowserAttachmentFile(f));
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : `读取 ${f.name} 失败`);
+        }
+      }
+      if (added.length) {
+        setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_TURN));
+      }
+    },
+    [attachments.length],
+  );
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items?.length) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      void addFiles(files);
+    }
+  }
+
+  function handleDragOver(e: DragEvent<HTMLFormElement>) {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    if (!dragOver) setDragOver(true);
+  }
+
+  function handleDragLeave(e: DragEvent<HTMLFormElement>) {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  }
+
+  function handleDrop(e: DragEvent<HTMLFormElement>) {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    setDragOver(false);
+    void addFiles(e.dataTransfer.files);
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.currentTarget.form?.requestSubmit();
+  }
+
+  function stopStreaming() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
+    setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
+  }
+
+  async function sendChat(event: FormEvent) {
+    event.preventDefault();
+    if ((!prompt.trim() && attachments.length === 0) || streaming) return;
+    const userText = prompt.trim() || "请帮我分析上传的图片或文件内容。";
+    const sendAtts = [...attachments];
+    const displayText =
+      sendAtts.length > 0
+        ? `${userText}\n\n${sendAtts.map((a) => `[已附带${a.kind === "image" ? "图片" : "文件"}: ${a.name}]`).join(" ")}`
+        : userText;
+
+    const tempUserId = `u-${Date.now()}`;
+    const tempAssistantId = `a-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+
+    setPrompt("");
+    setAttachments([]);
+    setErrorMsg("");
+    setStreaming(true);
+    setMessages((prev) => [
+      ...prev,
+      { id: tempUserId, role: "user", content: displayText, createdAt: nowIso },
+      {
+        id: tempAssistantId,
+        role: "assistant",
+        content: "",
+        reasoning: "",
+        provider: model.provider,
+        model: model.model,
+        createdAt: nowIso,
+        streaming: true,
+      },
+    ]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const response = await fetch("/api/chat/stream", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: activeSessionRef.current || undefined,
+          prompt: userText,
+          attachments: sendAtts.length ? sendAtts : undefined,
+          provider: model.provider,
+          model: model.model,
+          reasoningEffort: model.reasoningEffort,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errBody = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+        const msg = errBody?.error || `请求失败（HTTP ${response.status}）`;
+        setErrorMsg(msg);
+        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+        if (response.status === 402) {
+          onOpenPricing(errBody?.code === "INSUFFICIENT_CREDITS" ? "credits" : "plans", msg);
+        }
+        return;
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("未收到流式响应");
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          let evt = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) evt = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          interface StreamPayload {
+            sessionId?: string;
+            isNew?: boolean;
+            title?: string;
+            chunk?: string;
+            message?: string;
+            assistantMessage?: LiveMessage;
+          }
+          let payload: StreamPayload;
+          try {
+            payload = JSON.parse(dataStr) as StreamPayload;
+          } catch {
+            continue;
+          }
+          if (evt === "meta" && payload.sessionId) {
+            if (payload.isNew) {
+              activeSessionRef.current = payload.sessionId;
+              skipNextFetchRef.current = payload.sessionId;
+              setTitle(payload.title || "新对话");
+              onSessionCreated({
+                id: payload.sessionId,
+                title: payload.title || "新对话",
+                provider: model.provider,
+                model: model.model,
+                reasoningEffort: model.reasoningEffort,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          } else if (evt === "reasoning" && typeof payload.chunk === "string") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId ? { ...m, reasoning: (m.reasoning || "") + payload.chunk } : m,
+              ),
+            );
+            setOpenReasoning((prev) => (prev[tempAssistantId] === undefined ? { ...prev, [tempAssistantId]: true } : prev));
+          } else if (evt === "delta" && typeof payload.chunk === "string") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId ? { ...m, content: m.content + payload.chunk } : m,
+              ),
+            );
+          } else if (evt === "title" && payload.sessionId && payload.title) {
+            setTitle(payload.title);
+            onSessionTitleUpdated(payload.sessionId, payload.title);
+          } else if (evt === "done" && payload.assistantMessage) {
+            const finalMsg = payload.assistantMessage as ChatMessageRecord;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempAssistantId ? { ...finalMsg, streaming: false } : m)),
+            );
+          } else if (evt === "error") {
+            setErrorMsg(payload.message || "对话生成中断");
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAssistantId
+                  ? { ...m, content: m.content || `（生成失败：${payload.message || "请重试"}）`, streaming: false }
+                  : m,
+              ),
+            );
+          }
+        }
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : "网络连接失败，请重试。");
+        setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, streaming: false } : m)));
+      }
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+    }
+  }
+
+  async function copyContent(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
+    } catch {
+      // ignore
+    }
+  }
+
+  const canSend = (Boolean(prompt.trim()) || attachments.length > 0) && !streaming;
+
+  return (
+    <section className="ws-chat-mode" aria-label="自由多轮对话">
+      <div className="ws-chat-mode-head">
+        <div className="ws-chat-mode-title">
+          <MessageSquare size={16} aria-hidden="true" />
+          <h1 title={title}>{title}</h1>
+          <span className="ws-chat-mode-badge">多轮记忆对话 · 无沙箱极速响应</span>
+        </div>
+        <button type="button" className="ws-outlined" onClick={onStartNewChat} disabled={streaming}>
+          <Plus size={14} aria-hidden="true" />
+          新建对话
+        </button>
+      </div>
+
+      <div className="ws-chat-mode-log" ref={logRef}>
+        {loading ? (
+          <div className="ws-chat-mode-empty">
+            <LoaderCircle size={22} className="ws-spin" />
+            <p>正在加载历史对话上下文…</p>
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="ws-chat-mode-empty">
+            <span className="ws-welcome-pill">
+              <Sparkles size={13} aria-hidden="true" />
+              纯对话模式 · 上下文连续记忆
+            </span>
+            <h2>有什么想聊的或需要思考的？</h2>
+            <p>
+              不启动代码沙箱与构建工具，直接与 DeepSeek / Kimi / 智谱 GLM 进行极速多轮问答、文案润色、方案拆解与看图分析，会话名称会由 AI 自动总结生成。
+            </p>
+            <div className="ws-chat-starters">
+              {CHAT_STARTERS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="ws-chat-starter"
+                  onClick={() => setPrompt(item.prompt)}
+                >
+                  <strong>{item.label}</strong>
+                  <span>{item.prompt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="ws-chat-mode-messages">
+            {messages.map((m) => {
+              const reasoningOpen = Boolean(openReasoning[m.id]);
+              return (
+                <article key={m.id} className={`ws-turn ${m.role}`}>
+                  <div className="ws-turn-meta">
+                    <strong>{m.role === "user" ? "你" : m.model ? `棱创AI · ${m.model}` : "棱创AI"}</strong>
+                    <time dateTime={m.createdAt}>
+                      {new Date(m.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+                    </time>
+                  </div>
+                  {m.role === "assistant" && m.reasoning && (
+                    <div className="ws-chat-reasoning">
+                      <button
+                        type="button"
+                        className="ws-chat-reasoning-toggle"
+                        onClick={() => setOpenReasoning((prev) => ({ ...prev, [m.id]: !prev[m.id] }))}
+                      >
+                        <Brain size={13} aria-hidden="true" />
+                        <span>{m.streaming && !m.content ? "正在深度思考…" : "深度思考过程"}</span>
+                        {reasoningOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
+                      {reasoningOpen && <pre className="ws-chat-reasoning-body">{m.reasoning}</pre>}
+                    </div>
+                  )}
+                  {m.role === "assistant" ? (
+                    <>
+                      {m.content ? (
+                        <MessageText text={m.content} />
+                      ) : m.streaming ? (
+                        <p className="ws-chat-typing">正在组织回复…</p>
+                      ) : null}
+                      {!m.streaming && m.content && (
+                        <div className="ws-chat-msg-foot">
+                          <button
+                            type="button"
+                            className="ws-case-copy-btn"
+                            onClick={() => void copyContent(m.id, m.content)}
+                          >
+                            {copiedId === m.id ? <Check size={12} /> : <Copy size={12} />}
+                            {copiedId === m.id ? "已复制" : "复制"}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="turn-content">{m.content}</p>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="ws-chat-mode-footer">
+        <form
+          className={`ws-composer size-md${dragOver ? " is-drag-over" : ""}`}
+          onSubmit={sendChat}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={FILE_INPUT_ACCEPT}
+            hidden
+            onChange={(e) => {
+              if (e.target.files?.length) void addFiles(e.target.files);
+              e.currentTarget.value = "";
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="ws-attach-tray" aria-label="已选附件">
+              {attachments.map((att, idx) => (
+                <div key={`${att.name}-${att.size}-${idx}`} className="ws-attach-chip">
+                  {att.kind === "image" ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img src={att.data} alt={att.name} className="ws-attach-thumb" />
+                  ) : (
+                    <span className="ws-attach-file-icon" aria-hidden="true">
+                      <FileText size={16} />
+                    </span>
+                  )}
+                  <div className="ws-attach-meta">
+                    <span title={att.name}>{att.name}</span>
+                    <small>{formatAttachmentSize(att.size)}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="ws-attach-remove"
+                    aria-label={`移除 ${att.name}`}
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <textarea
+            value={prompt}
+            readOnly={streaming}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              setPrompt(e.target.value);
+              if (errorMsg) setErrorMsg("");
+            }}
+            placeholder="输入问题开始连续对话（支持粘贴截图 / 拖拽文档，自动记忆上下文）…"
+            maxLength={8000}
+          />
+          {errorMsg && (
+            <p role="alert" className="ws-error">
+              {errorMsg}
+            </p>
+          )}
+          <div className="ws-composer-bar">
+            <div className="ws-composer-left">
+              <button
+                type="button"
+                className="ws-attach-btn"
+                disabled={streaming || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={15} aria-hidden="true" />
+                <span>{attachments.length > 0 ? `附件 ${attachments.length}/${MAX_ATTACHMENTS_PER_TURN}` : "图片/文件"}</span>
+              </button>
+            </div>
+            <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
+            {streaming ? (
+              <button
+                type="button"
+                className="ws-submit ws-submit-stop"
+                aria-label="停止回复"
+                title="停止回复"
+                onClick={stopStreaming}
+              >
+                <Square size={14} />
+              </button>
+            ) : (
+              <button type="submit" className="ws-submit" disabled={!canSend} aria-label="发送" title="发送">
+                <ArrowUp size={19} />
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+}

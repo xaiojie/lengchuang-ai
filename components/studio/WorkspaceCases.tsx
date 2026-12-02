@@ -112,12 +112,27 @@ export function WorkspaceCases({
   onUsePrompt: (prompt: string) => void;
   onQuickCreate: (item: ShowcaseCase) => Promise<void>;
 }) {
+  const [casesList, setCasesList] = useState<WorkspaceCaseItem[]>(workspaceCases);
   const [group, setGroup] = useState<GroupId>("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<WorkspaceCaseItem | null>(null);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/cases?scope=workspace", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ cases?: WorkspaceCaseItem[]; fromDb?: boolean }>) : null))
+      .then((data) => {
+        if (!active || !data?.fromDb || !Array.isArray(data.cases)) return;
+        setCasesList(data.cases);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const el = dialog.current;
@@ -129,7 +144,7 @@ export function WorkspaceCases({
   const visible = useMemo(() => {
     const current = groups.find((item) => item.id === group) ?? groups[0];
     const q = query.trim().toLowerCase();
-    return workspaceCases.filter((item) => {
+    return casesList.filter((item) => {
       if (current.categories && !(current.categories as readonly string[]).includes(item.category)) return false;
       if (!q) return true;
       return (
@@ -140,7 +155,7 @@ export function WorkspaceCases({
         item.models.some((m) => m.name.toLowerCase().includes(q))
       );
     });
-  }, [group, query]);
+  }, [casesList, group, query]);
 
   async function launch(item: WorkspaceCaseItem) {
     if (creating || launchingId) return;
@@ -169,7 +184,7 @@ export function WorkspaceCases({
         <div>
           <div className="ws-projects-title-row">
             <h1>案例库</h1>
-            <span className="ws-projects-count">{workspaceCases.length} 个实测精品案例</span>
+            <span className="ws-projects-count">{casesList.length} 个实测精品案例</span>
           </div>
           <p className="ws-sublead">所有案例均由棱创AI 全栈沙箱真实生成，公开完整提示词与使用模型，可一键做同款或填入改写。</p>
         </div>
@@ -194,8 +209,8 @@ export function WorkspaceCases({
       <div className="ws-cases-filters" role="group" aria-label="按分类筛选案例">
         {groups.map((item) => {
           const count = item.categories
-            ? workspaceCases.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
-            : workspaceCases.length;
+            ? casesList.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
+            : casesList.length;
           return (
             <button
               key={item.id}

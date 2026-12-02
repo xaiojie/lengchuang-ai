@@ -21,8 +21,16 @@ export function WorkspaceShell() {
   const rawThread = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
   const threadId = rawThread ? decodeShortUuid(rawThread) : rawThread;
   const rawView = search.get("view");
-  const view = rawView === "profile" || rawView === "projects" || rawView === "cases" ? rawView : "new";
+  const view =
+    rawView === "profile" ||
+    rawView === "projects" ||
+    rawView === "cases" ||
+    rawView === "images" ||
+    rawView === "chat"
+      ? rawView
+      : "new";
+  const chatId = search.get("chatId") ?? undefined;
   const rawProvider = search.get("provider") ?? undefined;
   const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
-  return <Workspace projectId={projectId} threadId={threadId} view={view} keyProvider={keyProvider} />;
+  return <Workspace projectId={projectId} threadId={threadId} view={view} chatId={chatId} keyProvider={keyProvider} />;
 }

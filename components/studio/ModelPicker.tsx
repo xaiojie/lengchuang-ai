@@ -22,6 +22,7 @@ type CatalogGroup = {
   keySource?: "personal" | "platform" | null;
 };
 type Catalog = { groups: CatalogGroup[]; default: ModelSelection };
+export type ModelCatalog = ReturnType<typeof useModelCatalog>;
 const initialCatalog: Catalog = {
   groups: launchGroups,
   default: { ...defaultSelection, reasoningEffort: defaultEffort(defaultSelection.provider, defaultSelection.model) },

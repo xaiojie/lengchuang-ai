@@ -30,6 +30,17 @@
 					</div>
 				</el-form-item>
 
+				<el-form-item label="工作台 AI 生图栏目">
+					<el-switch
+						v-model="form.imageStudioEnabled"
+						active-text="开启展示"
+						inactive-text="隐藏关闭"
+					/>
+					<div class="text-xs text-gray-400 w-full mt-1">
+						控制用户工作台左侧菜单是否展示「AI 生图」栏目；关闭后将同时隐藏入口并拒绝生图请求，随时可在「生图模型管理」页一键切换。
+					</div>
+				</el-form-item>
+
 				<el-divider content-position="left">支付渠道与回调配置</el-divider>
 
 				<el-form-item label="启用微信支付">
@@ -79,7 +90,8 @@ const form = reactive({
 	wechatAppId: '',
 	alipayEnabled: false,
 	alipayAppId: '',
-	paymentNotifyBaseUrl: ''
+	paymentNotifyBaseUrl: '',
+	imageStudioEnabled: true
 });
 
 async function load() {

@@ -33,7 +33,7 @@ import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from
 import type { ModelSelection, Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
-import { Sidebar, type Appearance, type ProjectSummary, type ThreadSummary } from "./Sidebar";
+import { Sidebar, type Appearance, type ChatSessionItem, type ProjectSummary, type ThreadSummary } from "./Sidebar";
 import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
 import { ConversationTurn } from "./ConversationTurn";
@@ -53,6 +53,9 @@ import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, works
 import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
 import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
 import { WorkspaceCases } from "./WorkspaceCases";
+import { WorkspaceChat } from "./WorkspaceChat";
+import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
+import type { ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import type { ShowcaseCase } from "@/components/landing/gallery-data";
 import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
@@ -98,18 +101,25 @@ function followKeys(e: KeyboardEvent<HTMLTextAreaElement>) {
 export function Workspace({
   projectId,
   threadId,
+  chatId,
   keyProvider,
   view = "new",
 }: {
   projectId?: string;
   threadId?: string;
+  chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases";
+  view?: "new" | "projects" | "profile" | "cases" | "images" | "chat";
 }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
     [name, setName] = useState(""),
-    [projects, setProjects] = useState<ProjectSummary[]>([]);
+    [projects, setProjects] = useState<ProjectSummary[]>([]),
+    [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]),
+    [imageStudioState, setImageStudioState] = useState<{ loaded: boolean; enabled: boolean }>({
+      loaded: false,
+      enabled: false,
+    });
   const [threadsByProject, setThreadsByProject] = useState<Record<string, ThreadSummary[]>>({});
   const [loadingThreads, setLoadingThreads] = useState<Record<string, boolean>>({});
   const [pendingNewThread, setPendingNewThread] = useState<string | null>(null);
@@ -315,6 +325,43 @@ export function Workspace({
       router.push(fallback ? workspaceLink(fallback.id) : "/workspace");
     }
   }, [projects, projectId, router]);
+  const handleRenameChat = useCallback(async (targetChatId: string, nextTitle: string) => {
+    const { session } = await api<{ session: ChatSessionSummary }>(
+      "/api/chat/sessions/" + encodeURIComponent(targetChatId),
+      { title: nextTitle },
+      undefined,
+      "PATCH",
+    );
+    setChatSessions((prev) => prev.map((c) => (c.id === targetChatId ? { ...c, title: session.title, updatedAt: session.updatedAt } : c)));
+  }, []);
+
+  const handleDeleteChat = useCallback(async (targetChatId: string) => {
+    await api<{ ok: true; id: string }>(
+      "/api/chat/sessions/" + encodeURIComponent(targetChatId),
+      undefined,
+      undefined,
+      "DELETE",
+    );
+    setChatSessions((prev) => prev.filter((c) => c.id !== targetChatId));
+    if (view === "chat" && chatId === targetChatId) {
+      router.push("/workspace?view=chat");
+    }
+  }, [view, chatId, router]);
+
+  const handleChatCreated = useCallback((created: ChatSessionSummary) => {
+    setChatSessions((prev) => [
+      { id: created.id, title: created.title, updatedAt: created.updatedAt },
+      ...prev.filter((c) => c.id !== created.id),
+    ]);
+    router.replace(`/workspace?view=chat&chatId=${encodeURIComponent(created.id)}`);
+  }, [router]);
+
+  const handleChatTitleUpdated = useCallback((targetChatId: string, nextTitle: string) => {
+    setChatSessions((prev) =>
+      prev.map((c) => (c.id === targetChatId ? { ...c, title: nextTitle, updatedAt: new Date().toISOString() } : c)),
+    );
+  }, []);
+
   const thread = detail?.thread;
   const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"), catalog);
   const replacement = catalog.groups.find(group => group.provider === thread?.provider)?.models[0];
@@ -329,7 +376,13 @@ export function Workspace({
     log = useRef<HTMLDivElement>(null),
     followLog = useRef(true),
     lock = useRef(false), taskLocks = useRef(new Set<string>());
-  const returnTo = projectId ? workspaceLink(projectId, threadId) : view === "new" ? "/workspace" : "/workspace?view=" + view;
+  const returnTo = projectId
+    ? workspaceLink(projectId, threadId)
+    : view === "new"
+      ? "/workspace"
+      : view === "chat" && chatId
+        ? `/workspace?view=chat&chatId=${encodeURIComponent(chatId)}`
+        : "/workspace?view=" + view;
   useEffect(() => {
     let cancelled = false;
     async function boot() {
@@ -341,6 +394,22 @@ export function Workspace({
         setUser(session.user);
         await refreshProjectsList();
         if (cancelled) return;
+        void api<{ sessions: ChatSessionSummary[] }>("/api/chat/sessions")
+          .then((res) => {
+            if (!cancelled) {
+              setChatSessions(res.sessions.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })));
+            }
+          })
+          .catch(() => {});
+        void api<{ enabled?: boolean }>("/api/image-studio/models")
+          .then((res) => {
+            if (!cancelled) {
+              setImageStudioState({ loaded: true, enabled: Boolean(res.enabled) });
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setImageStudioState({ loaded: true, enabled: false });
+          });
         if (session.user) {
           void api<{ account: { displayName: string | null } | null }>("/api/account/model")
             .then((x) => {
@@ -847,15 +916,20 @@ export function Workspace({
     >
       <Sidebar
         id={projectId}
+        activeChatId={chatId}
         activeView={!projectId ? view : undefined}
         activeThreadId={detail?.thread.id ?? selected}
         projects={displayProjects}
+        chatSessions={chatSessions}
         threadsByProject={effectiveThreadsByProject}
         loadingThreads={loadingThreads}
         onExpandProject={loadProjectThreads}
         onCreateThread={handleCreateThread}
         onRenameProject={handleRenameProject}
         onRequestDeleteProject={setDeleteTarget}
+        onRenameChat={handleRenameChat}
+        onDeleteChat={handleDeleteChat}
+        showImageStudio={imageStudioState.enabled}
         user={user}
         membershipTier={user?.membershipTier ?? null}
         onRecharge={() => setShowPricing({ view: "credits" })}
@@ -897,6 +971,36 @@ export function Workspace({
             onUsePrompt={handleUseCasePrompt}
             onQuickCreate={handleQuickCreateCase}
           />
+        ) : !projectId && view === "chat" ? (
+          <WorkspaceChat
+            sessionId={chatId}
+            catalog={catalog}
+            model={model}
+            onSelectModel={selectModel}
+            onSessionCreated={handleChatCreated}
+            onSessionTitleUpdated={handleChatTitleUpdated}
+            onStartNewChat={() => router.push("/workspace?view=chat")}
+            onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
+          />
+        ) : !projectId && view === "images" ? (
+          imageStudioState.loaded && !imageStudioState.enabled ? (
+            <section className="ws-empty">
+              <h1>AI 生图暂未开放</h1>
+              <p>管理员当前已在后台关闭工作台「AI 生图」栏目，如需使用可在后台管理系统的「生图模型管理」或「系统设置」中重新开启。</p>
+              <div className="ws-buttons">
+                <Link href="/workspace" prefetch={false} className="ws-primary">
+                  返回新建应用
+                </Link>
+                <Link href="/workspace?view=chat" prefetch={false} className="ws-outlined">
+                  前往自由对话
+                </Link>
+              </div>
+            </section>
+          ) : (
+            <WorkspaceImageStudio
+              onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
+            />
+          )
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <div className="ws-projects-head">

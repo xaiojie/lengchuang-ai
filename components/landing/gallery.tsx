@@ -9,9 +9,9 @@ const initialCount = 9;
 
 const caseGroups = [
   { id: "all", label: "全部", categories: null },
-  { id: "commerce", label: "商业与品牌", categories: ["电商", "品牌网站", "零售", "设计商店"] },
-  { id: "tools", label: "工具与创作", categories: ["影像创作", "内容运营", "自媒体", "数据工具"] },
-  { id: "interactive", label: "互动与生活", categories: ["互动游戏", "教育", "旅行", "活动"] },
+  { id: "commerce", label: "商业与品牌", categories: ["商业系统", "品牌官网", "电商", "品牌网站", "零售", "设计商店"] },
+  { id: "tools", label: "工具与创作", categories: ["效率工作台", "数据看板", "影像创作", "内容运营", "自媒体", "数据工具"] },
+  { id: "interactive", label: "互动与生活", categories: ["交互创意", "互动游戏", "教育", "旅行", "活动"] },
 ] as const;
 
 type GroupId = (typeof caseGroups)[number]["id"];
@@ -22,6 +22,7 @@ type ShowcaseGalleryProps = {
 };
 
 export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
+  const [casesList, setCasesList] = useState<ShowcaseCase[]>(showcaseCases);
   const [group, setGroup] = useState<GroupId>("all");
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<ShowcaseCase | null>(null);
@@ -32,10 +33,27 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
   const more = useRef<HTMLButtonElement>(null);
   const chosenPrompt = useRef<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/cases?scope=home", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ cases?: ShowcaseCase[]; fromDb?: boolean }>) : null))
+      .then((data) => {
+        if (!active || !data?.fromDb || !Array.isArray(data.cases)) return;
+        // Merge DB-managed live home cases first, keeping fallback template gallery items if desired
+        const dbIds = new Set(data.cases.map((c) => c.id));
+        const staticExtras = showcaseCases.filter((c) => !c.isLive && !dbIds.has(c.id));
+        setCasesList([...data.cases, ...staticExtras]);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const activeGroup = caseGroups.find((item) => item.id === group) ?? caseGroups[0];
   const filteredCases = activeGroup.categories
-    ? showcaseCases.filter((item) => (activeGroup.categories as readonly string[]).includes(item.category))
-    : showcaseCases;
+    ? casesList.filter((item) => (activeGroup.categories as readonly string[]).includes(item.category))
+    : casesList;
   const visibleCases = group === "all" && !expanded ? filteredCases.slice(0, initialCount) : filteredCases;
 
   useEffect(() => {
@@ -108,8 +126,8 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
               {item.label}
               <span className="mk-cases__filter-count">
                 {item.categories
-                  ? showcaseCases.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
-                  : showcaseCases.length}
+                  ? casesList.filter((c) => (item.categories as readonly string[]).includes(c.category)).length
+                  : casesList.length}
               </span>
             </button>
           ))}

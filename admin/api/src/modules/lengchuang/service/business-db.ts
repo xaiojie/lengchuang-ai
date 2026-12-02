@@ -180,6 +180,7 @@ export class LengchuangBusinessDbService {
       alipayEnabled: String(map.alipay_enabled ?? 'false').toLowerCase() === 'true',
       alipayAppId: map.alipay_app_id || '',
       paymentNotifyBaseUrl: map.payment_notify_base_url || '',
+      imageStudioEnabled: String(map.image_studio_enabled ?? 'true').toLowerCase() === 'true',
     };
   }
 

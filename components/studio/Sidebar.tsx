@@ -6,6 +6,7 @@ import { AccountLink } from "./AccountDialog";
 import { validDestination } from "@/lib/destination";
 import { BrandMark } from "@/components/BrandMark";
 import { errorText } from "@/lib/browser-api";
+import { usePreference } from "@/lib/local-preference";
 import { workspaceLink } from "./thread-state";
 import {
   ArrowUpRight,
@@ -20,10 +21,12 @@ import {
   Folders,
   Globe,
   Grid2X2,
+  Image as ImageIcon,
   Coins,
   LogOut,
   Menu,
   MessageCircle,
+  MessageSquare,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -46,9 +49,17 @@ const colors = [
   ["violet", "鸢尾紫"],
 ] as const;
 
+export interface ChatSessionItem {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
+
 export function Sidebar({
   projects,
+  chatSessions = [],
   id,
+  activeChatId,
   activeView,
   activeThreadId,
   threadsByProject,
@@ -57,6 +68,9 @@ export function Sidebar({
   onCreateThread,
   onRenameProject,
   onRequestDeleteProject,
+  onRenameChat,
+  onDeleteChat,
+  showImageStudio = false,
   user,
   name,
   appearance,
@@ -70,8 +84,10 @@ export function Sidebar({
   onOpen,
 }: {
   projects: ProjectSummary[];
+  chatSessions?: ChatSessionItem[];
   id?: string;
-  activeView?: "new" | "projects" | "profile" | "cases";
+  activeChatId?: string;
+  activeView?: "new" | "projects" | "profile" | "cases" | "images" | "chat";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -79,6 +95,9 @@ export function Sidebar({
   onCreateThread: (projectId: string) => void;
   onRenameProject: (projectId: string, title: string) => Promise<void>;
   onRequestDeleteProject: (project: ProjectSummary) => void;
+  onRenameChat?: (chatId: string, title: string) => Promise<void>;
+  onDeleteChat?: (chatId: string) => Promise<void>;
+  showImageStudio?: boolean;
   user: { email: string } | null;
   name: string;
   appearance: Appearance;
@@ -94,6 +113,13 @@ export function Sidebar({
   onOpen: (v: boolean) => void;
 }) {
   const [accountReturn, setAccountReturn] = useState<string | null>(null);
+  const [chatsGroupPref, setChatsGroupPref] = usePreference("lc-sidebar-chats-open", "true");
+  const [projectsGroupPref, setProjectsGroupPref] = usePreference("lc-sidebar-projects-open", "true");
+  const chatsGroupOpen = chatsGroupPref !== "false";
+  const projectsGroupOpen = projectsGroupPref !== "false";
+  const toggleChatsGroup = () => setChatsGroupPref(chatsGroupOpen ? "false" : "true");
+  const toggleProjectsGroup = () => setProjectsGroupPref(projectsGroupOpen ? "false" : "true");
+  const [renamingChat, setRenamingChat] = useState<{ id: string; value: string } | null>(null);
   const [manuallyOpened, setManuallyOpened] = useState<Record<string, boolean>>({});
   const [collapsedForActive, setCollapsedForActive] = useState<Record<string, string>>({});
   const [contextMenu, setContextMenu] = useState<{ projectId: string; x: number; y: number } | null>(null);
@@ -299,16 +325,151 @@ export function Sidebar({
           <Link href="/workspace" prefetch={false} title="新建应用" aria-current={activeView === "new" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Plus /> <span>新建应用</span>
           </Link>
+          <Link href="/workspace?view=chat" prefetch={false} title="自由对话" aria-current={activeView === "chat" && !activeChatId ? "page" : undefined} onClick={() => onOpen(false)}>
+            <MessageSquare /> <span>自由对话</span>
+          </Link>
+          {showImageStudio && (
+            <Link href="/workspace?view=images" prefetch={false} title="AI 生图" aria-current={activeView === "images" ? "page" : undefined} onClick={() => onOpen(false)}>
+              <ImageIcon /> <span>AI 生图</span>
+            </Link>
+          )}
           <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
           </Link>
         </nav>
         <div className="ws-recent">
-          <small>最近项目</small>
-          {projects.length === 0 ? (
-            <p>创建的网页会出现在这里。</p>
-          ) : (
-            <div className="ws-folder-list" role="list" aria-label="项目与对话">
+          {/* Collapsible Section 1: Multi-turn Chat Sessions */}
+          <div className="ws-sidebar-group">
+            <div className="ws-sidebar-group-head">
+              <button
+                type="button"
+                className="ws-sidebar-group-toggle"
+                aria-expanded={chatsGroupOpen}
+                onClick={toggleChatsGroup}
+              >
+                {chatsGroupOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>最近对话</span>
+                <em>{chatSessions.length}</em>
+              </button>
+              <Link
+                href="/workspace?view=chat"
+                prefetch={false}
+                className="ws-sidebar-group-add"
+                title="新建自由对话"
+                aria-label="新建自由对话"
+                onClick={() => onOpen(false)}
+              >
+                <Plus size={13} />
+              </Link>
+            </div>
+            {chatsGroupOpen && (
+              chatSessions.length === 0 ? (
+                <p className="ws-group-empty">纯对话会话会出现在这里。</p>
+              ) : (
+                <div className="ws-chat-session-list" role="list" aria-label="历史对话">
+                  {chatSessions.map((chat) => {
+                    const isCurrent = activeView === "chat" && activeChatId === chat.id;
+                    const isEditing = renamingChat?.id === chat.id;
+                    return (
+                      <div
+                        key={chat.id}
+                        role="listitem"
+                        className={`ws-chat-session-row${isCurrent ? " is-active" : ""}`}
+                      >
+                        {isEditing ? (
+                          <form
+                            className="ws-chat-rename-form"
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const next = renamingChat.value.trim();
+                              if (next && onRenameChat) await onRenameChat(chat.id, next);
+                              setRenamingChat(null);
+                            }}
+                          >
+                            <input
+                              value={renamingChat.value}
+                              autoFocus
+                              maxLength={96}
+                              onChange={(e) => setRenamingChat({ id: chat.id, value: e.target.value })}
+                              onBlur={() => setRenamingChat(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") setRenamingChat(null);
+                              }}
+                            />
+                          </form>
+                        ) : (
+                          <>
+                            <Link
+                              href={`/workspace?view=chat&chatId=${encodeURIComponent(chat.id)}`}
+                              prefetch={false}
+                              className="ws-chat-session-link"
+                              title={chat.title}
+                              onClick={() => onOpen(false)}
+                            >
+                              <MessageSquare size={13} aria-hidden="true" />
+                              <span>{chat.title}</span>
+                            </Link>
+                            <div className="ws-chat-session-ops">
+                              {onRenameChat && (
+                                <button
+                                  type="button"
+                                  title="重命名对话"
+                                  aria-label={`重命名 ${chat.title}`}
+                                  onClick={() => setRenamingChat({ id: chat.id, value: chat.title })}
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                              )}
+                              {onDeleteChat && (
+                                <button
+                                  type="button"
+                                  title="删除对话"
+                                  aria-label={`删除 ${chat.title}`}
+                                  onClick={() => void onDeleteChat(chat.id)}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Collapsible Section 2: Web App Projects */}
+          <div className="ws-sidebar-group">
+            <div className="ws-sidebar-group-head">
+              <button
+                type="button"
+                className="ws-sidebar-group-toggle"
+                aria-expanded={projectsGroupOpen}
+                onClick={toggleProjectsGroup}
+              >
+                {projectsGroupOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>最近项目</span>
+                <em>{projects.length}</em>
+              </button>
+              <Link
+                href="/workspace"
+                prefetch={false}
+                className="ws-sidebar-group-add"
+                title="新建 Web 应用"
+                aria-label="新建 Web 应用"
+                onClick={() => onOpen(false)}
+              >
+                <Plus size={13} />
+              </Link>
+            </div>
+            {projectsGroupOpen && (
+              projects.length === 0 ? (
+                <p className="ws-group-empty">创建的网页会出现在这里。</p>
+              ) : (
+                <div className="ws-folder-list" role="list" aria-label="项目与对话">
               {projects.map((project) => {
                 const isActiveProject = project.id === id;
                 const isExpanded = isFolderExpanded(project.id);
@@ -449,8 +610,10 @@ export function Sidebar({
                   </div>
                 );
               })}
-            </div>
-          )}
+                </div>
+              )
+            )}
+          </div>
         </div>
         <div className="ws-side-foot" ref={foot}>
           <button className="ws-price-link" title="价格方案" aria-label="价格方案" aria-haspopup="dialog"

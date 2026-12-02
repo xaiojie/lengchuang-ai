@@ -30,6 +30,9 @@ CREATE TEMPORARY TABLE lc_menu_items AS
   UNION ALL SELECT '模型与计费中心', '模型与收费配置', '/lengchuang/models',
          'lengchuang:models:list,lengchuang:models:save,lengchuang:models:delete,lengchuang:models:batchMultiplier',
          'icon-cpu', 20, 'modules/lengchuang/views/models.vue'
+  UNION ALL SELECT '模型与计费中心', '生图模型管理', '/lengchuang/image-models',
+         'lengchuang:imageModels:list,lengchuang:imageModels:save,lengchuang:imageModels:delete,lengchuang:imageModels:test',
+         'icon-picture', 25, 'modules/lengchuang/views/image-models.vue'
   UNION ALL SELECT '模型与计费中心', '全局计费参数', '/lengchuang/settings',
          'lengchuang:settings:get,lengchuang:settings:save',
          'icon-setting', 30, 'modules/lengchuang/views/settings.vue'
@@ -57,6 +60,9 @@ CREATE TEMPORARY TABLE lc_menu_items AS
   UNION ALL SELECT '用户与平台运维', '公开作品', '/lengchuang/publications',
          'lengchuang:business:publications,lengchuang:business:unpublish',
          'icon-link', 40, 'modules/lengchuang/views/publications.vue'
+  UNION ALL SELECT '用户与平台运维', '案例库管理', '/lengchuang/cases',
+         'lengchuang:cases:list,lengchuang:cases:save,lengchuang:cases:delete,lengchuang:cases:toggle',
+         'icon-goods', 45, 'modules/lengchuang/views/cases.vue'
   UNION ALL SELECT '用户与平台运维', '模型用量明细', '/lengchuang/usage',
          'lengchuang:business:usage',
          'icon-data', 50, 'modules/lengchuang/views/usage.vue'

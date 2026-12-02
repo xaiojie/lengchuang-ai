@@ -28,15 +28,19 @@
 				<el-table-column prop="orderNo" label="商户订单号" min-width="190" />
 				<el-table-column prop="accountEmail" label="用户邮箱" min-width="180" show-overflow-tooltip />
 				<el-table-column prop="planName" label="商品方案" min-width="140" />
-				<el-table-column prop="channel" label="渠道" width="100" align="center" />
+				<el-table-column prop="channel" label="渠道" width="100" align="center">
+					<template #default="{ row }">
+						<el-tag size="small" effect="plain">{{ channelLabel(row.channel) }}</el-tag>
+					</template>
+				</el-table-column>
 				<el-table-column label="应付 / 实付" width="140" align="right">
 					<template #default="{ row }">
 						¥{{ (row.amountFen / 100).toFixed(2) }} / <strong>¥{{ (row.paidFen / 100).toFixed(2) }}</strong>
 					</template>
 				</el-table-column>
-				<el-table-column label="状态" width="90" align="center">
+				<el-table-column label="状态" width="95" align="center">
 					<template #default="{ row }">
-						<el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag>
+						<el-tag :type="statusType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
 					</template>
 				</el-table-column>
 				<el-table-column prop="createdAt" label="下单时间" width="175" />
@@ -84,6 +88,8 @@ const rawContent = ref('');
 const query = reactive({ page: 1, size: 20, status: '', channel: '', keyWord: '' });
 
 const statusType = (s: string) => (s === 'paid' ? 'success' : s === 'pending' ? 'warning' : s === 'refunded' ? 'danger' : 'info');
+const statusLabel = (s: string) => ({ pending: '待支付', paid: '已支付', closed: '已关闭', refunded: '已退款' }[s] || s);
+const channelLabel = (c: string) => ({ wechat: '微信支付', alipay: '支付宝', redemption: '兑换码', manual: '人工录单' }[c] || c);
 
 async function load() {
 	loading.value = true;

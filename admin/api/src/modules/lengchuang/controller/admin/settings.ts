@@ -45,6 +45,7 @@ export class AdminLengchuangSettingsController extends BaseController {
       ['alipay_enabled', body.alipayEnabled ? 'true' : 'false', '启用支付宝渠道'],
       ['alipay_app_id', String(body.alipayAppId ?? '').trim().slice(0, 64), '支付宝 AppID'],
       ['payment_notify_base_url', String(body.paymentNotifyBaseUrl ?? '').trim().slice(0, 255), '支付回调公网域名基准地址'],
+      ['image_studio_enabled', body.imageStudioEnabled === false ? 'false' : 'true', '是否在工作台显示并启用「AI 生图」栏目'],
     ];
 
     await this.bizDb.transaction(async conn => {

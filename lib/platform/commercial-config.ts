@@ -71,6 +71,7 @@ export interface CommercialSettings {
   trialFreeMode: boolean;
   registerBonusCredits: number;
   minCreditsToStart: number;
+  imageStudioEnabled: boolean;
 }
 
 export interface CommercialConfigSnapshot {
@@ -407,6 +408,7 @@ export function buildFallbackConfig(): CommercialConfigSnapshot {
       trialFreeMode: parseBool(process.env.LC_TRIAL_FREE_MODE, true),
       registerBonusCredits: parsePositiveInt(process.env.LC_REGISTER_BONUS_CREDITS, 300, true),
       minCreditsToStart: parsePositiveInt(process.env.LC_MIN_CREDITS_TO_START, 5, true),
+      imageStudioEnabled: parseBool(process.env.LC_IMAGE_STUDIO_ENABLED, true),
     },
   };
 }
@@ -602,6 +604,10 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
         settingsMap.get("min_credits_to_start"),
         fallback.settings.minCreditsToStart,
         true,
+      ),
+      imageStudioEnabled: parseBool(
+        settingsMap.get("image_studio_enabled"),
+        fallback.settings.imageStudioEnabled,
       ),
     };
 

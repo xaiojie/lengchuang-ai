@@ -1,7 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { getDb } from "@/db";
 import { getCommercialConfig, invalidateCommercialConfigCache } from "@/lib/platform/commercial-config";
+import { invalidateImageModelsCache } from "@/lib/platform/image-studio";
 import { reply } from "@/lib/platform/http";
+import { invalidateShowcaseCasesCache } from "@/lib/platform/showcase-cases";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +33,8 @@ export async function POST(request: Request) {
   }
 
   invalidateCommercialConfigCache();
+  invalidateShowcaseCasesCache();
+  invalidateImageModelsCache();
   const snapshot = await getCommercialConfig(getDb(), true);
   return reply({
     refreshed: true,
