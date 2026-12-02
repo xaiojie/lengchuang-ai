@@ -34,6 +34,10 @@
 					<el-option label="PRO 专属" value="pro" />
 				</el-select>
 				<el-button size="small" :disabled="!batchTier" @click="batchPatch({ minTier: batchTier })">应用门槛</el-button>
+				<el-select v-model="batchIcon" placeholder="批量改图标" size="small" filterable allow-create clearable style="width: 145px">
+					<el-option v-for="opt in MODEL_ICON_OPTIONS" :key="opt.value || 'auto'" :label="opt.label" :value="opt.value || 'auto'" />
+				</el-select>
+				<el-button size="small" :disabled="!batchIcon" @click="batchPatch({ icon: batchIcon === 'auto' ? null : batchIcon })">应用图标</el-button>
 				<el-input v-model="batchMult" placeholder="勾选倍率如 1.8" style="width: 135px" size="small" />
 				<el-button size="small" type="primary" plain :disabled="!batchMult.trim()" @click="batchPatch({ billingMultiplier: batchMult.trim() })">
 					应用倍率到已选
@@ -43,10 +47,34 @@
 
 			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
 				<el-table-column type="selection" width="44" align="center" />
-				<el-table-column label="模型名称 / ID" min-width="210">
+				<el-table-column label="模型名称 / ID" min-width="235">
 					<template #default="{ row }">
-						<strong>{{ row.displayName }}</strong>
-						<div class="text-xs text-gray-400">{{ row.id }}</div>
+						<div class="flex items-center gap-2">
+							<span
+								v-if="isImageIcon(row.icon)"
+								class="lc-icon-chip is-img"
+								:title="`自定义图片图标：${row.icon}`"
+							>
+								<img :src="resolveIconUrl(row.icon)" alt="" />
+							</span>
+							<span
+								v-else
+								class="lc-icon-chip"
+								:style="{ backgroundColor: iconMetaOf(row).bg, color: iconMetaOf(row).fg }"
+								:title="row.icon ? `已指定图标：${iconMetaOf(row).label}` : `自动识别：${iconMetaOf(row).label}`"
+							>
+								{{ iconMetaOf(row).mark }}
+							</span>
+							<div class="min-w-0">
+								<div class="flex items-center gap-1.5">
+									<strong>{{ row.displayName }}</strong>
+									<el-tag size="small" :type="row.icon ? 'primary' : 'info'" effect="plain">
+										{{ row.icon ? iconMetaOf(row).short : `自动:${iconMetaOf(row).short}` }}
+									</el-tag>
+								</div>
+								<div class="text-xs text-gray-400">{{ row.id }}</div>
+							</div>
+						</div>
 					</template>
 				</el-table-column>
 				<el-table-column label="官方基准价（元/百万 Token）" min-width="220">
@@ -145,6 +173,37 @@
 						</el-form-item>
 					</el-col>
 				</el-row>
+				<el-form-item label="模型图标">
+					<div class="flex items-center gap-2 w-full">
+						<span
+							v-if="isImageIcon(quickForm.icon)"
+							class="lc-icon-chip is-img"
+						>
+							<img :src="resolveIconUrl(quickForm.icon)" alt="" />
+						</span>
+						<span
+							v-else
+							class="lc-icon-chip"
+							:style="{
+								backgroundColor: iconMetaOf({ icon: quickForm.icon, providerId: quickForm.providerId, modelId: quickForm.modelIds[0] || '' }).bg,
+								color: iconMetaOf({ icon: quickForm.icon, providerId: quickForm.providerId, modelId: quickForm.modelIds[0] || '' }).fg
+							}"
+						>
+							{{ iconMetaOf({ icon: quickForm.icon, providerId: quickForm.providerId, modelId: quickForm.modelIds[0] || '' }).mark }}
+						</span>
+						<el-select
+							v-model="quickForm.icon"
+							filterable
+							allow-create
+							clearable
+							default-first-option
+							placeholder="留空自动识别，或选择内置品牌 / 输入图片 URL"
+							style="flex: 1"
+						>
+							<el-option v-for="opt in MODEL_ICON_OPTIONS" :key="opt.value || 'auto'" :label="opt.label" :value="opt.value" />
+						</el-select>
+					</div>
+				</el-form-item>
 				<el-form-item label="添加后状态">
 					<el-switch v-model="quickForm.enabled" active-text="立即上架" inactive-text="先下架" />
 				</el-form-item>
@@ -176,6 +235,44 @@
 								<el-option label="个人版及以上 (vip)" value="vip" />
 								<el-option label="仅专业版 (pro)" value="pro" />
 							</el-select>
+						</el-form-item>
+					</el-col>
+					<el-col :span="24">
+						<el-form-item label="模型图标">
+							<div class="flex items-center gap-2 w-full">
+								<span
+									v-if="isImageIcon(form.icon)"
+									class="lc-icon-chip is-img"
+								>
+									<img :src="resolveIconUrl(form.icon)" alt="" />
+								</span>
+								<span
+									v-else
+									class="lc-icon-chip"
+									:style="{ backgroundColor: iconMetaOf(form).bg, color: iconMetaOf(form).fg }"
+								>
+									{{ iconMetaOf(form).mark }}
+								</span>
+								<el-select
+									v-model="form.icon"
+									filterable
+									allow-create
+									clearable
+									default-first-option
+									placeholder="自动识别（留空），或选择品牌图标 / 输入图片地址（/icons/xxx.png 或 https://...）"
+									style="flex: 1"
+								>
+									<el-option v-for="opt in MODEL_ICON_OPTIONS" :key="opt.value || 'auto'" :label="opt.label" :value="opt.value">
+										<div class="flex items-center justify-between gap-2">
+											<span>{{ opt.label }}</span>
+											<span class="text-xs text-gray-400">{{ opt.value || 'auto' }}</span>
+										</div>
+									</el-option>
+								</el-select>
+							</div>
+							<div class="text-xs text-gray-400 mt-1">
+								当前生效预览：<strong>{{ isImageIcon(form.icon) ? '自定义图片' : iconMetaOf(form).label }}</strong>；留空时将按模型名与厂商自动匹配官方品牌图标，也可直接粘贴自定义图片 URL 后回车保存。
+							</div>
 						</el-form-item>
 					</el-col>
 					<el-col :span="8">
@@ -259,6 +356,77 @@ import { lcApi } from '../service';
 use([CanvasRenderer, BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent]);
 
 const ALL_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+const MODEL_ICON_OPTIONS = [
+	{ value: '', label: '自动识别（按厂商/模型名）', short: '自动', mark: 'A', bg: '#eef2ff', fg: '#4f46e5' },
+	{ value: 'deepseek', label: 'DeepSeek', short: 'DeepSeek', mark: 'DS', bg: '#e8efff', fg: '#3b66f5' },
+	{ value: 'kimi', label: 'Kimi / Moonshot', short: 'Kimi', mark: 'K', bg: '#f1ecff', fg: '#6d4aff' },
+	{ value: 'zhipu', label: '智谱 GLM', short: '智谱', mark: '智', bg: '#e8f0ff', fg: '#2b5bf5' },
+	{ value: 'openai', label: 'OpenAI / GPT', short: 'OpenAI', mark: 'OA', bg: '#18181b', fg: '#ffffff' },
+	{ value: 'claude', label: 'Anthropic Claude', short: 'Claude', mark: 'CL', bg: '#fff1e6', fg: '#d97706' },
+	{ value: 'gemini', label: 'Google Gemini', short: 'Gemini', mark: 'GM', bg: '#e6f4ff', fg: '#2563eb' },
+	{ value: 'qwen', label: '通义千问 Qwen', short: 'Qwen', mark: 'QW', bg: '#efeaff', fg: '#615ced' },
+	{ value: 'doubao', label: '豆包 / 火山方舟', short: '豆包', mark: '豆', bg: '#e6f7ff', fg: '#0284c7' },
+	{ value: 'minimax', label: 'MiniMax', short: 'MiniMax', mark: 'MM', bg: '#ffeef2', fg: '#e11d48' },
+	{ value: 'grok', label: 'xAI Grok', short: 'Grok', mark: 'X', bg: '#111827', fg: '#ffffff' },
+	{ value: 'meta', label: 'Meta Llama', short: 'Meta', mark: 'M', bg: '#e8f1ff', fg: '#1d4ed8' },
+	{ value: 'mistral', label: 'Mistral', short: 'Mistral', mark: 'MS', bg: '#fff3e0', fg: '#ea580c' },
+	{ value: 'openrouter', label: 'OpenRouter', short: 'OR', bg: '#f3f4f6', fg: '#111827', mark: 'OR' },
+	{ value: 'siliconcloud', label: '硅基流动 SiliconCloud', short: '硅基', mark: 'SC', bg: '#f3e8ff', fg: '#7c3aed' },
+	{ value: 'cpu', label: '通用芯片图标', short: '芯片', mark: 'AI', bg: '#f1f5f9', fg: '#475569' }
+];
+
+function isImageIcon(icon?: string | null) {
+	return Boolean(icon && /^(https?:\/\/|\/|data:image\/)/i.test(String(icon).trim()));
+}
+
+function resolveIconUrl(icon: string) {
+	const raw = String(icon || '').trim();
+	if (/^(https?:\/\/|data:image\/)/i.test(raw)) return raw;
+	return `${window.location.origin}${raw.startsWith('/') ? '' : '/'}${raw}`;
+}
+
+function normalizeIconKey(raw?: string | null) {
+	const key = String(raw || '').trim().toLowerCase();
+	if (!key || key === 'auto') return '';
+	if (key === 'moonshot' || key === 'moonshotai' || key === 'kimi') return 'kimi';
+	if (key === 'zhipu' || key === 'glm' || key === 'chatglm' || key === 'bigmodel') return 'zhipu';
+	if (key === 'openai' || key === 'gpt' || key === 'chatgpt') return 'openai';
+	if (key === 'claude' || key === 'anthropic') return 'claude';
+	if (key === 'gemini' || key === 'google') return 'gemini';
+	if (key === 'qwen' || key === 'alibaba' || key === 'dashscope' || key === 'tongyi') return 'qwen';
+	if (key === 'doubao' || key === 'volcengine' || key === 'ark') return 'doubao';
+	if (key === 'grok' || key === 'xai') return 'grok';
+	if (key === 'meta' || key === 'llama') return 'meta';
+	if (key === 'siliconflow' || key === 'siliconcloud') return 'siliconcloud';
+	return key;
+}
+
+function inferIconKey(providerId?: string, modelId?: string) {
+	const m = String(modelId || '').toLowerCase();
+	const p = String(providerId || '').toLowerCase();
+	if (/deepseek/.test(m)) return 'deepseek';
+	if (/kimi|moonshot/.test(m)) return 'kimi';
+	if (/glm|chatglm|zhipu/.test(m)) return 'zhipu';
+	if (/claude/.test(m)) return 'claude';
+	if (/gemini/.test(m)) return 'gemini';
+	if (/qwen|qwq/.test(m)) return 'qwen';
+	if (/doubao|seed/.test(m)) return 'doubao';
+	if (/minimax|abab/.test(m)) return 'minimax';
+	if (/grok/.test(m)) return 'grok';
+	if (/llama/.test(m)) return 'meta';
+	if (/mistral|mixtral|codestral/.test(m)) return 'mistral';
+	if (/(^|[/:_-])(gpt|o1|o3|o4|chatgpt)/.test(m)) return 'openai';
+	return normalizeIconKey(p) || 'cpu';
+}
+
+function iconMetaOf(row: { icon?: string | null; providerId?: string; modelId?: string }) {
+	if (isImageIcon(row.icon)) {
+		return { value: row.icon || '', label: '自定义图片', short: '图片', mark: 'IMG', bg: '#f1f5f9', fg: '#334155' };
+	}
+	const key = normalizeIconKey(row.icon) || inferIconKey(row.providerId, row.modelId);
+	return MODEL_ICON_OPTIONS.find(o => o.value === key) || MODEL_ICON_OPTIONS[MODEL_ICON_OPTIONS.length - 1];
+}
+
 const list = ref<any[]>([]);
 const providers = ref<any[]>([]);
 const settings = ref({ creditsPerYuan: 100, globalBillingMultiplier: '1.5' });
@@ -270,11 +438,13 @@ const visible = ref(false);
 const isCreate = ref(true);
 const batchMult = ref('');
 const batchTier = ref('');
+const batchIcon = ref('');
 const selectedIds = ref<string[]>([]);
 const upstreamModels = ref<Array<{ modelId: string; added: boolean }>>([]);
 const quickForm = reactive({
 	providerId: 'deepseek',
 	modelIds: [] as string[],
+	icon: '',
 	minTier: 'free',
 	billingMultiplier: '',
 	enabled: true
@@ -307,6 +477,7 @@ async function submitQuickAdd() {
 		const res = await lcApi.post('/models/quickAdd', {
 			providerId: quickForm.providerId,
 			modelIds: quickForm.modelIds,
+			icon: quickForm.icon.trim() || null,
 			minTier: quickForm.minTier,
 			billingMultiplier: quickForm.billingMultiplier.trim() || null,
 			enabled: quickForm.enabled
@@ -345,6 +516,7 @@ async function batchPatch(payload: Record<string, any>) {
 		ElMessage.success(`已批量更新 ${res.affected ?? selectedIds.value.length} 个模型${res.note ? `（${res.note}）` : ''}`);
 		batchMult.value = '';
 		batchTier.value = '';
+		batchIcon.value = '';
 		await load();
 	} catch (err: any) {
 		ElMessage.error(err?.message || '批量更新失败');
@@ -356,6 +528,7 @@ const form = reactive({
 	providerId: 'deepseek',
 	modelId: '',
 	displayName: '',
+	icon: '',
 	description: '',
 	contextLength: 128000,
 	effortOptions: ['none', 'low', 'high', 'max'] as string[],
@@ -413,6 +586,7 @@ function openForm(row?: any) {
 	if (!row) {
 		quickForm.providerId = providers.value[0]?.id || 'deepseek';
 		quickForm.modelIds = [];
+		quickForm.icon = '';
 		quickForm.minTier = 'free';
 		quickForm.billingMultiplier = '';
 		quickForm.enabled = true;
@@ -423,6 +597,7 @@ function openForm(row?: any) {
 		providerId: row?.providerId || providers.value[0]?.id || 'deepseek',
 		modelId: row?.modelId || '',
 		displayName: row?.displayName || '',
+		icon: row?.icon || '',
 		description: row?.description || '',
 		contextLength: row?.contextLength || 128000,
 		effortOptions: row?.effortOptions ? [...row.effortOptions] : ['none', 'low', 'high'],
@@ -444,6 +619,7 @@ async function save() {
 	try {
 		const res = await lcApi.post('/models/save', {
 			...form,
+			icon: form.icon.trim() || null,
 			billingMultiplier: form.billingMultiplier.trim() || null,
 			isCreate: isCreate.value
 		});
@@ -485,4 +661,28 @@ onMounted(load);
 <style scoped>
 .lc-page { padding: 14px; }
 .lc-model-chart { height: 220px; width: 100%; }
+.lc-icon-chip {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 7px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	flex-shrink: 0;
+	border: 1px solid rgba(128, 128, 128, 0.16);
+	overflow: hidden;
+}
+.lc-icon-chip.is-img {
+	background: #ffffff;
+	padding: 2px;
+}
+.lc-icon-chip.is-img img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	border-radius: 4px;
+}
 </style>

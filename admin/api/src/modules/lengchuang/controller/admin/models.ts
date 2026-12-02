@@ -4,6 +4,22 @@ import { LengchuangBusinessDbService, normalizeTier } from '../../service/busine
 
 const ALLOWED_EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 
+function normalizeModelIcon(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (!str || str.toLowerCase() === 'auto') return null;
+  if (str.length > 255) {
+    throw new CoolCommException('模型图标标识或 URL 长度不能超过 255 字符');
+  }
+  if (/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(str)) {
+    return str.toLowerCase();
+  }
+  if (/^(https?:\/\/|\/|data:image\/)/i.test(str)) {
+    return str;
+  }
+  throw new CoolCommException('模型图标仅支持内置品牌标识（如 openai / zhipu / deepseek）或 http(s) / 站内相对路径图片地址');
+}
+
 function validDecimal(val: unknown, label: string, allowNull = false): string | null {
   if (val === null || val === undefined || val === '') {
     if (allowNull) return null;
@@ -27,7 +43,7 @@ export class AdminLengchuangModelsController extends BaseController {
       this.bizDb.getCommercialSettings(),
       this.bizDb.query<any>(
         `SELECT id, provider_id AS providerId, model_id AS modelId, display_name AS displayName,
-                description, context_length AS contextLength, effort_options_json AS effortOptionsJson,
+                icon, description, context_length AS contextLength, effort_options_json AS effortOptionsJson,
                 default_effort AS defaultEffort, official_input_cny AS officialInputCny,
                 official_cache_read_cny AS officialCacheReadCny, official_output_cny AS officialOutputCny,
                 billing_multiplier AS billingMultiplier, min_tier AS minTier, is_default AS isDefault,
@@ -50,6 +66,7 @@ export class AdminLengchuangModelsController extends BaseController {
           providerId: row.providerId,
           modelId: row.modelId,
           displayName: row.displayName,
+          icon: row.icon || '',
           description: row.description,
           contextLength: Number(row.contextLength) || 128000,
           effortOptions: efforts,
@@ -76,6 +93,7 @@ export class AdminLengchuangModelsController extends BaseController {
     const id = String(body.id || `${providerId}/${modelId}`).trim();
     const displayName = String(body.displayName || '').trim();
     if (!displayName) throw new CoolCommException('请填写模型展示名称');
+    const icon = normalizeModelIcon(body.icon);
     const description = body.description ? String(body.description).trim().slice(0, 255) : null;
     const contextLength = Math.max(4096, Math.trunc(Number(body.contextLength) || 128000));
     const efforts = Array.isArray(body.effortOptions)
@@ -107,12 +125,12 @@ export class AdminLengchuangModelsController extends BaseController {
       if (existRows.length) {
         await conn.execute(
           `UPDATE ai_models
-              SET provider_id=?, model_id=?, display_name=?, description=?, context_length=?,
+              SET provider_id=?, model_id=?, display_name=?, icon=?, description=?, context_length=?,
                   effort_options_json=?, default_effort=?, official_input_cny=?, official_cache_read_cny=?,
                   official_output_cny=?, billing_multiplier=?, min_tier=?, is_default=?, enabled=?, sort_order=?, updated_at=?
             WHERE id=?`,
           [
-            providerId, modelId, displayName, description, contextLength,
+            providerId, modelId, displayName, icon, description, contextLength,
             JSON.stringify(finalEfforts), defaultEffort, officialInput, officialCache,
             officialOutput, billingMultiplier, minTier, isDefault, enabled, sortOrder, nowIso, id,
           ]
@@ -120,12 +138,12 @@ export class AdminLengchuangModelsController extends BaseController {
       } else {
         await conn.execute(
           `INSERT INTO ai_models
-            (id, provider_id, model_id, display_name, description, context_length, effort_options_json,
+            (id, provider_id, model_id, display_name, icon, description, context_length, effort_options_json,
              default_effort, official_input_cny, official_cache_read_cny, official_output_cny,
              billing_multiplier, min_tier, is_default, enabled, sort_order, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
-            id, providerId, modelId, displayName, description, contextLength, JSON.stringify(finalEfforts),
+            id, providerId, modelId, displayName, icon, description, contextLength, JSON.stringify(finalEfforts),
             defaultEffort, officialInput, officialCache, officialOutput,
             billingMultiplier, minTier, isDefault, enabled, sortOrder, nowIso,
           ]
@@ -158,9 +176,9 @@ export class AdminLengchuangModelsController extends BaseController {
     return this.ok({ multiplier: mult, ...refresh });
   }
 
-  @Post('/batchUpdate', { summary: '批量更新勾选模型（启停 / 倍率 / 会员门槛）' })
+  @Post('/batchUpdate', { summary: '批量更新勾选模型（启停 / 倍率 / 会员门槛 / 图标）' })
   async batchUpdate(
-    @Body() body: { ids?: string[]; enabled?: boolean; billingMultiplier?: string | null; minTier?: 'free' | 'vip' | 'pro' }
+    @Body() body: { ids?: string[]; enabled?: boolean; billingMultiplier?: string | null; minTier?: 'free' | 'vip' | 'pro'; icon?: string | null }
   ) {
     const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(v => String(v).trim()).filter(Boolean))] : [];
     if (!ids.length) throw new CoolCommException('请先勾选需要操作的模型');
@@ -183,6 +201,10 @@ export class AdminLengchuangModelsController extends BaseController {
       sets.push('min_tier=?');
       params.push(tier);
     }
+    if (body.icon !== undefined) {
+      sets.push('icon=?');
+      params.push(normalizeModelIcon(body.icon));
+    }
     if (!sets.length) throw new CoolCommException('未指定要更新的字段');
     const nowIso = new Date().toISOString();
     sets.push('updated_at=?');
@@ -199,6 +221,7 @@ export class AdminLengchuangModelsController extends BaseController {
     body: {
       providerId?: string;
       modelIds?: string[];
+      icon?: string | null;
       minTier?: 'free' | 'vip' | 'pro';
       billingMultiplier?: string | null;
       enabled?: boolean;
@@ -214,6 +237,7 @@ export class AdminLengchuangModelsController extends BaseController {
       : [];
     if (!modelIds.length) throw new CoolCommException('请至少选择或输入 1 个模型 ID');
 
+    const icon = normalizeModelIcon(body.icon);
     const minTier = body.minTier === 'vip' || body.minTier === 'pro' ? body.minTier : 'free';
     const mult = validDecimal(body.billingMultiplier, '独立扣费倍率', true);
     const enabled = body.enabled === false ? 0 : 1;
@@ -235,15 +259,16 @@ export class AdminLengchuangModelsController extends BaseController {
       }
       await this.bizDb.execute(
         `INSERT INTO ai_models
-          (id, provider_id, model_id, display_name, description, context_length,
+          (id, provider_id, model_id, display_name, icon, description, context_length,
            effort_options_json, default_effort, official_input_cny, official_cache_read_cny,
            official_output_cny, billing_multiplier, min_tier, is_default, enabled, sort_order, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           id,
           providerId,
           modelId,
           modelId,
+          icon,
           '',
           128000,
           defaultEfforts,

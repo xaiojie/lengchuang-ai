@@ -31,6 +31,7 @@ export interface DynamicModelConfig {
   providerId: string;
   modelId: string;
   displayName: string;
+  icon: string | null;
   description: string | null;
   contextLength: number;
   effortOptions: ReasoningEffort[];
@@ -379,6 +380,7 @@ export function buildFallbackConfig(): CommercialConfigSnapshot {
         providerId: group.provider,
         modelId: item.id,
         displayName: item.name,
+        icon: null,
         description: null,
         contextLength: group.provider === "moonshotai" ? 256000 : 128000,
         effortOptions: [...effortOptions(group.provider, item.id)],
@@ -462,7 +464,7 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
       }>(),
       db.prepare(
         `SELECT id, provider_id AS providerId, model_id AS modelId, display_name AS displayName,
-                description, context_length AS contextLength, effort_options_json AS effortOptionsJson,
+                icon, description, context_length AS contextLength, effort_options_json AS effortOptionsJson,
                 default_effort AS defaultEffort, official_input_cny AS officialInputCny,
                 official_cache_read_cny AS officialCacheReadCny, official_output_cny AS officialOutputCny,
                 billing_multiplier AS billingMultiplier, min_tier AS minTier, is_default AS isDefault,
@@ -474,6 +476,7 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
         providerId: string;
         modelId: string;
         displayName: string;
+        icon: string | null;
         description: string | null;
         contextLength: number;
         effortOptionsJson: string;
@@ -550,6 +553,7 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
             providerId: row.providerId,
             modelId: row.modelId,
             displayName: row.displayName,
+            icon: row.icon ? String(row.icon).trim() : null,
             description: row.description,
             contextLength: Number(row.contextLength) || 128000,
             effortOptions: efforts,
@@ -777,6 +781,7 @@ export async function getDynamicModelCatalog(db: PlatformDatabase) {
         return {
           id: item.modelId,
           name: item.displayName,
+          icon: item.icon,
           description: item.description,
           contextLength: item.contextLength,
           effortOptions: item.effortOptions,

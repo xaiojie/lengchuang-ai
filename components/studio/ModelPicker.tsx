@@ -3,13 +3,26 @@
 import { Check, ChevronDown, Cpu, RotateCcw, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
+import ClaudeIcon from "@lobehub/icons/es/Claude/components/Color";
 import DeepSeekIcon from "@lobehub/icons/es/DeepSeek/components/Color";
+import DoubaoIcon from "@lobehub/icons/es/Doubao/components/Color";
+import GeminiIcon from "@lobehub/icons/es/Gemini/components/Color";
+import GrokIcon from "@lobehub/icons/es/Grok/components/Mono";
 import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
+import MetaIcon from "@lobehub/icons/es/Meta/components/Color";
+import MinimaxIcon from "@lobehub/icons/es/Minimax/components/Color";
+import MistralIcon from "@lobehub/icons/es/Mistral/components/Color";
+import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
+import OpenRouterIcon from "@lobehub/icons/es/OpenRouter/components/Mono";
+import QwenIcon from "@lobehub/icons/es/Qwen/components/Color";
+import SiliconCloudIcon from "@lobehub/icons/es/SiliconCloud/components/Color";
+import ZhipuIcon from "@lobehub/icons/es/Zhipu/components/Color";
 import { defaultEffort, defaultSelection, effortOptions, isValidProviderId, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
 type CatalogModelItem = {
   id: string;
   name: string;
+  icon?: string | null;
   description?: string | null;
   effortOptions?: ReasoningEffort[];
   defaultEffort?: ReasoningEffort;
@@ -77,10 +90,83 @@ export function encodeModelChoice(selection: ModelSelection) {
   return [selection.provider, selection.model, selection.reasoningEffort ?? defaultEffort(selection.provider, selection.model)].join(":");
 }
 
-function ModelIcon({ provider }: { provider: Provider }) {
-  if (provider === "moonshotai") return <KimiIcon className="model-icon" size={17} aria-hidden="true" />;
-  if (provider === "deepseek") return <DeepSeekIcon className="model-icon" size={17} aria-hidden="true" />;
-  return <Cpu className="model-icon" size={16} aria-hidden="true" />;
+function isSafeImageIconUrl(icon: string): boolean {
+  return /^(https?:\/\/|\/|data:image\/)/i.test(icon);
+}
+
+function normalizeIconPreset(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  if (!key || key === "auto") return "";
+  if (key === "moonshot" || key === "moonshotai" || key === "kimi") return "kimi";
+  if (key === "deepseek") return "deepseek";
+  if (key === "zhipu" || key === "glm" || key === "chatglm" || key === "bigmodel") return "zhipu";
+  if (key === "openai" || key === "gpt" || key === "chatgpt") return "openai";
+  if (key === "claude" || key === "anthropic") return "claude";
+  if (key === "gemini" || key === "google") return "gemini";
+  if (key === "qwen" || key === "alibaba" || key === "dashscope" || key === "tongyi") return "qwen";
+  if (key === "doubao" || key === "volcengine" || key === "ark" || key === "bytedance") return "doubao";
+  if (key === "minimax") return "minimax";
+  if (key === "grok" || key === "xai") return "grok";
+  if (key === "meta" || key === "llama") return "meta";
+  if (key === "mistral") return "mistral";
+  if (key === "openrouter") return "openrouter";
+  if (key === "siliconcloud" || key === "siliconflow") return "siliconcloud";
+  if (key === "cpu" || key === "default") return "cpu";
+  return key;
+}
+
+function inferModelIconPreset(provider: string, modelId?: string): string {
+  const m = (modelId || "").toLowerCase();
+  const p = (provider || "").toLowerCase();
+  if (/deepseek/.test(m)) return "deepseek";
+  if (/kimi|moonshot/.test(m)) return "kimi";
+  if (/glm|chatglm|zhipu/.test(m)) return "zhipu";
+  if (/claude/.test(m)) return "claude";
+  if (/gemini/.test(m)) return "gemini";
+  if (/qwen|qwq/.test(m)) return "qwen";
+  if (/doubao|seed/.test(m)) return "doubao";
+  if (/minimax|abab/.test(m)) return "minimax";
+  if (/grok/.test(m)) return "grok";
+  if (/llama/.test(m)) return "meta";
+  if (/mistral|mixtral|codestral/.test(m)) return "mistral";
+  if (/(^|[/:_-])(gpt|o1|o3|o4|chatgpt)/.test(m)) return "openai";
+  return normalizeIconPreset(p) || "cpu";
+}
+
+function ModelIcon({ provider, modelId, icon }: { provider: Provider; modelId?: string; icon?: string | null }) {
+  const cleanIcon = typeof icon === "string" ? icon.trim() : "";
+  if (cleanIcon && isSafeImageIconUrl(cleanIcon)) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        className="model-icon"
+        src={cleanIcon}
+        alt=""
+        width={17}
+        height={17}
+        aria-hidden="true"
+        style={{ width: 17, height: 17, borderRadius: 4, objectFit: "contain", flexShrink: 0 }}
+      />
+    );
+  }
+  const preset = normalizeIconPreset(cleanIcon) || inferModelIconPreset(provider, modelId);
+  switch (preset) {
+    case "deepseek": return <DeepSeekIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "kimi": return <KimiIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "zhipu": return <ZhipuIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "openai": return <OpenAIIcon className="model-icon" size={16} aria-hidden="true" />;
+    case "claude": return <ClaudeIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "gemini": return <GeminiIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "qwen": return <QwenIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "doubao": return <DoubaoIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "minimax": return <MinimaxIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "grok": return <GrokIcon className="model-icon" size={16} aria-hidden="true" />;
+    case "meta": return <MetaIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "mistral": return <MistralIcon className="model-icon" size={17} aria-hidden="true" />;
+    case "openrouter": return <OpenRouterIcon className="model-icon" size={16} aria-hidden="true" />;
+    case "siliconcloud": return <SiliconCloudIcon className="model-icon" size={17} aria-hidden="true" />;
+    default: return <Cpu className="model-icon" size={16} aria-hidden="true" />;
+  }
 }
 
 function sourceLabel(source: CatalogGroup["keySource"]) {
@@ -275,6 +361,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
     provider: item.provider,
     model: model.id,
     name: model.name,
+    icon: model.icon ?? null,
     code: item.provider + ":" + model.id,
     effortOptions: model.effortOptions,
     defaultEffort: model.defaultEffort,
@@ -346,7 +433,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
 
   return <div className="model-picker" data-key-source={source === null ? "missing" : source ?? "unknown"}>
     <span className="model-native" hidden={enhanced}>
-      <ModelIcon provider={value.provider} />
+      <ModelIcon provider={value.provider} modelId={value.model} icon={selected?.icon} />
       <select disabled={disabled} aria-label={enhanced ? undefined : label} name={native ? "modelChoice" : undefined}
         value={code} onChange={event => {
           const chosen = readModelChoice(event.target.value);
@@ -365,7 +452,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
         trigger.current?.focus({ preventScroll: true });
         setActive(open ? null : selected?.code ?? choices[0]?.code ?? null);
       }}>
-      <ModelIcon provider={value.provider} />
+      <ModelIcon provider={value.provider} modelId={value.model} icon={selected?.icon} />
       <span className="model-value" id={id + "-value"}>{selected?.name ?? value.model}</span>
       <ChevronDown className="model-chevron" size={13} aria-hidden="true" />
     </button>}
@@ -381,7 +468,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
           data-active={choice === highlighted} onPointerMove={event => {
             if (event.pointerType === "mouse") setActive(choice.code);
           }} onMouseDown={event => event.preventDefault()} onClick={() => choose(choice)}>
-          <span className="model-option-label"><ModelIcon provider={choice.provider} />{choice.name}</span>
+          <span className="model-option-label"><ModelIcon provider={choice.provider} modelId={choice.model} icon={choice.icon} />{choice.name}</span>
           {code === choice.code && <Check size={15} aria-hidden="true" />}
         </button>)}
       </div>)}

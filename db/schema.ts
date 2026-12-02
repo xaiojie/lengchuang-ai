@@ -226,6 +226,7 @@ export const aiModels = mysqlTable("ai_models", {
   providerId: varchar("provider_id", { length: 32 }).notNull().references(() => aiProviders.id, { onDelete: "cascade" }),
   modelId: varchar("model_id", { length: 128 }).notNull(),
   displayName: varchar("display_name", { length: 128 }).notNull(),
+  icon: varchar("icon", { length: 255 }),
   description: varchar("description", { length: 255 }),
   contextLength: int("context_length", { unsigned: true }).notNull().default(128000),
   effortOptionsJson: text("effort_options_json").notNull(),
