@@ -470,12 +470,16 @@ export function Workspace({
       setToolsOpen(true);
     }
   }, [setSandboxPreviewUrl]);
+  const handleStreamPreviewRefresh = useCallback(() => {
+    setSandboxRefreshKey((v) => v + 1);
+  }, []);
   const liveSnapshots = useSandboxStream({
     projectId,
     threadId: selected,
     activeJobId: foreground?.id,
     onDone: handleStreamDone,
     onPreviewUrl: handleStreamPreview,
+    onPreviewRefresh: handleStreamPreviewRefresh,
   });
   const activeV2Snapshot = foreground?.id ? liveSnapshots[foreground.id] : undefined;
   const latestV2Preview = useMemo(() => {

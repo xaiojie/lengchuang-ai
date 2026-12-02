@@ -89,6 +89,70 @@ function publishedContainerNameFor(projectId: string): string {
   return `lc-pub-${hash}`;
 }
 
+function applyEditMatch(before: string, oldText: string, newText: string, cleanRel: string): string {
+  // Tier 1: exact byte match
+  const exactIdx = before.indexOf(oldText);
+  if (exactIdx !== -1) {
+    if (before.indexOf(oldText, exactIdx + 1) !== -1) {
+      throw new Error(`在 ${cleanRel} 中找到多处相同文本，请提供更多上下文行以唯一匹配。`);
+    }
+    return before.slice(0, exactIdx) + newText + before.slice(exactIdx + oldText.length);
+  }
+
+  const normalizedBefore = before.replace(/\r\n/g, "\n");
+  const normalizedOld = oldText.replace(/\r\n/g, "\n");
+  const eol = before.includes("\r\n") ? "\r\n" : "\n";
+  const fileLines = normalizedBefore.split("\n");
+  const needleLines = normalizedOld.split("\n");
+  if (needleLines.length > 1 && needleLines[needleLines.length - 1] === "") {
+    needleLines.pop();
+  }
+  if (!needleLines.length) {
+    throw new Error(`在 ${cleanRel} 中未找到需要替换的文本片段，请先用 read_file 核对准确内容。`);
+  }
+
+  const findLineMatches = (normalizeLine: (s: string) => string): number[] => {
+    const target = needleLines.map(normalizeLine);
+    const hits: number[] = [];
+    for (let i = 0; i <= fileLines.length - target.length; i++) {
+      let ok = true;
+      for (let j = 0; j < target.length; j++) {
+        if (normalizeLine(fileLines[i + j]) !== target[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) hits.push(i);
+    }
+    return hits;
+  };
+
+  // Tier 2: ignore trailing spaces on each line
+  let matches = findLineMatches((s) => s.replace(/[ \t]+$/g, ""));
+
+  // Tier 3: ignore leading & trailing indentation when context is reasonably specific
+  const nonEmptyNeedle = needleLines.filter((l) => l.trim().length > 0);
+  if (!matches.length && (nonEmptyNeedle.length >= 2 || (nonEmptyNeedle[0]?.trim().length ?? 0) >= 16)) {
+    matches = findLineMatches((s) => s.trim());
+  }
+
+  if (matches.length > 1) {
+    throw new Error(`在 ${cleanRel} 中找到多处相似文本（${matches.length} 处），请提供更多上下文行以唯一匹配。`);
+  }
+  if (matches.length === 1) {
+    const start = matches[0];
+    const replacementLines = newText.replace(/\r\n/g, "\n").split("\n");
+    const nextLines = [
+      ...fileLines.slice(0, start),
+      ...replacementLines,
+      ...fileLines.slice(start + needleLines.length),
+    ];
+    return nextLines.join(eol);
+  }
+
+  throw new Error(`在 ${cleanRel} 中未找到需要替换的文本片段，请先用 read_file 核对准确内容。`);
+}
+
 function resolveSafePath(rootDir: string, relPath: string): { absPath: string; cleanRel: string } {
   const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   const normalized = normalize(cleaned).replace(/\\/g, "/");
@@ -312,6 +376,12 @@ class DockerSandboxManager implements SandboxProvider {
       idleTimeoutMs: IDLE_TIMEOUT_MS,
       networkName: NETWORK_NAME,
     };
+  }
+
+  prepareWorkspaceDir(workspaceKey: string, seedFiles?: Record<string, string>): void {
+    const dir = safeWorkspaceDir(workspaceKey);
+    seedWorkspace(dir, seedFiles);
+    this.touch(containerNameFor(workspaceKey));
   }
 
   async ensure(workspaceKey: string, seedFiles?: Record<string, string>): Promise<SandboxInfo> {
@@ -791,14 +861,7 @@ class DockerSandboxManager implements SandboxProvider {
       throw new Error(`无法编辑，文件不存在：${cleanRel}`);
     }
     const before = readFileSync(absPath, "utf8");
-    const idx = before.indexOf(oldText);
-    if (idx === -1) {
-      throw new Error(`在 ${cleanRel} 中未找到需要替换的文本片段，请先用 read_file 核对准确内容。`);
-    }
-    if (before.indexOf(oldText, idx + 1) !== -1) {
-      throw new Error(`在 ${cleanRel} 中找到多处相同文本，请提供更多上下文行以唯一匹配。`);
-    }
-    const after = before.slice(0, idx) + newText + before.slice(idx + oldText.length);
+    const after = applyEditMatch(before, oldText, newText, cleanRel);
     writeFileSync(absPath, after, "utf8");
     const { addedLines, removedLines, diff } = computeDiff(before, after);
     return {

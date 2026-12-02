@@ -8,6 +8,7 @@ import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { MAX_TEXT_IN_PROMPT_CHARS, parseMessageAttachments } from "./attachments";
 import {
   analyzeImagesWithVisionBridge,
+  providerAcceptsReasoningHistory,
   streamChatCompletion,
   supportsNativeVision,
   type ChatContentPart,
@@ -171,6 +172,151 @@ export function workspaceKeyFor(projectId: string, threadId: string): string {
 function buildFallbackHtml(title: string, previewUrl: string | null): string {
   const safeTitle = title.replace(/[<>&"]/g, "");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${safeTitle}</title></head><body style="margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;"><div style="text-align:center;padding:24px;"><h2>${safeTitle}</h2><p style="opacity:.75;">此应用运行在标准 Node + React 全栈沙箱中${previewUrl ? `（${previewUrl}）` : ""}。</p></div></body></html>`;
+}
+
+/**
+ * Escapes raw unescaped control chars (newlines/tabs) inside JSON string literals
+ * and strips markdown fences / trailing commas commonly emitted by some non-DeepSeek models.
+ */
+function parseToolArguments(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    // try cleanup
+  }
+  let candidate = trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidate = candidate.slice(firstBrace, lastBrace + 1);
+  }
+  candidate = candidate.replace(/,\s*([}\]])/g, "$1");
+  try {
+    return JSON.parse(candidate) as Record<string, unknown>;
+  } catch {
+    // State-machine escape for bare newlines/tabs inside JSON strings
+    let escaped = "";
+    let inString = false;
+    let isEscaped = false;
+    for (let i = 0; i < candidate.length; i++) {
+      const ch = candidate[i];
+      if (inString) {
+        if (isEscaped) {
+          escaped += ch;
+          isEscaped = false;
+        } else if (ch === "\\") {
+          escaped += ch;
+          isEscaped = true;
+        } else if (ch === "\"") {
+          inString = false;
+          escaped += ch;
+        } else if (ch === "\n") {
+          escaped += "\\n";
+        } else if (ch === "\r") {
+          escaped += "\\r";
+        } else if (ch === "\t") {
+          escaped += "\\t";
+        } else {
+          escaped += ch;
+        }
+      } else {
+        if (ch === "\"") inString = true;
+        escaped += ch;
+      }
+    }
+    try {
+      return JSON.parse(escaped) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function buildDeliveryCheckScript(getRoutes: string[]): string {
+  const uniqueRoutes = [...new Set(getRoutes)].slice(0, 4);
+  const probeLines = uniqueRoutes.length
+    ? uniqueRoutes.map(
+        (route) =>
+          `code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:3001${route}" || echo 000); ` +
+          `echo "GET ${route} -> HTTP $code"; ` +
+          `if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then echo "--- /tmp/dev-server.log ---"; tail -n 40 /tmp/dev-server.log 2>/dev/null || true; exit 1; fi`,
+      )
+    : [
+        `code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:3001/" || echo 000); ` +
+          `echo "GET / -> HTTP $code"; ` +
+          `if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then echo "--- /tmp/dev-server.log ---"; tail -n 40 /tmp/dev-server.log 2>/dev/null || true; exit 1; fi`,
+      ];
+  return [
+    "npm run build",
+    "sleep 1.5",
+    "echo '--- API SMOKE ---'",
+    ...probeLines,
+  ].join(" && ");
+}
+
+async function discoverApiGetRoutes(wsKey: string): Promise<string[]> {
+  try {
+    const serverCode = await sandboxManager.readRawFile(wsKey, "server/index.ts");
+    const routes: string[] = [];
+    const re = /\bapp\.get\(\s*["'](\/api\/[^"']+)["']/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(serverCode)) !== null) {
+      const route = m[1];
+      if (!route.includes(":") && !route.includes("*")) {
+        routes.push(route);
+      }
+    }
+    if (routes.includes("/api/health")) {
+      return ["/api/health", ...routes.filter((r) => r !== "/api/health")];
+    }
+    return routes;
+  } catch {
+    return ["/api/health"];
+  }
+}
+
+async function buildFollowUpCodeSummary(
+  wsKey: string,
+  files: Array<{ path: string; lines: number; size: number }>,
+): Promise<string> {
+  const priority = new Map<string, number>([
+    ["server/db.ts", 1],
+    ["server/index.ts", 2],
+    ["src/types.ts", 3],
+    ["src/api.ts", 4],
+    ["src/App.tsx", 5],
+    ["src/main.tsx", 6],
+    ["src/index.css", 7],
+  ]);
+  const candidates = files
+    .filter((f) => (f.path.startsWith("src/") || f.path.startsWith("server/")) && f.size > 0 && f.size <= 32_768)
+    .sort((a, b) => (priority.get(a.path) ?? 50) - (priority.get(b.path) ?? 50) || a.path.localeCompare(b.path));
+
+  const chunks: string[] = [];
+  let remaining = 14_000;
+  for (const entry of candidates) {
+    if (remaining < 400) break;
+    try {
+      const res = await sandboxManager.readFile(wsKey, entry.path, 1, 160);
+      const header = `### ${entry.path}（共 ${res.totalLines} 行）\n`;
+      const tailNote = res.totalLines > 160 ? "\n...(已截断，完整内容请用 read_file 查看)" : "";
+      const block = `${header}\`\`\`\n${res.content}${tailNote}\n\`\`\``;
+      if (block.length <= remaining) {
+        chunks.push(block);
+        remaining -= block.length + 2;
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  return chunks.length
+    ? `\n\n[现有项目核心代码骨架，小幅修改可直接 edit_file，无需重复 read_file]\n${chunks.join("\n\n")}`
+    : "";
 }
 
 class AgentRunManager {
@@ -465,15 +611,24 @@ class AgentRunManager {
         }
       }
 
+      // Prepare host workspace directory synchronously (~2ms) and start Docker sandbox in parallel
+      // with first-round LLM planning so users don't wait 3-6s before thinking/coding begins!
+      sandboxManager.prepareWorkspaceDir(wsKey, seedFiles);
+      run.snapshot.phase = "正在初始化沙箱环境并规划需求…";
       this.emit(run, true, db);
 
-      // 1. Ensure Docker sandbox container is running
-      const info = await sandboxManager.ensure(wsKey, seedFiles);
-      run.snapshot.previewUrl = info.previewUrl;
-      run.snapshot.phase = "全栈沙箱已就绪，正在分析需求…";
-      this.emit(run, true, db);
+      const sandboxEnsurePromise = sandboxManager
+        .ensure(wsKey, seedFiles)
+        .then((info) => {
+          run.snapshot.previewUrl = info.previewUrl;
+          this.emit(run, true, db);
+          return info;
+        });
+      // Prevent unhandled rejection if LLM stream fails before awaiting ensure
+      void sandboxEnsurePromise.catch(() => {});
+      const ensureSandboxReady = () => sandboxEnsurePromise;
 
-      // 2. Load recent conversation messages for context
+      // 2. Load recent conversation messages & scan workspace files (host disk read, no container wait)
       const historyRows = await db
         .prepare(
           "SELECT id, role, content FROM messages WHERE project_id = ? AND request_thread_id = ? ORDER BY seq DESC LIMIT 12",
@@ -503,7 +658,7 @@ class AgentRunManager {
         (files.find((f) => f.path === "src/App.tsx")?.lines ?? 0) <= 30;
       const workspaceHint = isFreshTemplate
         ? "\n提示：当前工作区为默认空白全栈模板（server/index.ts 仅含 /api/health，src/App.tsx 为空白占位，tsconfig 为 strict 模式，构建命令为 tsc --noEmit && vite build），无需逐个 read_file 查看模板文件，可直接开始写入业务代码。"
-        : "";
+        : await buildFollowUpCodeSummary(wsKey, files);
 
       const messages: ChatMessageParam[] = [
         { role: "system", content: buildSandboxSystemPrompt() },
@@ -598,7 +753,17 @@ class AgentRunManager {
       let wroteAnyFile = false;
       let emptyWriteNudgeRounds = 0;
       let autoHealRounds = 0;
+      let previewRevision = 0;
+      let lastPreviewBumpAt = 0;
       const nextStepId = () => `${params.jobId}-s${++stepCounter}`;
+
+      const maybeBumpPreview = () => {
+        if (!run.snapshot.previewUrl) return;
+        const now = Date.now();
+        if (now - lastPreviewBumpAt < 1800) return;
+        lastPreviewBumpAt = now;
+        run.snapshot.previewRevision = ++previewRevision;
+      };
 
       const checkIndexCssGuard = (relPath: string, content: string): string => {
         if (relPath === "src/index.css" && /@import\s+["']\.\.?\//i.test(content)) {
@@ -809,7 +974,9 @@ class AgentRunManager {
         messages.push({
           role: "assistant",
           content: turnResult.content || null,
-          ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}),
+          ...(providerAcceptsReasoningHistory(provider, params.model) && turnResult.reasoning
+            ? { reasoning_content: turnResult.reasoning }
+            : {}),
           ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
         });
 
@@ -827,30 +994,29 @@ class AgentRunManager {
             continue;
           }
           if (dirtySinceLastBuild && autoHealRounds < MAX_AUTO_HEAL_ROUNDS) {
+            await ensureSandboxReady();
+            const routes = await discoverApiGetRoutes(wsKey);
+            const checkScript = buildDeliveryCheckScript(routes);
             const buildStep: Extract<AgentStep, { kind: "command" }> = {
               id: nextStepId(),
               kind: "command",
-              command: "npm run build && curl -sf http://127.0.0.1:3001/api/health",
+              command: `npm run build && 后端路由探活 (${routes.slice(0, 4).join(", ") || "/"})`,
               status: "running",
               output: "",
               startedAt: Date.now(),
             };
             run.snapshot.steps = [...run.snapshot.steps, buildStep];
-            run.snapshot.phase = "正在自动执行交付前构建与后端健康检查…";
+            run.snapshot.phase = "正在自动执行交付前构建与接口健康检查…";
             this.emit(run, true, db);
 
-            const checkRes = await sandboxManager.execCommand(
-              wsKey,
-              "npm run build && echo '--- API HEALTH ---' && curl -sf http://127.0.0.1:3001/api/health",
-              {
-                timeoutMs: 60_000,
-                signal: run.controller.signal,
-                onChunk: (chunk) => {
-                  buildStep.output = (buildStep.output + chunk).slice(-16_000);
-                  this.emit(run, false, db);
-                },
+            const checkRes = await sandboxManager.execCommand(wsKey, checkScript, {
+              timeoutMs: 75_000,
+              signal: run.controller.signal,
+              onChunk: (chunk) => {
+                buildStep.output = (buildStep.output + chunk).slice(-16_000);
+                this.emit(run, false, db);
               },
-            );
+            });
             buildStep.exitCode = checkRes.exitCode;
             buildStep.durationMs = checkRes.durationMs;
             buildStep.output = checkRes.output;
@@ -885,10 +1051,8 @@ class AgentRunManager {
             throw new Error("任务已由用户取消。");
           }
 
-          let args: Record<string, unknown> = {};
-          try {
-            args = call.function.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
-          } catch {
+          const parsedArgs = parseToolArguments(call.function.arguments || "");
+          if (!parsedArgs) {
             const truncated = turnResult.finishReason === "length";
             messages.push({
               role: "tool",
@@ -899,6 +1063,7 @@ class AgentRunManager {
             });
             continue;
           }
+          const args = parsedArgs;
 
           const toolName = call.function.name;
           let toolOutput = "";
@@ -982,7 +1147,6 @@ class AgentRunManager {
                 try {
                   const mut = await sandboxManager.writeFile(wsKey, path, content);
                   dirtySinceLastBuild = true;
-              wroteAnyFile = true;
                   wroteAnyFile = true;
                   step.action = mut.action;
                   step.status = "done";
@@ -999,6 +1163,7 @@ class AgentRunManager {
                   receipts.push(`写入 ${path} 失败：${step.error}`);
                 }
               }
+              maybeBumpPreview();
               this.emit(run, true, db);
               toolOutput = receipts.join("\n");
             }
@@ -1028,6 +1193,7 @@ class AgentRunManager {
               step.summary = `${mut.action === "create" ? "已创建" : "已更新"} (+${mut.addedLines} / -${mut.removedLines})`;
               step.endedAt = Date.now();
               toolOutput = `已写入 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行，${mut.bytes} 字节）。${checkIndexCssGuard(mut.path, content)}`;
+              maybeBumpPreview();
             } catch (err) {
               step.status = "error";
               step.error = err instanceof Error ? err.message : String(err);
@@ -1061,6 +1227,7 @@ class AgentRunManager {
               step.summary = `已修改 (+${mut.addedLines} / -${mut.removedLines})`;
               step.endedAt = Date.now();
               toolOutput = `已修改 ${mut.path}（+${mut.addedLines} / -${mut.removedLines} 行）。${checkIndexCssGuard(mut.path, newText)}`;
+              maybeBumpPreview();
             } catch (err) {
               step.status = "error";
               step.error = err instanceof Error ? err.message : String(err);
@@ -1112,6 +1279,7 @@ class AgentRunManager {
             run.snapshot.phase = `正在执行命令：${command.slice(0, 48)}`;
             this.emit(run, true, db);
 
+            await ensureSandboxReady();
             const res = await sandboxManager.execCommand(wsKey, command, {
               timeoutMs,
               signal: run.controller.signal,
@@ -1144,6 +1312,7 @@ class AgentRunManager {
             run.snapshot.steps = [...run.snapshot.steps, step];
             run.snapshot.phase = "正在读取开发服务器日志…";
             this.emit(run, false, db);
+            await ensureSandboxReady();
             const logs = await sandboxManager.getPreviewLogs(wsKey, tailLines);
             step.output = logs || "(暂无日志输出)";
             step.status = "done";
@@ -1162,7 +1331,8 @@ class AgentRunManager {
         }
       }
 
-      // 5. Snapshot workspace files into MySQL versions + version_bundles & save assistant reply
+      // 5. Ensure sandbox container finished starting & snapshot workspace files into MySQL
+      await ensureSandboxReady().catch(() => null);
       run.snapshot.phase = "正在保存项目版本与最终回复…";
       this.emit(run, true, db);
       const snapshotFiles = await sandboxManager.snapshotFiles(wsKey);

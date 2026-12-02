@@ -57,6 +57,7 @@ export interface AgentRunSnapshot {
   status: "queued" | "running" | "ready" | "failed" | "cancelled";
   phase: string;
   previewUrl: string | null;
+  previewRevision?: number;
   steps: AgentStep[];
   error?: string;
   updatedAt: number;

@@ -41,10 +41,29 @@ export type ChatMessageParam =
     };
 
 export function supportsNativeVision(provider: string, model: string): boolean {
-  const key = `${provider}/${model}`.toLowerCase();
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  const key = `${p}/${m}`;
   if (key === "deepseek/deepseek-flash") return true;
-  if (provider === "moonshotai" && /^kimi-k(2\.7|3)/i.test(model)) return true;
-  if (provider === "zhipu" && /(4v|5v|vision|vl)/i.test(model)) return true;
+  if (p === "moonshotai" && /^kimi-k(2\.7|3)/i.test(m)) return true;
+  if (p === "zhipu" && /(4v|5v|vision|vl)/i.test(m)) return true;
+  if (p === "anthropic" || /claude-(3|4|sonnet|opus|haiku)/i.test(m)) return true;
+  if (p === "gemini" || /gemini-(1\.5|2|3)/i.test(m)) return true;
+  if (p === "openai" && /(gpt-4o|gpt-4\.1|gpt-5|o3|o4)/i.test(m)) return true;
+  if (/(qwen.*vl|vision|omni)/i.test(m)) return true;
+  return false;
+}
+
+/**
+ * Only DeepSeek / Kimi / Zhipu thinking models expect `reasoning_content` echoed back
+ * on assistant tool-call turns; OpenAI / Gemini / Anthropic / many relays reject unknown fields.
+ */
+export function providerAcceptsReasoningHistory(provider: string, model: string): boolean {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  if (p === "deepseek" || m.includes("deepseek")) return true;
+  if (p === "moonshotai" || m.startsWith("kimi-")) return true;
+  if (p === "zhipu" || m.startsWith("glm-")) return true;
   return false;
 }
 
@@ -139,6 +158,30 @@ function downgradeMultimodalMessages(messages: ChatMessageParam[]): ChatMessageP
   });
 }
 
+function sanitizeOpenAiMessages(
+  messages: ChatMessageParam[],
+  keepReasoning: boolean,
+): ChatMessageParam[] {
+  // Retain reasoning_content only inside the active user turn's tool chain when the provider expects it.
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  return messages.map((msg, idx) => {
+    if (msg.role !== "assistant") return msg;
+    const retain = keepReasoning && idx > lastUserIdx && Boolean(msg.reasoning_content);
+    if (!retain && msg.reasoning_content !== undefined) {
+      const { reasoning_content: _omit, ...rest } = msg;
+      void _omit;
+      return rest;
+    }
+    return msg;
+  });
+}
+
 export interface StreamTurnUsage {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -159,11 +202,43 @@ const ENDPOINTS: Record<string, string> = {
   moonshotai: "https://api.moonshot.cn/v1/chat/completions",
 };
 
-function effortPayload(provider: Provider, effort?: ReasoningEffort | null): Record<string, unknown> {
+function isOpenAiReasoningModel(provider: string, model: string): boolean {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  if (p !== "openai" && !/^(o1|o3|o4|gpt-5|codex)/i.test(m)) return false;
+  return /^(o1|o3|o4|gpt-5|codex)/i.test(m) || m.includes("-codex");
+}
+
+function maxTokenTiersFor(provider: string, model: string): number[] {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  if (p === "deepseek" || p === "moonshotai" || m.includes("deepseek") || m.startsWith("kimi-")) {
+    return [32768, 16384, 8192];
+  }
+  if (p === "anthropic" || m.includes("claude")) {
+    return [16384, 8192, 4096];
+  }
+  if (isOpenAiReasoningModel(p, m)) {
+    return [32768, 16384, 8192];
+  }
+  return [16384, 8192, 4096];
+}
+
+function effortPayload(provider: Provider, model: string, effort?: ReasoningEffort | null): Record<string, unknown> {
   if (!effort) return {};
-  if (provider === "deepseek" || provider === "moonshotai" || provider === "zhipu") {
+  const p = provider.toLowerCase();
+  const m = model.toLowerCase();
+  if (p === "deepseek" || p === "moonshotai" || p === "zhipu" || p === "doubao") {
     if (effort === "none") return { thinking: { type: "disabled" } };
     return { thinking: { type: "enabled" } };
+  }
+  if (isOpenAiReasoningModel(p, m) || p === "openai") {
+    if (effort === "none") return {};
+    const mapped = effort === "xhigh" || effort === "max" ? "high" : effort;
+    return { reasoning_effort: mapped };
+  }
+  if (p === "qwen" || m.startsWith("qwen")) {
+    return { enable_thinking: effort !== "none" };
   }
   return {};
 }
@@ -186,143 +261,155 @@ function parseResetDelayMs(res: Response, errBody: string, attempt: number): num
     }
     const num = Number(trimmed);
     if (Number.isFinite(num) && num > 0) {
-      // Epoch timestamp vs relative seconds
       const deltaMs = num > 1_000_000_000 ? num * 1000 - Date.now() : num * 1000;
       if (deltaMs > 0) return Math.min(65_000, Math.ceil(deltaMs) + 500);
     }
   }
-  // RPM rate limits reset across a 60s rolling window; waiting ~22s per retry safely crosses the window
   if (/rpm|requests per minute/i.test(errBody)) {
     return Math.min(35_000, 18_000 + attempt * 4_000);
   }
   return Math.min(20_000, 3_000 * Math.pow(2, attempt));
 }
 
-export async function streamChatCompletion(params: {
-  provider: Provider;
+async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("任务已取消。"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function buildAnthropicPayload(params: {
   model: string;
-  reasoningEffort?: ReasoningEffort | null;
   messages: ChatMessageParam[];
   tools?: ChatToolDefinition[];
-  signal?: AbortSignal;
-  onReasoningDelta?: (chunk: string) => void;
-  onContentDelta?: (chunk: string) => void;
-  onToolDelta?: (toolName: string) => void;
-  onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
-}): Promise<StreamTurnResult> {
-  const runtime = await resolveProviderRuntime(getDb(), params.provider).catch(() => null);
-  if (runtime && !runtime.enabled) {
-    throw new Error(`模型供应商 ${runtime.name} 当前已暂停服务，请切换其他模型。`);
-  }
-  const key = runtime?.apiKey || platformKey(params.provider);
-  if (!key) {
-    throw new Error(`平台尚未配置 ${runtime?.name || (params.provider === "deepseek" ? "DeepSeek" : "Kimi")} 模型密钥。`);
-  }
+  maxTokens: number;
+  reasoningEffort?: ReasoningEffort | null;
+  useThinking: boolean;
+  allowMultimodal: boolean;
+}): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const rawTurns: Array<{ role: "user" | "assistant"; content: Array<Record<string, unknown>> }> = [];
+  const sourceMsgs = params.allowMultimodal ? params.messages : downgradeMultimodalMessages(params.messages);
 
-  const endpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
-  const maxTokenTiers = [32768, 16384, 8192];
-  let maxTokenIdx = 0;
-
-  const extra = effortPayload(params.provider, params.reasoningEffort);
-  let useExtra = Object.keys(extra).length > 0;
-  let allowMultimodal = hasMultimodalContent(params.messages);
-  let res!: Response;
-  const MAX_RETRIES = 6;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (params.signal?.aborted) {
-      throw new Error("任务已取消。");
-    }
-    const outboundMessages = allowMultimodal ? params.messages : downgradeMultimodalMessages(params.messages);
-    const hasTools = Boolean(params.tools && params.tools.length > 0);
-    const baseBody: Record<string, unknown> = {
-      model: params.model,
-      messages: outboundMessages,
-      ...(hasTools ? { tools: params.tools, tool_choice: "auto" } : {}),
-      stream: true,
-      stream_options: { include_usage: true },
-      max_tokens: maxTokenTiers[maxTokenIdx],
-    };
-    res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
-      body: JSON.stringify(useExtra ? { ...baseBody, ...extra } : baseBody),
-      signal: params.signal,
-    });
-
-    // Fallback on HTTP 400/422: downgrade multimodal image_url for text-only models, step down max_tokens, or drop thinking param
-    if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
-      const errBody = await res.text().catch(() => "");
-      if (
-        allowMultimodal &&
-        /image_url|image|vision|multimodal|content.*string|unknown variant|deserialize/i.test(errBody)
-      ) {
-        allowMultimodal = false;
-        continue;
-      }
-      if (/max_tokens|max_completion_tokens|output.*token|token.*limit/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
-        maxTokenIdx++;
-        continue;
-      }
-      if (useExtra) {
-        useExtra = false;
-        continue;
-      }
-      const brief = errBody.slice(0, 300).replace(/\s+/g, " ");
-      throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
-    }
-
-    // Auto backoff on HTTP 429 (RPM / concurrency) or transient 502/503/504
-    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
-      const errBody = await res.text().catch(() => "");
-      const backoffMs = parseResetDelayMs(res, errBody, attempt);
-      const reason = /rpm/i.test(errBody)
-        ? "每分钟请求上限 (RPM)"
-        : /concurrency/i.test(errBody)
-          ? "并发上限"
-          : `HTTP ${res.status}`;
-      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason });
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          params.signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }, backoffMs);
-        const onAbort = () => {
-          clearTimeout(timer);
-          reject(new Error("任务已取消。"));
-        };
-        params.signal?.addEventListener("abort", onAbort, { once: true });
-      });
+  for (const msg of sourceMsgs) {
+    if (msg.role === "system") {
+      if (msg.content.trim()) systemParts.push(msg.content.trim());
       continue;
     }
-    break;
+    if (msg.role === "user") {
+      const blocks: Array<Record<string, unknown>> = [];
+      if (typeof msg.content === "string") {
+        if (msg.content) blocks.push({ type: "text", text: msg.content });
+      } else {
+        for (const part of msg.content) {
+          if (part.type === "text") {
+            blocks.push({ type: "text", text: part.text });
+          } else if (part.type === "image_url") {
+            const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(part.image_url.url);
+            if (match) {
+              blocks.push({
+                type: "image",
+                source: { type: "base64", media_type: match[1], data: match[2] },
+              });
+            }
+          }
+        }
+      }
+      if (blocks.length) rawTurns.push({ role: "user", content: blocks });
+      continue;
+    }
+    if (msg.role === "assistant") {
+      const blocks: Array<Record<string, unknown>> = [];
+      if (msg.content) blocks.push({ type: "text", text: msg.content });
+      if (msg.tool_calls?.length) {
+        for (const call of msg.tool_calls) {
+          let parsedInput: Record<string, unknown> = {};
+          try {
+            parsedInput = call.function.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
+          } catch {
+            parsedInput = {};
+          }
+          blocks.push({
+            type: "tool_use",
+            id: call.id,
+            name: call.function.name,
+            input: parsedInput,
+          });
+        }
+      }
+      if (blocks.length) rawTurns.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    if (msg.role === "tool") {
+      rawTurns.push({
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: msg.tool_call_id,
+            content: msg.content || "(空)",
+          },
+        ],
+      });
+    }
   }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    const brief = errText.slice(0, 300).replace(/\s+/g, " ");
-    throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
+  const merged: Array<{ role: "user" | "assistant"; content: Array<Record<string, unknown>> }> = [];
+  for (const turn of rawTurns) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.content.push(...turn.content);
+    } else {
+      merged.push(turn);
+    }
   }
 
-  if (!res.body) {
-    throw new Error("模型服务未返回流式响应体。");
+  const body: Record<string, unknown> = {
+    model: params.model,
+    max_tokens: params.maxTokens,
+    stream: true,
+    messages: merged,
+  };
+  if (systemParts.length) {
+    body.system = systemParts.join("\n\n");
   }
+  if (params.tools && params.tools.length > 0) {
+    body.tools = params.tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      input_schema: t.function.parameters,
+    }));
+  }
+  if (params.useThinking && params.reasoningEffort && params.reasoningEffort !== "none") {
+    const budget =
+      params.reasoningEffort === "low"
+        ? 2048
+        : params.reasoningEffort === "medium"
+          ? 4096
+          : 6144;
+    if (params.maxTokens > budget + 1024) {
+      body.thinking = { type: "enabled", budget_tokens: budget };
+    }
+  }
+  return body;
+}
 
-  const reader = res.body.getReader();
+async function readSseStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (parsed: Record<string, unknown>) => void,
+) {
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-
-  let content = "";
-  let reasoning = "";
-  let finishReason: string | null = null;
-  const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
-  const toolCallsMap = new Map<number, ToolCallItem>();
-
   const STREAM_IDLE_MS = 180_000;
+
   const readNextChunk = async () => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -351,75 +438,401 @@ export async function streamChatCompletion(params: {
       buffer = buffer.slice(newlineIndex + 1);
       if (!line || !line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (payload === "[DONE]") continue;
-
-      let parsed: Record<string, unknown>;
+      if (!payload || payload === "[DONE]") continue;
       try {
-        parsed = JSON.parse(payload) as Record<string, unknown>;
+        onEvent(JSON.parse(payload) as Record<string, unknown>);
       } catch {
+        // ignore partial/malformed SSE chunk
+      }
+    }
+  }
+}
+
+async function streamAnthropicCompletion(params: {
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  reasoningEffort?: ReasoningEffort | null;
+  messages: ChatMessageParam[];
+  tools?: ChatToolDefinition[];
+  signal?: AbortSignal;
+  onReasoningDelta?: (chunk: string) => void;
+  onContentDelta?: (chunk: string) => void;
+  onToolDelta?: (toolName: string) => void;
+  onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
+}): Promise<StreamTurnResult> {
+  const maxTokenTiers = maxTokenTiersFor("anthropic", params.model);
+  let maxTokenIdx = 0;
+  let useThinking = Boolean(params.reasoningEffort && params.reasoningEffort !== "none");
+  let allowMultimodal = hasMultimodalContent(params.messages);
+  let res!: Response;
+  const MAX_RETRIES = 5;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (params.signal?.aborted) throw new Error("任务已取消。");
+    const body = buildAnthropicPayload({
+      model: params.model,
+      messages: params.messages,
+      tools: params.tools,
+      maxTokens: maxTokenTiers[maxTokenIdx],
+      reasoningEffort: params.reasoningEffort,
+      useThinking,
+      allowMultimodal,
+    });
+    res = await fetch(params.endpoint, {
+      method: "POST",
+      headers: {
+        "x-api-key": params.apiKey,
+        Authorization: `Bearer ${params.apiKey}`,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal: params.signal,
+    });
+
+    if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      if (allowMultimodal && /image|vision|media_type|multimodal/i.test(errBody)) {
+        allowMultimodal = false;
         continue;
       }
+      if (/max_tokens/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
+        maxTokenIdx++;
+        continue;
+      }
+      if (useThinking) {
+        useThinking = false;
+        continue;
+      }
+      throw new Error(`Anthropic 模型请求失败（HTTP ${res.status}）：${errBody.slice(0, 300).replace(/\s+/g, " ")}`);
+    }
 
-      const rawUsage = parsed.usage as Record<string, unknown> | undefined;
-      if (rawUsage && typeof rawUsage === "object") {
-        if (typeof rawUsage.prompt_tokens === "number") usage.inputTokens = rawUsage.prompt_tokens;
-        if (typeof rawUsage.completion_tokens === "number") usage.outputTokens = rawUsage.completion_tokens;
-        const details = rawUsage.prompt_tokens_details as Record<string, unknown> | undefined;
-        if (details && typeof details.cached_tokens === "number") {
-          usage.cacheReadTokens = details.cached_tokens;
-        } else if (typeof rawUsage.prompt_cache_hit_tokens === "number") {
-          usage.cacheReadTokens = rawUsage.prompt_cache_hit_tokens;
+    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504 || res.status === 529) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason: `HTTP ${res.status}` });
+      await waitWithAbort(backoffMs, params.signal);
+      continue;
+    }
+    break;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Anthropic 模型请求失败（HTTP ${res.status}）：${errText.slice(0, 300).replace(/\s+/g, " ") || res.statusText}`);
+  }
+  if (!res.body) throw new Error("模型服务未返回流式响应体。");
+
+  let content = "";
+  let reasoning = "";
+  let finishReason: string | null = null;
+  const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
+  const toolBlocks = new Map<number, ToolCallItem>();
+
+  await readSseStream(res.body, (parsed) => {
+    const evtType = String(parsed.type || "");
+    if (evtType === "message_start") {
+      const msg = parsed.message as { usage?: { input_tokens?: number; cache_read_input_tokens?: number } } | undefined;
+      if (typeof msg?.usage?.input_tokens === "number") usage.inputTokens = msg.usage.input_tokens;
+      if (typeof msg?.usage?.cache_read_input_tokens === "number") {
+        usage.cacheReadTokens = msg.usage.cache_read_input_tokens;
+      }
+    } else if (evtType === "message_delta") {
+      const delta = parsed.delta as { stop_reason?: string } | undefined;
+      if (delta?.stop_reason) {
+        finishReason = delta.stop_reason === "max_tokens" ? "length" : delta.stop_reason;
+      }
+      const u = parsed.usage as { output_tokens?: number } | undefined;
+      if (typeof u?.output_tokens === "number") usage.outputTokens = u.output_tokens;
+    } else if (evtType === "content_block_start") {
+      const blockIdx = typeof parsed.index === "number" ? parsed.index : toolBlocks.size;
+      const block = parsed.content_block as { type?: string; id?: string; name?: string } | undefined;
+      if (block?.type === "tool_use") {
+        const item: ToolCallItem = {
+          id: block.id || `toolu_${blockIdx}_${Date.now()}`,
+          type: "function",
+          function: { name: block.name || "", arguments: "" },
+        };
+        toolBlocks.set(blockIdx, item);
+        if (item.function.name) params.onToolDelta?.(item.function.name);
+      }
+    } else if (evtType === "content_block_delta") {
+      const blockIdx = typeof parsed.index === "number" ? parsed.index : 0;
+      const delta = parsed.delta as { type?: string; text?: string; thinking?: string; partial_json?: string } | undefined;
+      if (!delta) return;
+      if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+        reasoning += delta.thinking;
+        params.onReasoningDelta?.(delta.thinking);
+      } else if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
+        content += delta.text;
+        params.onContentDelta?.(delta.text);
+      } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        const item = toolBlocks.get(blockIdx);
+        if (item) {
+          item.function.arguments += delta.partial_json;
+          if (item.function.name) params.onToolDelta?.(item.function.name);
         }
       }
+    }
+  });
 
-      const choices = parsed.choices as Array<Record<string, unknown>> | undefined;
-      const choice = choices?.[0];
-      if (!choice) continue;
+  const toolCalls = Array.from(toolBlocks.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, item]) => item);
 
-      if (typeof choice.finish_reason === "string") {
-        finishReason = choice.finish_reason;
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    usage,
+    finishReason,
+    upstreamStatus: res.status,
+  };
+}
+
+export async function streamChatCompletion(params: {
+  provider: Provider;
+  model: string;
+  reasoningEffort?: ReasoningEffort | null;
+  messages: ChatMessageParam[];
+  tools?: ChatToolDefinition[];
+  signal?: AbortSignal;
+  onReasoningDelta?: (chunk: string) => void;
+  onContentDelta?: (chunk: string) => void;
+  onToolDelta?: (toolName: string) => void;
+  onRetryWait?: (info: { status: number; attempt: number; delayMs: number; reason?: string }) => void;
+}): Promise<StreamTurnResult> {
+  const runtime = await resolveProviderRuntime(getDb(), params.provider).catch(() => null);
+  if (runtime && !runtime.enabled) {
+    throw new Error(`模型供应商 ${runtime.name} 当前已暂停服务，请切换其他模型。`);
+  }
+  const key = runtime?.apiKey || platformKey(params.provider);
+  if (!key) {
+    throw new Error(`平台尚未配置 ${runtime?.name || params.provider} 模型密钥。`);
+  }
+
+  const endpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
+  if (!endpoint) {
+    throw new Error(`模型供应商 ${runtime?.name || params.provider} 未配置有效的 API 地址。`);
+  }
+
+  if (runtime?.protocol === "anthropic_messages") {
+    return streamAnthropicCompletion({
+      endpoint,
+      apiKey: key,
+      model: params.model,
+      reasoningEffort: params.reasoningEffort,
+      messages: params.messages,
+      tools: params.tools,
+      signal: params.signal,
+      onReasoningDelta: params.onReasoningDelta,
+      onContentDelta: params.onContentDelta,
+      onToolDelta: params.onToolDelta,
+      onRetryWait: params.onRetryWait,
+    });
+  }
+
+  const maxTokenTiers = maxTokenTiersFor(params.provider, params.model);
+  let maxTokenIdx = 0;
+  let useMaxCompletionTokens = isOpenAiReasoningModel(params.provider, params.model);
+  let includeStreamOptions = true;
+
+  const extra = effortPayload(params.provider, params.model, params.reasoningEffort);
+  let useExtra = Object.keys(extra).length > 0;
+  let keepReasoningHistory = providerAcceptsReasoningHistory(params.provider, params.model);
+  let allowMultimodal = hasMultimodalContent(params.messages);
+  let res!: Response;
+  const MAX_RETRIES = 6;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (params.signal?.aborted) {
+      throw new Error("任务已取消。");
+    }
+    const sanitized = sanitizeOpenAiMessages(params.messages, keepReasoningHistory);
+    const outboundMessages = allowMultimodal ? sanitized : downgradeMultimodalMessages(sanitized);
+    const hasTools = Boolean(params.tools && params.tools.length > 0);
+    const tokenLimit = maxTokenTiers[maxTokenIdx];
+    const baseBody: Record<string, unknown> = {
+      model: params.model,
+      messages: outboundMessages,
+      ...(hasTools ? { tools: params.tools, tool_choice: "auto" } : {}),
+      stream: true,
+      ...(includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
+      ...(useMaxCompletionTokens ? { max_completion_tokens: tokenLimit } : { max_tokens: tokenLimit }),
+    };
+    res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(useExtra ? { ...baseBody, ...extra } : baseBody),
+      signal: params.signal,
+    });
+
+    // Intelligent HTTP 400/422 compatibility fallbacks across diverse OpenAI-compatible vendors
+    if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      if (
+        allowMultimodal &&
+        /image_url|image|vision|multimodal|content.*string|unknown variant|deserialize/i.test(errBody)
+      ) {
+        allowMultimodal = false;
+        continue;
       }
-
-      const delta = choice.delta as Record<string, unknown> | undefined;
-      if (!delta) continue;
-
-      if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
-        reasoning += delta.reasoning_content;
-        params.onReasoningDelta?.(delta.reasoning_content);
+      if (keepReasoningHistory && /reasoning_content|unknown field|unrecognized|extra_forbidden/i.test(errBody)) {
+        keepReasoningHistory = false;
+        continue;
       }
-
-      if (typeof delta.content === "string" && delta.content.length > 0) {
-        content += delta.content;
-        params.onContentDelta?.(delta.content);
+      if (!useMaxCompletionTokens && /max_completion_tokens/i.test(errBody)) {
+        useMaxCompletionTokens = true;
+        continue;
       }
+      if (useMaxCompletionTokens && /max_completion_tokens/i.test(errBody)) {
+        useMaxCompletionTokens = false;
+        continue;
+      }
+      if (includeStreamOptions && /stream_options|include_usage/i.test(errBody)) {
+        includeStreamOptions = false;
+        continue;
+      }
+      if (/max_tokens|max_completion_tokens|output.*token|token.*limit|range of/i.test(errBody) && maxTokenIdx < maxTokenTiers.length - 1) {
+        maxTokenIdx++;
+        continue;
+      }
+      if (useExtra) {
+        useExtra = false;
+        continue;
+      }
+      const brief = errBody.slice(0, 300).replace(/\s+/g, " ");
+      throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
+    }
 
-      const tcList = delta.tool_calls as Array<Record<string, unknown>> | undefined;
-      if (Array.isArray(tcList)) {
-        for (const tc of tcList) {
-          const index = typeof tc.index === "number" ? tc.index : 0;
-          let existing = toolCallsMap.get(index);
-          if (!existing) {
-            existing = {
-              id: typeof tc.id === "string" && tc.id ? tc.id : `call_${index}_${Date.now()}`,
-              type: "function",
-              function: { name: "", arguments: "" },
-            };
-            toolCallsMap.set(index, existing);
-          } else if (typeof tc.id === "string" && tc.id) {
-            existing.id = tc.id;
+    if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
+      const errBody = await res.text().catch(() => "");
+      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      const reason = /rpm/i.test(errBody)
+        ? "每分钟请求上限 (RPM)"
+        : /concurrency/i.test(errBody)
+          ? "并发上限"
+          : `HTTP ${res.status}`;
+      params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason });
+      await waitWithAbort(backoffMs, params.signal);
+      continue;
+    }
+    break;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    const brief = errText.slice(0, 300).replace(/\s+/g, " ");
+    throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
+  }
+
+  if (!res.body) {
+    throw new Error("模型服务未返回流式响应体。");
+  }
+
+  let content = "";
+  let reasoning = "";
+  let finishReason: string | null = null;
+  const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
+
+  const toolCallsMap = new Map<number, ToolCallItem>();
+  const toolIdToSlot = new Map<string, number>();
+  let nextImplicitSlot = 0;
+  let lastActiveSlot = -1;
+
+  await readSseStream(res.body, (parsed) => {
+    const rawUsage = parsed.usage as Record<string, unknown> | undefined;
+    if (rawUsage && typeof rawUsage === "object") {
+      if (typeof rawUsage.prompt_tokens === "number") usage.inputTokens = rawUsage.prompt_tokens;
+      if (typeof rawUsage.completion_tokens === "number") usage.outputTokens = rawUsage.completion_tokens;
+      const details = rawUsage.prompt_tokens_details as Record<string, unknown> | undefined;
+      if (details && typeof details.cached_tokens === "number") {
+        usage.cacheReadTokens = details.cached_tokens;
+      } else if (typeof rawUsage.prompt_cache_hit_tokens === "number") {
+        usage.cacheReadTokens = rawUsage.prompt_cache_hit_tokens;
+      }
+    }
+
+    const choices = parsed.choices as Array<Record<string, unknown>> | undefined;
+    const choice = choices?.[0];
+    if (!choice) return;
+
+    if (typeof choice.finish_reason === "string") {
+      finishReason = choice.finish_reason;
+    }
+
+    const delta = choice.delta as Record<string, unknown> | undefined;
+    if (!delta) return;
+
+    const rChunk =
+      typeof delta.reasoning_content === "string"
+        ? delta.reasoning_content
+        : typeof delta.reasoning === "string"
+          ? delta.reasoning
+          : typeof delta.thinking === "string"
+            ? delta.thinking
+            : "";
+    if (rChunk.length > 0) {
+      reasoning += rChunk;
+      params.onReasoningDelta?.(rChunk);
+    }
+
+    if (typeof delta.content === "string" && delta.content.length > 0) {
+      content += delta.content;
+      params.onContentDelta?.(delta.content);
+    }
+
+    const tcList = delta.tool_calls as Array<Record<string, unknown>> | undefined;
+    if (Array.isArray(tcList)) {
+      for (const tc of tcList) {
+        const tcId = typeof tc.id === "string" && tc.id.trim() ? tc.id.trim() : "";
+        let slot: number;
+        if (typeof tc.index === "number" && Number.isInteger(tc.index) && tc.index >= 0) {
+          slot = tc.index;
+          if (slot >= nextImplicitSlot) nextImplicitSlot = slot + 1;
+        } else if (tcId && toolIdToSlot.has(tcId)) {
+          slot = toolIdToSlot.get(tcId)!;
+        } else if (tcId) {
+          slot = nextImplicitSlot++;
+        } else if (lastActiveSlot >= 0) {
+          slot = lastActiveSlot;
+        } else {
+          slot = nextImplicitSlot++;
+        }
+        lastActiveSlot = slot;
+        if (tcId) toolIdToSlot.set(tcId, slot);
+
+        let existing = toolCallsMap.get(slot);
+        if (!existing) {
+          existing = {
+            id: tcId || `call_${slot}_${Date.now()}`,
+            type: "function",
+            function: { name: "", arguments: "" },
+          };
+          toolCallsMap.set(slot, existing);
+        } else if (tcId) {
+          existing.id = tcId;
+        }
+        const fn = tc.function as Record<string, unknown> | undefined;
+        if (fn) {
+          if (typeof fn.name === "string" && fn.name) {
+            if (!existing.function.name) existing.function.name = fn.name;
+            else if (existing.function.name !== fn.name) existing.function.name += fn.name;
           }
-          const fn = tc.function as Record<string, unknown> | undefined;
-          if (fn) {
-            if (typeof fn.name === "string") existing.function.name += fn.name;
-            if (typeof fn.arguments === "string") {
-              existing.function.arguments += fn.arguments;
-              if (existing.function.name) params.onToolDelta?.(existing.function.name);
-            }
+          if (typeof fn.arguments === "string") {
+            existing.function.arguments += fn.arguments;
+            if (existing.function.name) params.onToolDelta?.(existing.function.name);
           }
         }
       }
     }
-  }
+  });
 
   const toolCalls = Array.from(toolCallsMap.entries())
     .sort((a, b) => a[0] - b[0])
