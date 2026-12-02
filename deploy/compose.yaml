@@ -12,21 +12,13 @@ services:
     environment:
       HOSTNAME: 127.0.0.1
       PORT: "18753"
-      LC_REQUIRE_JOB_INFERENCE: "1"
       LC_APP_EXECUTOR_SOCKET: /run/lc-app-runtime/executor.sock
-      LC_BROWSER_EXECUTOR_SOCKET: /run/lc-browser/browser.sock
       LC_SANDBOX_DATA_DIR: /srv/lengchuang-ai/sandboxes
     volumes:
       - type: bind
         source: /srv/lengchuang-ai/app-runtime/socket
         target: /run/lc-app-runtime
         read_only: true
-      - type: bind
-        source: /srv/lengchuang-ai/browser-runtime/socket
-        target: /run/lc-browser
-        read_only: true
-        bind:
-          create_host_path: true
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -45,35 +37,5 @@ services:
     mem_limit: 640m
     memswap_limit: 640m
     cpus: 1.5
-    logging:
-      options: { max-size: 8m, max-file: "3" }
-  runner:
-    image: ${LC_RUNNER_IMAGE:-lengchuang-runner}:${LC_RUNNER_RELEASE:?set LC_RUNNER_RELEASE}
-    command: ["node", "/opt/lingchuang/local-broker.mjs"]
-    user: "1000:1000"
-    init: true
-    restart: unless-stopped
-    network_mode: host
-    env_file: /srv/lengchuang-ai/config/runner.env
-    environment:
-      LC_RUNTIME_MODE: isolated
-      LC_UNIT_CHANNELS: /run/lc-channels
-      LC_BROKER_STATE: /var/lib/lc-broker
-    read_only: true
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
-    volumes:
-      - type: bind
-        source: /run/lengchuang-units
-        target: /run/lc-channels
-      - type: bind
-        source: /srv/lengchuang-ai/broker-state
-        target: /var/lib/lc-broker
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    pids_limit: 60
-    mem_limit: 192m
-    memswap_limit: 192m
-    cpus: 0.75
     logging:
       options: { max-size: 8m, max-file: "3" }

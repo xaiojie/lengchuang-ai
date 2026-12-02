@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { threadQuery, visibleTasks, working, type Detail, type Thread, type Versions } from "./thread-state";
 
-type Runner = { state: "active" | "idle" | "unconfigured" | "unavailable"; canLaunch?: boolean };
 type CachedThread = { detail: Detail; versions: Versions | null };
 type ScopedState = {
   key: string;
@@ -12,8 +11,6 @@ type ScopedState = {
   detail: Detail | null;
   versions: Versions | null;
   threads: Thread[];
-  runner: Runner | null;
-  live: { job: string; html: string } | null;
   error: string;
   warning: string;
 };
@@ -65,12 +62,11 @@ export function updateCachedProjectTitle(projectId: string, title: string) {
 }
 
 const emptyState: ScopedState = {
-  key: "", projectId: "", detail: null, versions: null, threads: [], runner: null, live: null, error: "", warning: "",
+  key: "", projectId: "", detail: null, versions: null, threads: [], error: "", warning: "",
 };
 
 export function useThreadData(projectId: string | undefined, threadId: string, retry: number) {
   const root = "/api/projects/" + encodeURIComponent(projectId || "");
-  const runnerRoot = "/api/runner/" + encodeURIComponent(projectId || "");
   const query = threadQuery(threadId);
   const key = projectId ? cacheKey(projectId, threadId) : "";
   const [state, setState] = useState<ScopedState>(() => {
@@ -82,8 +78,6 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
       detail: cached?.detail ?? null,
       versions: cached?.versions ?? null,
       threads: projectThreadsCache.get(projectId) ?? [],
-      runner: null,
-      live: null,
       error: "",
       warning: "",
     };
@@ -99,8 +93,6 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
   const detail = !projectId ? null : sameKey ? state.detail : (cached?.detail ?? null);
   const versions = !projectId ? null : sameKey ? state.versions : (cached?.versions ?? null);
   const threads = !projectId ? [] : (state.projectId === projectId && state.threads.length ? state.threads : (projectThreadsCache.get(projectId) ?? []));
-  const runner = !projectId || !sameKey ? null : state.runner;
-  const live = !projectId || !sameKey ? null : state.live;
   const error = !projectId || !sameKey ? "" : state.error;
   const warning = !projectId || !sameKey ? "" : state.warning;
 
@@ -114,8 +106,6 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
             detail: threadCache.get(targetKey)?.detail ?? null,
             versions: threadCache.get(targetKey)?.versions ?? null,
             threads: projectThreadsCache.get(targetProject) ?? [],
-            runner: null,
-            live: null,
             error: "",
             warning: "",
           };
@@ -175,25 +165,7 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
     latest.current = seed?.detail ?? null;
     loadedVersion.current = seed?.versions?.thread ?? null;
     let cancelled = false;
-    let polling = false, checkingRunner = false, initialized = Boolean(seed?.versions), lastCheck = 0;
-    async function checkRunner(d: Detail) {
-      if (checkingRunner) return;
-      checkingRunner = true;
-      try {
-        const result = await api<Runner>(runnerRoot + "/dispatch" + query, {});
-        if (cancelled || activeKey.current !== targetKey) return;
-        patchState(targetKey, pid, { runner: result });
-        const running = visibleTasks(d).find(task => task.status === "running");
-        if (result.canLaunch && running) {
-          const preview = await api<{html: string | null}>(runnerRoot + "/preview" + query).catch(() => null);
-          if (!cancelled && activeKey.current === targetKey && preview?.html) {
-            patchState(targetKey, pid, { live: { job: running.id, html: preview.html } });
-          }
-        }
-      } catch {
-        if (!cancelled && activeKey.current === targetKey) patchState(targetKey, pid, { runner: { state: "unavailable" } });
-      } finally { checkingRunner = false; }
-    }
+    let polling = false, initialized = Boolean(seed?.versions), lastCheck = 0;
     async function poll(full: boolean) {
       if (polling || cancelled || activeKey.current !== targetKey) return;
       const previous = latest.current;
@@ -221,8 +193,6 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
         const next = await refreshDetail();
         if (!next || cancelled || activeKey.current !== targetKey) return;
         const tasks = visibleTasks(next);
-        const hasV2 = next.activities?.some((a) => Boolean(a.v2Activity));
-        if (!hasV2 && tasks.some(working)) void checkRunner(next);
         const settled = previous && visibleTasks(previous).some(task => working(task) && !tasks.some(now => now.id === task.id && working(now)));
         const saved = loadedVersion.current;
         const updateVersions = settled || next.thread.headVersionId !== saved?.headVersionId || next.thread.updatedAt !== saved?.updatedAt;
@@ -254,9 +224,7 @@ export function useThreadData(projectId: string | undefined, threadId: string, r
       window.removeEventListener("focus", visible);
       window.removeEventListener("pageshow", restored);
     };
-  }, [projectId, threadId, key, retry, root, query, runnerRoot, refreshDetail, loadVersions, patchState]);
+  }, [projectId, threadId, key, retry, root, query, refreshDetail, loadVersions, patchState]);
 
-  const running = detail && visibleTasks(detail).find(task => task.status === "running");
-  return {detail, versions, threads, runner, error, warning, root, runnerRoot, query, accept, refreshDetail, loadVersions,
-    live: running && running.id === live?.job ? live.html : null};
+  return {detail, versions, threads, error, warning, root, query, accept, refreshDetail, loadVersions, live: null};
 }

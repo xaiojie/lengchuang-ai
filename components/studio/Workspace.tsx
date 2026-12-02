@@ -196,7 +196,7 @@ export function Workspace({
   const newThread = newThreadState?.scope === scope ? { base: newThreadState.base } : null;
   const setNewThread = useCallback((next: { base: string | null } | null) => setNewThreadState(next ? { scope, base: next.base } : null), [scope]);
 
-  const {detail, versions, threads, runner, live, error: threadError, warning, root, runnerRoot, query, accept,
+  const {detail, versions, threads, live, error: threadError, warning, root, query, accept,
     refreshDetail, loadVersions} = useThreadData(projectId, selected, retry);
 
   const effectiveThreadsByProject = useMemo(() => {
@@ -697,10 +697,6 @@ export function Workspace({
       setTaskNotice(action === "resume" ? "已提交继续请求。" : "已提交取消请求。");
     } catch (ex) { setSendError(errorText(ex)); }
     finally { taskLocks.current.delete(id); setTaskBusy(Array.from(taskLocks.current)); }
-  }
-  async function openHarness() {
-    const r = await api<{ url: string }>(runnerRoot + "/launch" + query, {});
-    window.location.assign(r.url);
   }
   function selectTool(t: Tool) {
     if (!toolsOpen) moveMobileFocus.current = window.matchMedia("(max-width: 660px)").matches;
@@ -1217,10 +1213,6 @@ export function Workspace({
                 {versions.versions.some(v => v.detached && v.id === detail.task?.id) &&
                   <button className="ws-link" onClick={() => selectTool("history")}>查看冲突保留稿</button>}
                 {warning && <p role="status" className="ws-task-detail">{warning}</p>}
-                {pending && !activeV2Snapshot && !isSandboxProject && (runner?.state === "unavailable" || runner?.state === "unconfigured") && (
-                  <div className="ws-task-actions"><small>{runner.state === "unconfigured" ? "等待配置生成服务" : "暂时无法连接生成服务"}</small>
-                    <button className="ws-link" onClick={() => setRetry(v => v + 1)}>重新连接</button></div>
-                )}
               </div>
               <div className="ws-reply">
                 {!user && (
@@ -1253,8 +1245,6 @@ export function Workspace({
               live={live}
               status={status}
               pending={pending}
-              onHarness={openHarness}
-              harnessReady={Boolean(runner?.canLaunch)}
               size={inputSize}
               setSize={setInputSize}
               model={model} signedIn={Boolean(user)}

@@ -135,7 +135,7 @@
 | **自由对话模式** | `/workspace?view=chat` 纯多轮上下文记忆对话，不拉起沙箱极速 SSE 流式输出，支持深度思考折叠、消息一键复制、附件看图读档、首轮 AI 自动总结会话标题、行内重命名与删除 |
 | **AI 生图工作台** | `/workspace?view=images` 独立生图创作台，支持模型切换、尺寸/画质参数选择、提示词预设、历史画廊持久化与大图预览下载，并由管理后台总开关实时控制展示与访问权限 |
 | **版本、发布与导出** | 每轮生成与手动保存自动沉淀可回溯快照，支持历史版本恢复、一键发布至永久公开 URL（`/p/<id>`，改版原链接自动更新）、一键下线及完整项目 ZIP 源码导出 |
-| **云端浏览器验收** | 生成器可在一次性沙箱浏览器中按桌面与移动端视口实测渲染与交互，自动捕获白屏、报错与布局异常 |
+| **全栈自检与实时预览** | Docker 沙箱内置 Vite + Express + SQLite 运行时，实时校验构建与服务状态并同步右侧桌面/移动端预览 |
 | **商业化与支付** | 三级会员套餐（Free / VIP / Pro）、按量积分钱包与不可变账本流水、模型独立倍率与会员折扣、兑换码充值、**Z-Pay 微信支付**下单/轮询/回调核销 |
 | **后台管理系统** | 独立 `/ops/` Cool Admin 8 管理后台，涵盖供应商密钥托管、对话/生图模型管理、案例库展示管理、套餐/订单/积分/兑换码运营、账号管理、用量成本核算与容器监控 |
 
@@ -183,13 +183,10 @@
        ├─ Next.js 16 主站 (:18753)
        │    ├─ 官网多页路由 & SEO (/、/cases、/workbench、/pricing ...)
        │    ├─ 创作工作台 (/workspace)、自由对话 (/api/chat/*)、AI 生图 (/api/image-studio/*)
+       │    ├─ 内置全栈 Agent 引擎 (lib/agent) & Docker 全栈沙箱 (每项目独立容器与数据卷)
        │    ├─ 商业化计费引擎、积分钱包、Z-Pay 微信支付回调与热配置缓存
        │    ├─ MySQL 8.4 (lengchuang_ai 业务库)
-       │    ├─ Docker 全栈沙箱引擎 (每项目独立容器与数据卷 + 反向代理预览)
-       │    ├─ browser-runtime (桌面 / 移动端云端浏览器验收)
-       │    └─ app-runtime (Unix Socket / QEMU microVM 成品后端隔离执行)
-       ├─ DeepSeek Harness Runner (:18664)
-       │    └─ unit-manager.py (Docker / QEMU microVM 隔离生命周期调度)
+       │    └─ app-runtime (兼容历史轻量成品后端只读执行器)
        └─ Cool Admin 8 管理后台 (/ops/ & /ops/api/)
             ├─ Vue 3 静态前端 (/srv/lengchuang-ops/releases/<tag>/web/ops)
             ├─ Midway.js 后端容器 (蓝绿端口切换 + 只读文件系统 + 非特权运行)
@@ -230,10 +227,7 @@
 │   ├─ web/                       Cool Admin 8 Vue 3 + Element Plus 前端
 │   └─ deploy/                    数据库最小权限授权 SQL、后台菜单升级 SQL、只读观察器与 Nginx 配置
 ├─ services/
-│   ├─ harness/                   生成服务（Agent Harness 封装与协议测试）
-│   ├─ app-runtime/               成品后端隔离执行器（QEMU microVM）
-│   ├─ browser-runtime/           云端浏览器渲染验收服务
-│   └─ runner-vm/                 可选独立 VM 生成器
+│   └─ app-runtime/               历史轻量成品后端执行器（兼容层）
 ├─ db/
 │   └─ mysql/                     MySQL 8.4 增量迁移脚本（0001 ~ 0012）
 ├─ deploy/                        主站 release/activate 发布脚本、Dockerfile、compose 与 Nginx 路由
@@ -252,9 +246,8 @@
 ### 1. 启动主站（Next.js）
 
 ```bash
-# 安装主站与生成服务依赖
+# 安装主站依赖
 npm ci
-npm --prefix services/harness ci
 
 # 配置环境变量（数据库连接、DSH_PROJECT_SECRET、模型/支付配置等）
 cp .env.local.example .env.local
@@ -289,9 +282,8 @@ cd admin/web && pnpm install && pnpm dev
 npm run check
 npm run lint
 
-# 单元测试与 Harness 协议测试
+# 单元测试
 npm test
-npm --prefix services/harness test
 
 # 主站生产构建（指定正式站 Origin 以生成准确 Sitemap 与 Canonical）
 LC_SITE_ORIGIN=https://lengchuang.papaclaoud.top npm run build
@@ -306,10 +298,6 @@ cd admin/web && npm run build
 ```bash
 # 发布并激活主站容器
 bash deploy/release.sh web <release-tag>
-
-# 发布生成服务（容器隔离 / 可选 VM 隔离）
-bash deploy/release.sh runner <release-tag>
-bash deploy/release.sh runner-vm <release-tag>
 ```
 
 > 生产 MySQL 导入含中文内容的迁移或菜单 SQL 时，请务必显式附带 `--default-character-set=utf8mb4` 以确保字符集一致。完整运维、回滚与证书流程详见 [deploy/README.md](deploy/README.md)。

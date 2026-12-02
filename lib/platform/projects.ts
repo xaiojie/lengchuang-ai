@@ -6,13 +6,11 @@ import {
   type UploadedAttachmentInput,
 } from "@/lib/agent/attachments";
 import { agentRunManager, workspaceKeyFor } from "@/lib/agent/run-manager";
+import { queuePositions, queueStart } from "@/lib/agent/queue-helpers";
 import { isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
-import { queueStart } from "@/lib/runner/eligibility";
 import type { PlatformDatabase } from "@/db";
 import { defaultEffort, defaultSelection, effortOptions, isProvider, isValidProviderId, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
-import { wakeQueue } from "@/lib/runner/gateway";
-import { queuePositions } from "@/lib/runner/scheduler";
 import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
 import { ApiError, readObject, reply } from "./http";
 import { PROVIDER_LABELS } from "./model-key";
@@ -219,7 +217,7 @@ export async function createProject(db: PlatformDatabase, request: Request) {
   if (turn.attachments.length > 0) {
     await persistTurnAttachments(project.id, project.id, turn.attachments, turn.storedAttachments);
   }
-  if (process.env.LC_SANDBOX_AGENT === "1" && sandboxStart) {
+  if (process.env.LC_SANDBOX_AGENT !== "0" && sandboxStart) {
     const start = sandboxStart as { jobId: string; projectId: string; threadId: string; messageId: string; selected: ModelSelection };
     agentRunManager.startJob({
       jobId: start.jobId,
@@ -231,8 +229,6 @@ export async function createProject(db: PlatformDatabase, request: Request) {
       model: start.selected.model,
       reasoningEffort: start.selected.reasoningEffort,
     });
-  } else {
-    wakeQueue(db);
   }
   if (autoTitleSeed) {
     const seed = autoTitleSeed as { id: string; title: string; selected: ModelSelection };
@@ -408,7 +404,7 @@ export async function addMessage(db: PlatformDatabase, request: Request, id: str
   if (turn.attachments.length > 0) {
     await persistTurnAttachments(id, payload.thread.id, turn.attachments, turn.storedAttachments);
   }
-  if (process.env.LC_SANDBOX_AGENT === "1" && startParams) {
+  if (process.env.LC_SANDBOX_AGENT !== "0" && startParams) {
     agentRunManager.startJob({
       jobId: startParams.jobId,
       projectId: startParams.projectId,
@@ -419,8 +415,6 @@ export async function addMessage(db: PlatformDatabase, request: Request, id: str
       model: startParams.selected.model,
       reasoningEffort: startParams.selected.reasoningEffort,
     });
-  } else {
-    wakeQueue(db);
   }
   return reply(payload);
 }

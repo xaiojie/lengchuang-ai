@@ -34,7 +34,7 @@ export function GET(request: Request, { params }: Context) {
     // If queued and sandbox agent is enabled, start immediately ONLY when the thread is idle
     // (never hijack or abort another active turn on the same thread).
     if (
-      process.env.LC_SANDBOX_AGENT === "1" &&
+      process.env.LC_SANDBOX_AGENT !== "0" &&
       row.status === "queued" &&
       !agentRunManager.isRunning(jobId) &&
       !agentRunManager.isThreadBusy(id, thread.id, jobId)

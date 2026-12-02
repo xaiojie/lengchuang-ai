@@ -1,4 +1,4 @@
-import catalog from "@/services/harness/models.json";
+import catalog from "@/lib/models-catalog.json";
 
 export type Provider = string;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";

@@ -1,10 +1,9 @@
 import { agentRunManager } from "@/lib/agent/run-manager";
+import { queueStart } from "@/lib/agent/queue-helpers";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { platformKey, projectHasKey, PROVIDER_LABELS } from "@/lib/platform/model-key";
 import type { Provider } from "@/lib/models";
-import { queueStart } from "@/lib/runner/eligibility";
-import { wakeQueue } from "@/lib/runner/gateway";
 
 type Context = { params: Promise<{ id: string }> };
 export function POST(request: Request, { params }: Context) {
@@ -18,6 +17,7 @@ export function POST(request: Request, { params }: Context) {
       jobId.length > 128
     )
       throw new ApiError(400, "请选择要继续或取消的任务。");
+    let resolvedThreadId = id;
     await db.transaction(async (tx) => {
       const { thread } = await requireThread(
         tx,
@@ -26,6 +26,7 @@ export function POST(request: Request, { params }: Context) {
         new URL(request.url).searchParams.get("thread") ?? undefined,
         true,
       );
+      resolvedThreadId = thread.id;
       const job = await tx
         .prepare(
           `SELECT status,provider,detail,created_at AS createdAt,started_at AS startedAt FROM jobs
@@ -75,8 +76,8 @@ export function POST(request: Request, { params }: Context) {
     if (action === "cancel") {
       agentRunManager.cancel(jobId);
     }
-    if (process.env.LC_SANDBOX_AGENT !== "1") {
-      wakeQueue(db);
+    if (action === "resume") {
+      void agentRunManager.drainNextQueued(id, resolvedThreadId);
     }
     return reply({ ok: true });
   });

@@ -17,7 +17,7 @@ import {
 import { buildSandboxSystemPrompt } from "./prompt";
 import { compactSnapshotForDb, isTerminalRun, reconcileSnapshot, type AgentRunSnapshot, type AgentStep } from "./types";
 
-import { queueStart } from "@/lib/runner/eligibility";
+import { queueStart } from "@/lib/agent/queue-helpers";
 
 const HEARTBEAT_MS = 15_000;
 const LOST_WORKER_MS = 90_000;
@@ -201,7 +201,7 @@ class AgentRunManager {
   }
 
   async recoverSandboxQueue() {
-    if (process.env.LC_SANDBOX_AGENT !== "1") return;
+    if (process.env.LC_SANDBOX_AGENT === "0") return;
     const cutoff = new Date(Date.now() - LOST_WORKER_MS).toISOString();
     const { results } = await getDb().prepare(
       `SELECT DISTINCT project_id AS projectId, COALESCE(thread_id,project_id) AS threadId FROM jobs
@@ -214,7 +214,7 @@ class AgentRunManager {
   }
 
   async drainNextQueued(projectId: string, threadId: string): Promise<boolean> {
-    if (process.env.LC_SANDBOX_AGENT !== "1") return false;
+    if (process.env.LC_SANDBOX_AGENT === "0") return false;
     if (this.isThreadBusy(projectId, threadId)) return false;
     const db = getDb();
     try {

@@ -113,8 +113,6 @@ export function ProjectTools({
   live,
   status,
   pending,
-  onHarness,
-  harnessReady,
   size,
   setSize,
   model,
@@ -143,8 +141,6 @@ export function ProjectTools({
   live: string | null;
   status: string;
   pending: boolean;
-  onHarness: () => Promise<void>;
-  harnessReady: boolean;
   size: string;
   setSize: (v: string) => void;
   model: ModelSelection;
@@ -559,12 +555,6 @@ export function ProjectTools({
             <div className="ws-inset">
               <h3>{status}</h3>
               <p>在工作台对话区发送需求、切换模型或取消任务。每轮调用的用量会显示在下方。</p>
-              {harnessReady && (
-                <><p>原生会话可查看消息和实时生成进度。</p>
-                  <button className="ws-outlined" disabled={busy} onClick={() => void action(onHarness)}>
-                    查看原生会话 <ExternalLink size={14} />
-                  </button></>
-              )}
             </div>
             <UsageRecords projectId={id} threadId={threadId} signedIn={signedIn}/>
           </div>
