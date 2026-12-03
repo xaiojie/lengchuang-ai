@@ -920,12 +920,26 @@ export async function streamChatCompletion(params: {
     throw new Error(`平台尚未配置 ${runtime?.name || params.provider} 模型密钥。`);
   }
 
-  const endpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
-  if (!endpoint) {
+  const rawEndpoint = runtime?.baseUrl || ENDPOINTS[params.provider];
+  if (!rawEndpoint) {
     throw new Error(`模型供应商 ${runtime?.name || params.provider} 未配置有效的 API 地址。`);
   }
 
-  if (runtime?.protocol === "anthropic_messages") {
+  const cleanBase = rawEndpoint.trim().replace(/\/+$/, "");
+  const isAnthropic = runtime?.protocol === "anthropic_messages";
+  const endpoint = isAnthropic
+    ? cleanBase.endsWith("/messages")
+      ? cleanBase
+      : /\/v\d+(?:[a-z0-9_-]*)?$/i.test(cleanBase)
+        ? `${cleanBase}/messages`
+        : `${cleanBase}/v1/messages`
+    : cleanBase.endsWith("/chat/completions") || cleanBase.endsWith("/responses")
+      ? cleanBase
+      : /\/v\d+(?:[a-z0-9_-]*)?$/i.test(cleanBase)
+        ? `${cleanBase}/chat/completions`
+        : `${cleanBase}/v1/chat/completions`;
+
+  if (isAnthropic) {
     return streamAnthropicCompletion({
       endpoint,
       apiKey: key,

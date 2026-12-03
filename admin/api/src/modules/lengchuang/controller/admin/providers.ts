@@ -12,7 +12,22 @@ function deriveProbeUrl(baseUrl: string): string {
   const clean = baseUrl.trim().replace(/\/+$/, '');
   if (clean.endsWith('/chat/completions')) return clean.slice(0, -'/chat/completions'.length) + '/models';
   if (clean.endsWith('/messages')) return clean.slice(0, -'/messages'.length) + '/models';
-  return clean + '/models';
+  if (clean.endsWith('/responses')) return clean.slice(0, -'/responses'.length) + '/models';
+  if (clean.endsWith('/models')) return clean;
+  if (/\/v\d+(?:[a-z0-9_-]*)?$/i.test(clean)) return clean + '/models';
+  return clean + '/v1/models';
+}
+
+function buildProbeHeaders(apiKey: string, protocol?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    Accept: 'application/json',
+  };
+  if (protocol === 'anthropic_messages') {
+    headers['x-api-key'] = apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+  }
+  return headers;
 }
 
 @CoolController()
@@ -141,7 +156,7 @@ export class AdminLengchuangProvidersController extends BaseController {
   async test(@Body('id') id: string) {
     const cleanId = String(id || '').trim();
     const row = await this.bizDb.first<any>(
-      'SELECT id, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey FROM ai_providers WHERE id = ?',
+      'SELECT id, protocol, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey FROM ai_providers WHERE id = ?',
       [cleanId]
     );
     if (!row) throw new CoolCommException('未找到该供应商');
@@ -153,7 +168,7 @@ export class AdminLengchuangProvidersController extends BaseController {
     const started = Date.now();
     try {
       const res = await fetch(probeUrl, {
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        headers: buildProbeHeaders(apiKey, row.protocol),
         redirect: 'manual',
         signal: AbortSignal.timeout(10_000),
       });
@@ -186,7 +201,7 @@ export class AdminLengchuangProvidersController extends BaseController {
     const cleanId = String(id || '').trim();
     const isImageMode = kind === 'image';
     const row = await this.bizDb.first<any>(
-      'SELECT id, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey FROM ai_providers WHERE id = ?',
+      'SELECT id, protocol, base_url AS baseUrl, encrypted_api_key AS encryptedApiKey FROM ai_providers WHERE id = ?',
       [cleanId]
     );
     if (!row) throw new CoolCommException('未找到该供应商');
@@ -198,15 +213,20 @@ export class AdminLengchuangProvidersController extends BaseController {
     let ids: string[] = [];
     try {
       const res = await fetch(probeUrl, {
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        headers: buildProbeHeaders(apiKey, row.protocol),
         redirect: 'manual',
         signal: AbortSignal.timeout(12_000),
       });
       const text = await res.text().catch(() => '');
       if (!res.ok) {
-        throw new CoolCommException(`上游返回 HTTP ${res.status}：${text.slice(0, 160)}`);
+        throw new CoolCommException(`上游返回 HTTP ${res.status}（${probeUrl}）：${text.slice(0, 160)}`);
       }
-      const parsed = JSON.parse(text);
+      let parsed: any;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new CoolCommException(`上游地址 ${probeUrl} 返回了非 JSON 内容（请检查 API 根地址是否需要带 /v1）`);
+      }
       if (Array.isArray(parsed?.data)) {
         ids = [...new Set<string>(parsed.data.map((m: any) => String(m?.id || '').trim()).filter(Boolean))];
       }
