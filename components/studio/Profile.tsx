@@ -11,6 +11,7 @@ import { api, errorText } from "@/lib/browser-api";
 import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, launchGroups, isLaunchProvider, type Provider } from "@/lib/models";
 import { PricingDialog, type PricingView } from "./PricingDialog";
+import { ProfileCreatorEarnings } from "./ProfileCreatorEarnings";
 import { ProfilePreferences } from "./ProfilePreferences";
 import { ProfileSshHosts } from "./ProfileSshHosts";
 import { AccountLink } from "./AccountDialog";
@@ -465,6 +466,8 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
               onUpdated={() => setWalletTick((v) => v + 1)}
             />
           )}
+
+          <ProfileCreatorEarnings />
 
           <div className="profile-settings">
             <details className="profile-panel profile-keys" id="keys" open={hash === "#keys" || Boolean(initialProvider)}>

@@ -22,7 +22,7 @@ import {
   type ChatMessageParam,
   type ChatToolDefinition,
 } from "./llm-client";
-import { buildSandboxSystemPrompt } from "./prompt";
+import { buildMiniProgramPromptAddon, buildSandboxSystemPrompt } from "./prompt";
 import { compactSnapshotForDb, isTerminalRun, reconcileSnapshot, type AgentRunSnapshot, type AgentStep } from "./types";
 
 import { queueStart } from "@/lib/agent/queue-helpers";
@@ -742,8 +742,18 @@ class AgentRunManager {
           : `\n\n[已开通受控 SSH 运维能力]\n当前账号已开通 SSH 运维权限，但尚未添加主机。若用户需要连接服务器，请引导用户前往「个人中心 → 外部 SSH 主机」加密添加主机后再使用 ssh_exec / ssh_upload_file，切勿让用户在对话中发送明文密码。${sshScopeNote}`
         : "";
 
+      const projectKindRow = await db
+        .prepare("SELECT COALESCE(app_kind, 'web') AS appKind FROM projects WHERE id = ? LIMIT 1")
+        .bind(params.projectId)
+        .first<{ appKind: string }>()
+        .catch(() => null);
+      const isMiniProgram = projectKindRow?.appKind === "miniprogram";
+
       const messages: ChatMessageParam[] = [
-        { role: "system", content: buildSandboxSystemPrompt() },
+        {
+          role: "system",
+          content: buildSandboxSystemPrompt() + (isMiniProgram ? buildMiniProgramPromptAddon() : ""),
+        },
         {
           role: "system",
           content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}`,

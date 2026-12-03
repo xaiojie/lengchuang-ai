@@ -15,11 +15,12 @@ export interface Project extends ModelSelection {
   id: string;
   ownerId: string;
   title: string;
+  appKind?: "web" | "miniprogram";
   updatedAt: string;
 }
 
 export const selectProject = `
-  SELECT p.id, p.owner_id AS ownerId, p.title, p.provider, p.model, p.reasoning_effort AS reasoningEffort, p.updated_at AS updatedAt
+  SELECT p.id, p.owner_id AS ownerId, p.title, COALESCE(p.app_kind, 'web') AS appKind, p.provider, p.model, p.reasoning_effort AS reasoningEffort, p.updated_at AS updatedAt
     FROM projects p WHERE p.id = ? AND p.owner_id IN (${accessibleOwners})`;
 
 export function missingProject(): ApiError {

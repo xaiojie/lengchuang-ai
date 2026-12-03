@@ -118,6 +118,7 @@ export function ProjectTools({
   model,
   signedIn,
   sandboxMode,
+  appKind = "web",
   sandboxPreviewUrl,
   onSandboxPreviewUrl,
   sandboxRefreshKey,
@@ -146,6 +147,7 @@ export function ProjectTools({
   model: ModelSelection;
   signedIn: boolean;
   sandboxMode?: boolean;
+  appKind?: "web" | "miniprogram";
   sandboxPreviewUrl?: string | null;
   onSandboxPreviewUrl?: (url: string | null) => void;
   sandboxRefreshKey?: number;
@@ -356,6 +358,7 @@ export function ProjectTools({
                 previewUrl={sandboxPreviewUrl ?? null}
                 onUrlChange={(url) => onSandboxPreviewUrl?.(url)}
                 refreshKey={sandboxRefreshKey}
+                appKind={appKind}
               />
             ) : visible ? (
               <AppFrame html={visible} storageKey={storageKey} backend={visibleBackend} />
@@ -432,6 +435,8 @@ export function ProjectTools({
             <SandboxPublishPane
               projectId={id}
               threadId={threadId}
+              projectTitle={title}
+              appKind={appKind}
               publication={data.publication}
               onPublished={load}
             />

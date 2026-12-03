@@ -25,6 +25,7 @@ import {
   Plus,
   Search,
   Server,
+  Smartphone,
   Sparkles,
   Square,
   Terminal,
@@ -58,6 +59,7 @@ import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, works
 import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
 import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
 import { WorkspaceCases } from "./WorkspaceCases";
+import { WorkspacePlaza } from "./WorkspacePlaza";
 import { WorkspaceBilling, type BillingTab } from "./WorkspaceBilling";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
@@ -131,13 +133,17 @@ export function Workspace({
   keyProvider,
   view = "new",
   billingTab = "credits",
+  plazaBuyProjectId,
+  plazaPurchasedProjectId,
 }: {
   projectId?: string;
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "images" | "chat" | "billing";
+  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "chat" | "billing";
   billingTab?: BillingTab;
+  plazaBuyProjectId?: string;
+  plazaPurchasedProjectId?: string;
 }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
@@ -162,6 +168,7 @@ export function Workspace({
   const [sending, setSending] = useState(false),
     [more, setMore] = useState(false),
     [showImport, setShowImport] = useState(false);
+  const [newAppKind, setNewAppKind] = useState<"web" | "miniprogram">("web");
   const [sandboxUrlState, setSandboxUrlState] = useState<{ scope: string; url: string | null }>({ scope: "", url: null });
   const [focusFileState, setFocusFileState] = useState<{ scope: string; path: string | null }>({ scope: "", path: null });
   const [tool, setTool] = useState<Tool | null>(null),
@@ -812,7 +819,10 @@ export function Workspace({
         requestId,
       };
       if (!projectId) {
-        const result = await api<{ project: ProjectSummary }>("/api/projects", data);
+        const result = await api<{ project: ProjectSummary }>("/api/projects", {
+          ...data,
+          appKind: newAppKind,
+        });
         setPrompt(""); setChoice(""); setPreviousRequest(""); setAttachments([]);
         const created: ProjectSummary = {
           ...result.project,
@@ -1276,6 +1286,12 @@ export function Workspace({
             onUsePrompt={handleUseCasePrompt}
             onQuickCreate={handleQuickCreateCase}
           />
+        ) : !projectId && view === "plaza" ? (
+          <WorkspacePlaza
+            initialBuyProjectId={plazaBuyProjectId}
+            initialPurchasedProjectId={plazaPurchasedProjectId}
+            signedIn={Boolean(user)}
+          />
         ) : !projectId && view === "chat" ? (
           <WorkspaceChat
             sessionId={chatId}
@@ -1417,7 +1433,28 @@ export function Workspace({
                 </span>
                 <BrandMark className="ws-welcome-mark" />
                 <h1>想做什么？说一句话就行</h1>
-                <p>描述使用场景与功能，AI 会自动命名项目并生成可交互、可发布的 Web 应用。</p>
+                <p>
+                  {newAppKind === "miniprogram"
+                    ? "描述小程序场景与功能，AI 会同时生成原生微信小程序工程（支持一键下载导入微信开发者工具）与实时手机仿真预览。"
+                    : "描述使用场景与功能，AI 会自动命名项目并生成可交互、可发布的 Web 全栈应用。"}
+                </p>
+                <div className="ws-appkind-switch" role="group" aria-label="应用形态选择">
+                  <button
+                    type="button"
+                    className={newAppKind === "web" ? "is-active" : ""}
+                    onClick={() => setNewAppKind("web")}
+                  >
+                    <Globe size={14} aria-hidden="true" /> Web 全栈应用
+                  </button>
+                  <button
+                    type="button"
+                    className={newAppKind === "miniprogram" ? "is-active" : ""}
+                    onClick={() => setNewAppKind("miniprogram")}
+                  >
+                    <Smartphone size={14} aria-hidden="true" /> 微信小程序
+                    <em>开发者工具直导</em>
+                  </button>
+                </div>
                 <div className="ws-suggestions">
                   {suggestions.map(({ icon: Icon, title, prompt: text }) => (
                     <button key={title} type="button" onClick={() => choose(text)}>
@@ -1560,6 +1597,7 @@ export function Workspace({
               setSize={setInputSize}
               model={model} signedIn={Boolean(user)}
               sandboxMode={isSandboxProject}
+              appKind={detail.project.appKind ?? "web"}
               sandboxPreviewUrl={effectiveSandboxUrl}
               onSandboxPreviewUrl={setSandboxPreviewUrl}
               sandboxRefreshKey={sandboxRefreshKey}

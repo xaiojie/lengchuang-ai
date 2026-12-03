@@ -31,6 +31,7 @@ interface Turn {
   requestId: string;
   selection?: ModelSelection;
   title?: string;
+  appKind?: "web" | "miniprogram";
 }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
@@ -60,8 +61,9 @@ async function persistTurnAttachments(
 }
 
 async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
-  const { prompt: rawPrompt, requestId, provider, model, reasoningEffort, title, attachments: rawAttachments } =
+  const { prompt: rawPrompt, requestId, provider, model, reasoningEffort, title, appKind: rawAppKind, attachments: rawAttachments } =
     await readObject(request, MAX_TURN_BODY_BYTES);
+  const appKind: "web" | "miniprogram" = rawAppKind === "miniprogram" ? "miniprogram" : "web";
   const validatedAtt = validateAttachments(rawAttachments);
   if (!validatedAtt.ok) throw new ApiError(400, validatedAtt.error);
   const attachments = validatedAtt.items;
@@ -86,7 +88,7 @@ async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
     customTitle = normalized;
   }
   if (provider === undefined && model === undefined && reasoningEffort === undefined) {
-    return { prompt, storedPrompt, attachments, storedAttachments, requestId, title: customTitle };
+    return { prompt, storedPrompt, attachments, storedAttachments, requestId, title: customTitle, appKind };
   }
   const config = await getCommercialConfig(db);
   const dynamicProvider = typeof provider === "string"
@@ -113,13 +115,22 @@ async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
     storedAttachments,
     requestId,
     title: customTitle,
+    appKind,
     selection: { provider, model, reasoningEffort: effort },
   };
 }
 
 function summary(project: Project) {
-  const { id, title, updatedAt, provider, model, reasoningEffort } = project;
-  return { id, title, updatedAt, provider, model, ...(reasoningEffort && { reasoningEffort }) };
+  const { id, title, updatedAt, provider, model, reasoningEffort, appKind } = project;
+  return {
+    id,
+    title,
+    appKind: appKind === "miniprogram" ? ("miniprogram" as const) : ("web" as const),
+    updatedAt,
+    provider,
+    model,
+    ...(reasoningEffort && { reasoningEffort }),
+  };
 }
 
 function matchesReplay(original: ModelSelection, selection?: ModelSelection) {
@@ -204,15 +215,16 @@ export async function createProject(db: PlatformDatabase, request: Request) {
     const id = crypto.randomUUID();
     const at = new Date(now).toISOString();
     const title = turn.title ?? deriveInitialTitle(turn.prompt);
-    await tx.prepare("INSERT INTO projects(id,owner_id,creation_request_id,title,provider,model,reasoning_effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
-      .bind(id, owner.id, turn.requestId, title, selected.provider, selected.model, selected.reasoningEffort ?? null, at, at).run();
+    const appKind = turn.appKind === "miniprogram" ? "miniprogram" : "web";
+    await tx.prepare("INSERT INTO projects(id,owner_id,creation_request_id,title,app_kind,provider,model,reasoning_effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .bind(id, owner.id, turn.requestId, title, appKind, selected.provider, selected.model, selected.reasoningEffort ?? null, at, at).run();
     await ensureDefaultThread(tx, id);
     const saved = await saveTurn(tx, id, id, turn, selected, at);
     if (!saved.queued) {
       sandboxStart = { jobId: saved.jobId, projectId: id, threadId: id, messageId: saved.messageId, selected };
     }
     if (!turn.title) autoTitleSeed = { id, title, selected };
-    return { id, title, updatedAt: at, ...selected };
+    return { id, title, appKind, updatedAt: at, ...selected };
   });
   if (turn.attachments.length > 0) {
     await persistTurnAttachments(project.id, project.id, turn.attachments, turn.storedAttachments);
@@ -240,9 +252,9 @@ export async function createProject(db: PlatformDatabase, request: Request) {
 export async function listProjects(db: PlatformDatabase, request: Request) {
   const token = await requestTokenHash(request);
   if (!token) return reply({ projects: [] });
-  const rows = await db.prepare(`SELECT id,title,updated_at AS updatedAt,provider,model,reasoning_effort AS reasoningEffort FROM projects
+  const rows = await db.prepare(`SELECT id,title,COALESCE(app_kind,'web') AS appKind,updated_at AS updatedAt,provider,model,reasoning_effort AS reasoningEffort FROM projects
     WHERE owner_id IN (${accessibleOwners}) ORDER BY updated_at DESC,seq DESC`).bind(token, Date.now()).all<
-      { id: string; title: string; updatedAt: string; provider: string; model: string; reasoningEffort: ReasoningEffort | null }
+      { id: string; title: string; appKind: "web" | "miniprogram"; updatedAt: string; provider: string; model: string; reasoningEffort: ReasoningEffort | null }
     >();
   if (!rows.results.length) return reply({ projects: [] });
   const ids = rows.results.map((project) => project.id);

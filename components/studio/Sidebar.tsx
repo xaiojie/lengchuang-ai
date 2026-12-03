@@ -35,13 +35,14 @@ import {
   PanelLeftOpen,
   Pencil,
   Plus,
+  Store,
   Sun,
   Trash2,
   Wallet,
 } from "lucide-react";
 
 export type ThreadSummary = { id: string; projectId: string; title: string; updatedAt: string };
-export type ProjectSummary = { id: string; title: string; updatedAt: string; threads?: ThreadSummary[] };
+export type ProjectSummary = { id: string; title: string; updatedAt: string; appKind?: "web" | "miniprogram"; threads?: ThreadSummary[] };
 export type Appearance = { theme: "light" | "system" | "dark"; color: "indigo" | "blue" | "green" | "violet" };
 const colors = [
   ["indigo", "品牌靛蓝"],
@@ -88,7 +89,7 @@ export function Sidebar({
   chatSessions?: ChatSessionItem[];
   id?: string;
   activeChatId?: string;
-  activeView?: "new" | "projects" | "profile" | "cases" | "images" | "chat" | "billing";
+  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "chat" | "billing";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -319,6 +320,9 @@ export function Sidebar({
           </button>
         </div>
         <nav className="ws-nav">
+          <Link href="/workspace?view=plaza" prefetch={false} title="应用广场" aria-current={activeView === "plaza" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Store /> <span>应用广场</span>
+          </Link>
           <Link href="/workspace?view=cases" prefetch={false} title="案例库" aria-current={activeView === "cases" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Grid2X2 /> <span>案例库</span>
           </Link>

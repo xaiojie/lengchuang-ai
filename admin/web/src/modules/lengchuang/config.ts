@@ -45,6 +45,11 @@ export default (): ModuleConfig => {
 				component: () => import('./views/credits.vue')
 			},
 			{
+				path: '/lengchuang/withdrawals',
+				meta: { label: '创作者提现管理' },
+				component: () => import('./views/withdrawals.vue')
+			},
+			{
 				path: '/lengchuang/accounts',
 				meta: { label: '账号与会员管理' },
 				component: () => import('./views/accounts.vue')
@@ -63,6 +68,11 @@ export default (): ModuleConfig => {
 				path: '/lengchuang/publications',
 				meta: { label: '公开作品' },
 				component: () => import('./views/publications.vue')
+			},
+			{
+				path: '/lengchuang/plaza',
+				meta: { label: '应用广场管理' },
+				component: () => import('./views/plaza.vue')
 			},
 			{
 				path: '/lengchuang/usage',

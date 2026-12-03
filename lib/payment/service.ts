@@ -2,6 +2,7 @@ import type { PlatformDatabase } from "@/db";
 import { BASE_PATH } from "@/lib/base-path";
 import { getCommercialConfig, normalizeTier, tierLabel, type DynamicPricingPlan, type MembershipTier } from "@/lib/platform/commercial-config";
 import { ApiError } from "@/lib/platform/http";
+import { getPlazaAppByProjectId, settleAppPurchaseTx } from "@/lib/platform/plaza";
 import { applyBenefitGrantTx, isCommercialSchemaMissing, type WalletRecord } from "@/lib/platform/wallet";
 import { AlipayProvider } from "./providers/alipay";
 import { generateOrderNo, RedemptionCodeProvider } from "./providers/redemption";
@@ -162,6 +163,139 @@ export async function createCheckoutOrder(
 }
 
 /**
+ * Creates a pending payment order for purchasing a paid App Plaza application.
+ * Paid funds go to the platform's merchant account; on settlement the same amount
+ * is credited to the creator's cash account (`creator_cash_accounts`).
+ */
+export async function createAppPurchaseOrder(
+  db: PlatformDatabase,
+  params: {
+    buyerAccountId: string;
+    projectId: string;
+    channel: PaymentChannel;
+    origin: string;
+    clientIp?: string;
+  },
+): Promise<{
+  orderNo: string;
+  channel: PaymentChannel;
+  status: PaymentOrderStatus;
+  amountFen: number;
+  planName: string;
+  mode: "instant" | "qrcode" | "redirect";
+  qrImageUrl?: string;
+  codeUrl?: string;
+  payUrl?: string;
+  expiresAt: string;
+}> {
+  const provider = getPaymentProvider(params.channel);
+  if (!provider || params.channel === "redemption") {
+    throw new ApiError(400, "请选择有效的在线支付方式（微信支付或支付宝）。");
+  }
+  if (!provider.isConfigured()) {
+    throw new ApiError(503, `${provider.displayName}商户参数尚未配置，请切换支付方式或联系管理员。`, {
+      code: "PAYMENT_CHANNEL_UNCONFIGURED",
+      channel: params.channel,
+    });
+  }
+
+  const app = await getPlazaAppByProjectId(db, params.projectId, params.buyerAccountId);
+  if (!app || app.status !== "listed") {
+    throw new ApiError(404, "该应用不存在或已从应用广场下架。");
+  }
+  if (app.priceFen <= 0) {
+    throw new ApiError(400, "该应用为免费应用，无需支付，可直接打开体验。");
+  }
+  if (app.isCreator) {
+    throw new ApiError(400, "这是你本人发布的应用，无需购买，可直接打开使用。");
+  }
+  if (app.purchased) {
+    throw new ApiError(409, "你已购买解锁过该应用，无需重复支付。");
+  }
+
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + 30 * 60_000).toISOString();
+  const orderNo = generateOrderNo("AP");
+  const cleanOrigin = params.origin.replace(/\/+$/, "");
+  const siteBase = BASE_PATH && !cleanOrigin.endsWith(BASE_PATH) ? `${cleanOrigin}${BASE_PATH}` : cleanOrigin;
+  const notifyUrl = `${siteBase}/api/billing/notify/${params.channel}`;
+  const planName = `应用解锁：${app.title}`;
+
+  const syntheticPlan: DynamicPricingPlan = {
+    id: `plaza_app:${app.projectId}`,
+    kind: "credit_pack",
+    tier: null,
+    name: planName,
+    description: "应用广场付费应用解锁",
+    badge: null,
+    priceFen: app.priceFen,
+    originalPriceFen: null,
+    durationDays: 0,
+    grantCredits: 0,
+    discountMultiplier: "1.0",
+    maxProjects: 0,
+    maxSandboxes: 0,
+    features: [],
+    isFeatured: false,
+    enabled: true,
+    sortOrder: 0,
+  };
+
+  const payment = await provider.createPayment({
+    orderNo,
+    accountId: params.buyerAccountId,
+    plan: syntheticPlan,
+    amountFen: app.priceFen,
+    notifyUrl,
+    returnUrl: `${siteBase}/workspace?view=plaza&purchased=${encodeURIComponent(app.projectId)}`,
+    clientIp: params.clientIp,
+    expiresAt,
+  });
+
+  const snapshot = {
+    kind: "app_purchase",
+    name: planName,
+    projectId: app.projectId,
+    appTitle: app.title,
+    creatorAccountId: app.accountId,
+    priceFen: app.priceFen,
+  };
+
+  await db
+    .prepare(
+      `INSERT INTO payment_orders
+        (order_no, trade_no, account_id, plan_id, plan_snapshot_json, amount_fen, paid_fen,
+         channel, status, paid_at, expires_at, raw_notify_json, created_at)
+       VALUES (?, NULL, ?, ?, ?, ?, 0, ?, 'pending', NULL, ?, NULL, ?)`,
+    )
+    .bind(
+      orderNo,
+      params.buyerAccountId,
+      syntheticPlan.id,
+      JSON.stringify(snapshot),
+      app.priceFen,
+      params.channel,
+      expiresAt,
+      createdAt,
+    )
+    .run();
+
+  return {
+    orderNo,
+    channel: params.channel,
+    status: "pending",
+    amountFen: app.priceFen,
+    planName,
+    mode: payment.mode,
+    qrImageUrl: payment.qrImageUrl,
+    codeUrl: payment.codeUrl,
+    payUrl: payment.payUrl,
+    expiresAt,
+  };
+}
+
+/**
  * Idempotently settles a paid order inside a single MySQL transaction with row-level FOR UPDATE lock.
  * Safe against duplicate webhook notifications or concurrent poll + webhook settlement.
  */
@@ -225,11 +359,29 @@ export async function settlePaidOrder(
       .bind(params.tradeNo || null, Math.trunc(params.paidFen), nowIso, params.rawNotifyJson, order.orderNo)
       .run();
 
-    let snapshot: Partial<DynamicPricingPlan> = {};
+    let snapshot: Omit<Partial<DynamicPricingPlan>, "kind"> & {
+      kind?: string;
+      projectId?: string;
+      appTitle?: string;
+      creatorAccountId?: string;
+    } = {};
     try {
-      snapshot = JSON.parse(order.planSnapshotJson) as Partial<DynamicPricingPlan>;
+      snapshot = JSON.parse(order.planSnapshotJson) as typeof snapshot;
     } catch {
       // ignore malformed snapshot
+    }
+
+    if (snapshot.kind === "app_purchase" && snapshot.projectId && snapshot.creatorAccountId) {
+      await settleAppPurchaseTx(tx, {
+        orderNo: order.orderNo,
+        buyerAccountId: order.accountId,
+        projectId: snapshot.projectId,
+        creatorAccountId: snapshot.creatorAccountId,
+        appTitle: snapshot.appTitle || snapshot.name || snapshot.projectId,
+        paidFen: Math.trunc(params.paidFen),
+        nowIso,
+      });
+      return { alreadyPaid: false, orderNo: order.orderNo };
     }
 
     const kind = snapshot.kind === "subscription" ? "subscription_grant" : "recharge";

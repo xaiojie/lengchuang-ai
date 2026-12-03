@@ -20,11 +20,13 @@ import {
   Save,
   Search,
   Smartphone,
+  Store,
   Terminal,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, errorText } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
+import type { PlazaAppItem, PlazaAppKind } from "@/lib/platform/plaza";
 import type { SandboxFileEntry, SandboxInfo } from "@/lib/sandbox/types";
 import { CodeHighlight, detectLanguage } from "./CodeHighlight";
 
@@ -34,6 +36,7 @@ export function SandboxPreviewPane({
   previewUrl,
   onUrlChange,
   refreshKey = 0,
+  appKind = "web",
 }: {
   projectId: string;
   threadId: string;
@@ -41,8 +44,12 @@ export function SandboxPreviewPane({
   onUrlChange: (url: string | null) => void;
   /** Incremented by the workspace whenever a run finishes, forcing the iframe to reload. */
   refreshKey?: number;
+  appKind?: PlazaAppKind;
 }) {
-  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [viewport, setViewport] = useState<"desktop" | "mobile">(appKind === "miniprogram" ? "mobile" : "desktop");
+  useEffect(() => {
+    if (appKind === "miniprogram") setViewport("mobile");
+  }, [appKind]);
   const [useProxy, setUseProxy] = useState(() => {
     if (typeof window === "undefined") return false;
     return !["localhost", "127.0.0.1"].includes(window.location.hostname);
@@ -614,11 +621,15 @@ export function SandboxTerminalPane({
 export function SandboxPublishPane({
   projectId,
   threadId,
+  projectTitle = "",
+  appKind = "web",
   publication,
   onPublished,
 }: {
   projectId: string;
   threadId: string;
+  projectTitle?: string;
+  appKind?: PlazaAppKind;
   publication: { versionId: string; publishedAt: string } | null;
   onPublished: () => Promise<unknown>;
 }) {
@@ -628,8 +639,55 @@ export function SandboxPublishPane({
   const [okMsg, setOkMsg] = useState("");
   const [buildLog, setBuildLog] = useState("");
 
-  const publicPath = `/p/${encodeURIComponent(projectId)}/`;
+  // App Plaza publishing & pricing state
+  const [plazaListing, setPlazaListing] = useState<PlazaAppItem | null>(null);
+  const [plazaCategories, setPlazaCategories] = useState<string[]>([
+    "效率工具",
+    "商业系统",
+    "品牌官网",
+    "互动创意",
+    "AI 应用",
+    "微信小程序",
+    "其他",
+  ]);
+  const [plazaTitle, setPlazaTitle] = useState(projectTitle);
+  const [plazaSummary, setPlazaSummary] = useState("");
+  const [plazaCategory, setPlazaCategory] = useState(appKind === "miniprogram" ? "微信小程序" : "效率工具");
+  const [plazaPriceMode, setPlazaPriceMode] = useState<"free" | "paid">("free");
+  const [plazaPriceYuan, setPlazaPriceYuan] = useState("9.90");
+  const [plazaSaving, setPlazaSaving] = useState(false);
+  const [plazaMsg, setPlazaMsg] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+
+  const publicPath = withBasePath(`/p/${encodeURIComponent(projectId)}/`);
   const exportUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`);
+  const exportMpUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}&format=miniprogram`);
+
+  useEffect(() => {
+    let active = true;
+    api<{ listing: PlazaAppItem | null; categories?: string[] }>(`/api/plaza/${encodeURIComponent(projectId)}`)
+      .then((res) => {
+        if (!active) return;
+        if (Array.isArray(res.categories) && res.categories.length) setPlazaCategories(res.categories);
+        setPlazaListing(res.listing);
+        if (res.listing) {
+          setPlazaTitle(res.listing.title);
+          setPlazaSummary(res.listing.summary || "");
+          setPlazaCategory(res.listing.category || (appKind === "miniprogram" ? "微信小程序" : "效率工具"));
+          if (res.listing.priceFen > 0) {
+            setPlazaPriceMode("paid");
+            setPlazaPriceYuan((res.listing.priceFen / 100).toFixed(2));
+          } else {
+            setPlazaPriceMode("free");
+          }
+        } else if (projectTitle) {
+          setPlazaTitle(projectTitle);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [projectId, projectTitle, appKind]);
 
   async function handlePublish() {
     if (busy) return;
@@ -644,11 +702,39 @@ export function SandboxPublishPane({
       );
       if (res.buildOutput) setBuildLog(res.buildOutput);
       await onPublished();
-      setOkMsg("全栈生产构建完成，应用已发布上线！");
+      setOkMsg("全栈生产构建完成，应用已发布上线！现在可以继续配置上架到「应用广场」。");
     } catch (e) {
       setErr(errorText(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handlePlazaSave(listed: boolean) {
+    if (plazaSaving) return;
+    setPlazaSaving(true);
+    setPlazaMsg(null);
+    try {
+      const priceYuan = plazaPriceMode === "paid" ? Number(plazaPriceYuan) : 0;
+      const res = await api<{ listing: PlazaAppItem }>(`/api/plaza/${encodeURIComponent(projectId)}`, {
+        listed,
+        title: plazaTitle.trim() || projectTitle || "未命名应用",
+        summary: plazaSummary.trim(),
+        category: plazaCategory,
+        priceYuan,
+        appKind,
+      });
+      setPlazaListing(res.listing);
+      setPlazaMsg({
+        kind: "success",
+        text: listed
+          ? `已上架到应用广场（${res.listing.priceFen > 0 ? `定价 ¥${(res.listing.priceFen / 100).toFixed(2)}` : "免费体验"}）！`
+          : "已从应用广场下架，线上链接仍可正常访问。",
+      });
+    } catch (e) {
+      setPlazaMsg({ kind: "error", text: errorText(e) });
+    } finally {
+      setPlazaSaving(false);
     }
   }
 
@@ -664,13 +750,32 @@ export function SandboxPublishPane({
 
   return (
     <div className="ws-pane">
-      <h2>全栈一键发布</h2>
+      <h2>{appKind === "miniprogram" ? "微信小程序发布与导出" : "全栈一键发布"}</h2>
       <p>
-        标准 React + Express + SQLite 全栈托管。发布时自动执行 <code>tsc + vite build</code> 生产构建并启动独立轻量生产容器，重新发布会自动保留线上 SQLite 业务数据。
+        {appKind === "miniprogram"
+          ? "支持下载原生微信小程序源码包（解压后可直接导入微信开发者工具调试与上传提审），同时支持一键发布在线仿真体验版并上架到应用广场。"
+          : <>标准 React + Express + SQLite 全栈托管。发布时自动执行 <code>tsc + vite build</code> 生产构建并启动独立轻量生产容器，重新发布会自动保留线上 SQLite 业务数据。</>}
       </p>
 
       {err && <p className="ws-error" role="alert">{err}</p>}
       {okMsg && <p className="ws-success" role="status">{okMsg}</p>}
+
+      {appKind === "miniprogram" && (
+        <>
+          <h4>微信小程序源码包（微信开发者工具直导）</h4>
+          <div className="ws-inset">
+            <p style={{ marginBottom: 10 }}>
+              下载的压缩包根目录即包含 <code>project.config.json</code>、<code>app.json</code> 与 <code>pages/</code>，解压后在微信开发者工具中点击「导入项目」选择该文件夹即可真机预览与提审。
+            </p>
+            <div className="ws-buttons">
+              <a className="ws-primary" href={exportMpUrl} download>
+                <Smartphone size={14} />
+                下载微信小程序源码包 (.zip)
+              </a>
+            </div>
+          </div>
+        </>
+      )}
 
       <h4>线上状态</h4>
       <div className="ws-inset">
@@ -715,6 +820,112 @@ export function SandboxPublishPane({
             <pre className="sbx-terminal-pre" style={{ marginTop: 6 }}>{buildLog}</pre>
           </details>
         )}
+      </div>
+
+      <h4>
+        <Store size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
+        发布到应用广场（支持免费 / 付费变现）
+      </h4>
+      <div className="ws-inset ws-plaza-publish-box">
+        <p style={{ marginBottom: 10 }}>
+          将已发布的应用展示在平台「应用广场」，支持自由定价。买家付款实时全额记入您的创作者资金账户，累计满 ¥100 可申请提现（提现收取 20% 平台服务费，人工打款）。
+        </p>
+        {plazaListing && (
+          <div className="ws-plaza-status-line">
+            <span>
+              当前广场状态：
+              <strong>
+                {plazaListing.status === "listed"
+                  ? "已上架展示"
+                  : plazaListing.status === "removed"
+                    ? "管理员已下架"
+                    : "未上架"}
+              </strong>
+              {plazaListing.status === "listed" &&
+                ` · ${plazaListing.priceFen > 0 ? `定价 ¥${(plazaListing.priceFen / 100).toFixed(2)}` : "免费"} · 已售 ${plazaListing.purchaseCount} 单`}
+            </span>
+          </div>
+        )}
+        <div className="ws-plaza-form">
+          <label>
+            <span>应用名称</span>
+            <input
+              type="text"
+              maxLength={120}
+              value={plazaTitle}
+              onChange={(e) => setPlazaTitle(e.target.value)}
+              placeholder="输入展示在应用广场的名称"
+            />
+          </label>
+          <div className="ws-plaza-form-row">
+            <label>
+              <span>应用分类</span>
+              <select value={plazaCategory} onChange={(e) => setPlazaCategory(e.target.value)}>
+                {plazaCategories.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>收费模式</span>
+              <select value={plazaPriceMode} onChange={(e) => setPlazaPriceMode(e.target.value as "free" | "paid")}>
+                <option value="free">免费开放</option>
+                <option value="paid">付费解锁</option>
+              </select>
+            </label>
+            {plazaPriceMode === "paid" && (
+              <label>
+                <span>使用价格（元）</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.10"
+                  max="99999"
+                  value={plazaPriceYuan}
+                  onChange={(e) => setPlazaPriceYuan(e.target.value)}
+                  placeholder="如 9.90"
+                />
+              </label>
+            )}
+          </div>
+          <label>
+            <span>应用简介（展示在应用广场卡片中）</span>
+            <textarea
+              rows={2}
+              maxLength={600}
+              value={plazaSummary}
+              onChange={(e) => setPlazaSummary(e.target.value)}
+              placeholder="一句话介绍你的应用能帮用户解决什么问题…"
+            />
+          </label>
+          {plazaMsg && (
+            <p className={plazaMsg.kind === "error" ? "ws-error" : "ws-success"} role={plazaMsg.kind === "error" ? "alert" : "status"}>
+              {plazaMsg.text}
+            </p>
+          )}
+          <div className="ws-buttons">
+            <button
+              type="button"
+              className="ws-primary"
+              disabled={plazaSaving || !publication}
+              title={!publication ? "请先点击上方「一键构建并发布上线」" : undefined}
+              onClick={() => void handlePlazaSave(true)}
+            >
+              <Store size={14} />
+              {plazaSaving ? "保存中…" : plazaListing?.status === "listed" ? "更新应用广场信息" : "上架到应用广场"}
+            </button>
+            {plazaListing?.status === "listed" && (
+              <button
+                type="button"
+                className="ws-outlined"
+                disabled={plazaSaving}
+                onClick={() => void handlePlazaSave(false)}
+              >
+                从广场下架
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

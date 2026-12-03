@@ -1,5 +1,7 @@
 import { getDb } from "@/db";
 import { withBasePath } from "@/lib/base-path";
+import { accountInfo } from "@/lib/platform/model-key";
+import { checkPublishedAppAccess } from "@/lib/platform/plaza";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { proxyToContainer } from "@/lib/sandbox/proxy";
 
@@ -9,7 +11,8 @@ type Context = { params: Promise<{ id: string; path: string[] }> };
 
 async function handlePublishedSubpath(request: Request, { params }: Context) {
   const { id, path } = await params;
-  const page = await getDb()
+  const db = getDb();
+  const page = await db
     .prepare(
       `SELECT b.runtime, b.bundle_json AS bundleJson
          FROM publications p
@@ -24,6 +27,15 @@ async function handlePublishedSubpath(request: Request, { params }: Context) {
       status: 404,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
     });
+  }
+
+  const viewer = await accountInfo(db, request).catch(() => null);
+  const access = await checkPublishedAppAccess(db, id, viewer?.id ?? null);
+  if (!access.allowed) {
+    return Response.json(
+      { error: "该应用为付费应用，请先在应用广场购买解锁后再访问。", code: "APP_PAYMENT_REQUIRED" },
+      { status: 402, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   let seedFiles: Record<string, string> | undefined;

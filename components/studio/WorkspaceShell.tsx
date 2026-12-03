@@ -26,6 +26,7 @@ export function WorkspaceShell() {
     rawView === "profile" ||
     rawView === "projects" ||
     rawView === "cases" ||
+    rawView === "plaza" ||
     rawView === "images" ||
     rawView === "chat" ||
     rawView === "billing"
@@ -39,6 +40,8 @@ export function WorkspaceShell() {
   const chatId = search.get("chatId") ?? undefined;
   const rawProvider = search.get("provider") ?? undefined;
   const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
+  const plazaBuyProjectId = search.get("buy") ?? undefined;
+  const plazaPurchasedProjectId = search.get("purchased") ?? undefined;
   return (
     <Workspace
       projectId={projectId}
@@ -47,6 +50,8 @@ export function WorkspaceShell() {
       billingTab={billingTab}
       chatId={chatId}
       keyProvider={keyProvider}
+      plazaBuyProjectId={plazaBuyProjectId}
+      plazaPurchasedProjectId={plazaPurchasedProjectId}
     />
   );
 }
