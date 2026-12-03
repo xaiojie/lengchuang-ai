@@ -179,7 +179,7 @@ export function POST(request: Request) {
                   inputTokens: turn.usage.inputTokens ?? 0,
                   outputTokens: turn.usage.outputTokens ?? 0,
                   cacheReadTokens: turn.usage.cacheReadTokens ?? 0,
-                  cacheWriteTokens: 0,
+                  cacheWriteTokens: turn.usage.cacheWriteTokens ?? 0,
                 },
                 true,
                 rateInfo.creditsPerYuan,

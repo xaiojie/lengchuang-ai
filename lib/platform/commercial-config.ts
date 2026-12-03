@@ -732,6 +732,11 @@ export async function resolveDynamicRateCard(
       ? model.billingMultiplier
       : config.settings.globalBillingMultiplier;
     const effectiveMultiplier = multiplyRates(modelMultiplier, memberDiscount);
+    const providerCfg = config.providers.find((item) => item.id === providerId);
+    const cacheWriteCny =
+      providerCfg?.protocol === "anthropic_messages"
+        ? multiplyRates(model.officialInputCny, "1.25")
+        : model.officialInputCny;
     const card: RateCard = {
       currency: "CNY",
       perTokens: 1000000,
@@ -739,7 +744,7 @@ export async function resolveDynamicRateCard(
       input: model.officialInputCny,
       output: model.officialOutputCny,
       cacheRead: model.officialCacheReadCny,
-      cacheWrite: model.officialInputCny,
+      cacheWrite: cacheWriteCny,
       multiplier: effectiveMultiplier,
     };
     return {

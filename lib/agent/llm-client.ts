@@ -186,6 +186,7 @@ export interface StreamTurnUsage {
   inputTokens: number | null;
   outputTokens: number | null;
   cacheReadTokens: number | null;
+  cacheWriteTokens?: number | null;
 }
 
 export interface StreamTurnResult {
@@ -305,6 +306,7 @@ function buildAnthropicPayload(params: {
   reasoningEffort?: ReasoningEffort | null;
   useThinking: boolean;
   allowMultimodal: boolean;
+  usePromptCache: boolean;
 }): Record<string, unknown> {
   const systemParts: string[] = [];
   const rawTurns: Array<{ role: "user" | "assistant"; content: Array<Record<string, unknown>> }> = [];
@@ -383,21 +385,66 @@ function buildAnthropicPayload(params: {
     }
   }
 
+  const EPHEMERAL_CACHE = { type: "ephemeral" as const };
+  let remainingCacheBreakpoints = params.usePromptCache ? 4 : 0;
+
+  let toolsPayload: Array<Record<string, unknown>> | undefined;
+  if (params.tools && params.tools.length > 0) {
+    toolsPayload = params.tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      input_schema: t.function.parameters,
+    }));
+    if (remainingCacheBreakpoints > 0) {
+      toolsPayload[toolsPayload.length - 1].cache_control = EPHEMERAL_CACHE;
+      remainingCacheBreakpoints--;
+    }
+  }
+
+  let systemPayload: string | Array<Record<string, unknown>> | undefined;
+  if (systemParts.length) {
+    if (remainingCacheBreakpoints > 0) {
+      systemPayload = systemParts.map((text, idx) =>
+        idx === systemParts.length - 1
+          ? { type: "text", text, cache_control: EPHEMERAL_CACHE }
+          : { type: "text", text },
+      );
+      remainingCacheBreakpoints--;
+    } else {
+      systemPayload = systemParts.join("\n\n");
+    }
+  }
+
+  // Place up to 2 rolling cache breakpoints on the latest user turns so multi-step tool loops
+  // reuse cached conversation prefix (tools + system + prior turns) at 1/10th read cost.
+  if (remainingCacheBreakpoints > 0 && merged.length > 0) {
+    const userTurnIndices: number[] = [];
+    for (let i = merged.length - 1; i >= 0 && userTurnIndices.length < Math.min(2, remainingCacheBreakpoints); i--) {
+      if (merged[i].role === "user" && merged[i].content.length > 0) {
+        userTurnIndices.push(i);
+      }
+    }
+    for (const turnIdx of userTurnIndices) {
+      const blocks = merged[turnIdx].content;
+      const lastBlock = blocks[blocks.length - 1];
+      if (lastBlock && typeof lastBlock === "object") {
+        lastBlock.cache_control = EPHEMERAL_CACHE;
+        remainingCacheBreakpoints--;
+      }
+    }
+  }
+
   const body: Record<string, unknown> = {
     model: params.model,
     max_tokens: params.maxTokens,
     stream: true,
     messages: merged,
   };
-  if (systemParts.length) {
-    body.system = systemParts.join("\n\n");
+  if (systemPayload) {
+    body.system = systemPayload;
   }
-  if (params.tools && params.tools.length > 0) {
-    body.tools = params.tools.map((t) => ({
-      name: t.function.name,
-      description: t.function.description,
-      input_schema: t.function.parameters,
-    }));
+  if (toolsPayload) {
+    body.tools = toolsPayload;
   }
   if (params.useThinking && params.reasoningEffort && params.reasoningEffort !== "none") {
     const budget =
@@ -477,6 +524,7 @@ async function streamAnthropicCompletion(params: {
   let maxTokenIdx = 0;
   let useThinking = Boolean(params.reasoningEffort && params.reasoningEffort !== "none");
   let allowMultimodal = hasMultimodalContent(params.messages);
+  let usePromptCache = true;
   let res!: Response;
   const MAX_RETRIES = 5;
 
@@ -490,6 +538,7 @@ async function streamAnthropicCompletion(params: {
       reasoningEffort: params.reasoningEffort,
       useThinking,
       allowMultimodal,
+      usePromptCache,
     });
     res = await fetch(params.endpoint, {
       method: "POST",
@@ -506,6 +555,10 @@ async function streamAnthropicCompletion(params: {
 
     if ((res.status === 400 || res.status === 422) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
+      if (usePromptCache && /cache_control|ephemeral|prompt.?cach/i.test(errBody)) {
+        usePromptCache = false;
+        continue;
+      }
       if (allowMultimodal && /image|vision|media_type|multimodal/i.test(errBody)) {
         allowMultimodal = false;
         continue;
@@ -540,24 +593,55 @@ async function streamAnthropicCompletion(params: {
   let content = "";
   let reasoning = "";
   let finishReason: string | null = null;
-  const usage: StreamTurnUsage = { inputTokens: null, outputTokens: null, cacheReadTokens: null };
+  let rawInputTokens: number | null = null;
+  const usage: StreamTurnUsage = {
+    inputTokens: null,
+    outputTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+  };
+  const syncAnthropicTotalInput = () => {
+    if (rawInputTokens !== null || usage.cacheReadTokens !== null || usage.cacheWriteTokens !== null) {
+      usage.inputTokens =
+        (rawInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    }
+  };
   const toolBlocks = new Map<number, ToolCallItem>();
 
   await readSseStream(res.body, (parsed) => {
     const evtType = String(parsed.type || "");
     if (evtType === "message_start") {
-      const msg = parsed.message as { usage?: { input_tokens?: number; cache_read_input_tokens?: number } } | undefined;
-      if (typeof msg?.usage?.input_tokens === "number") usage.inputTokens = msg.usage.input_tokens;
+      const msg = parsed.message as {
+        usage?: {
+          input_tokens?: number;
+          cache_read_input_tokens?: number;
+          cache_creation_input_tokens?: number;
+        };
+      } | undefined;
+      if (typeof msg?.usage?.input_tokens === "number") rawInputTokens = msg.usage.input_tokens;
       if (typeof msg?.usage?.cache_read_input_tokens === "number") {
         usage.cacheReadTokens = msg.usage.cache_read_input_tokens;
       }
+      if (typeof msg?.usage?.cache_creation_input_tokens === "number") {
+        usage.cacheWriteTokens = msg.usage.cache_creation_input_tokens;
+      }
+      syncAnthropicTotalInput();
     } else if (evtType === "message_delta") {
       const delta = parsed.delta as { stop_reason?: string } | undefined;
       if (delta?.stop_reason) {
         finishReason = delta.stop_reason === "max_tokens" ? "length" : delta.stop_reason;
       }
-      const u = parsed.usage as { output_tokens?: number } | undefined;
+      const u = parsed.usage as {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      } | undefined;
+      if (typeof u?.input_tokens === "number") rawInputTokens = u.input_tokens;
+      if (typeof u?.cache_read_input_tokens === "number") usage.cacheReadTokens = u.cache_read_input_tokens;
+      if (typeof u?.cache_creation_input_tokens === "number") usage.cacheWriteTokens = u.cache_creation_input_tokens;
       if (typeof u?.output_tokens === "number") usage.outputTokens = u.output_tokens;
+      syncAnthropicTotalInput();
     } else if (evtType === "content_block_start") {
       const blockIdx = typeof parsed.index === "number" ? parsed.index : toolBlocks.size;
       const block = parsed.content_block as { type?: string; id?: string; name?: string } | undefined;

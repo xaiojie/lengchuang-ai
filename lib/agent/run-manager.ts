@@ -951,14 +951,14 @@ class AgentRunManager {
           inputTokens: turnResult.usage.inputTokens,
           outputTokens: turnResult.usage.outputTokens,
           cacheReadTokens: turnResult.usage.cacheReadTokens,
-          cacheWriteTokens: null,
+          cacheWriteTokens: turnResult.usage.cacheWriteTokens ?? null,
         };
         const breakdown = priceUsageBreakdown(rates, measured, true, pricing.creditsPerYuan);
         try {
           await db
             .prepare(
               `UPDATE model_usage
-                  SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
+                  SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?, cache_write_tokens=?,
                       upstream_status=?, pricing_state=?, cost_cny=?,
                       official_cost_cny=?, billed_cost_cny=?, billed_credits=?, billing_multiplier=?
                 WHERE id=?`,
@@ -967,6 +967,7 @@ class AgentRunManager {
               measured.inputTokens,
               measured.outputTokens,
               measured.cacheReadTokens,
+              measured.cacheWriteTokens,
               turnResult.upstreamStatus,
               breakdown.state,
               breakdown.billedCostCny,
@@ -982,7 +983,7 @@ class AgentRunManager {
             await db
               .prepare(
                 `UPDATE model_usage
-                    SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?,
+                    SET status='success', input_tokens=?, output_tokens=?, cache_read_tokens=?, cache_write_tokens=?,
                         upstream_status=?, pricing_state=?, cost_cny=?
                   WHERE id=?`,
               )
@@ -990,6 +991,7 @@ class AgentRunManager {
                 measured.inputTokens,
                 measured.outputTokens,
                 measured.cacheReadTokens,
+                measured.cacheWriteTokens,
                 turnResult.upstreamStatus,
                 breakdown.state,
                 breakdown.billedCostCny,
