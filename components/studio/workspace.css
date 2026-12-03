@@ -3058,3 +3058,242 @@
     padding: 10px 14px 10px 48px;
   }
 }
+
+/* === Composer "+" Popover & SSH Host Quick Selector === */
+.ws-plus-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.ws-plus.is-active {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+  background: color-mix(in srgb, var(--w-accent) 12%, transparent);
+}
+.ws-plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  z-index: 40;
+  width: 300px;
+  max-width: min(300px, calc(100vw - 32px));
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  display: grid;
+  gap: 6px;
+}
+.ws-plus-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--w-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.ws-plus-menu-item:hover {
+  background: var(--w-soft);
+}
+.ws-plus-menu-item > span {
+  display: grid;
+  gap: 1px;
+}
+.ws-plus-menu-item strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws-plus-menu-item small {
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+.ws-plus-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  border-top: 1px solid var(--w-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--w-muted);
+}
+.ws-plus-menu-head:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.ws-plus-menu-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ws-plus-menu-link {
+  border: 0;
+  background: transparent;
+  color: var(--w-accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.ws-plus-menu-link:hover {
+  text-decoration: underline;
+}
+.ws-plus-menu-hosts {
+  display: grid;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.ws-plus-menu-host {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--w-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.ws-plus-menu-host:hover {
+  background: var(--w-soft);
+}
+.ws-plus-menu-host.is-selected {
+  border-color: color-mix(in srgb, var(--w-accent) 45%, var(--w-line));
+  background: color-mix(in srgb, var(--w-accent) 10%, var(--w-card));
+}
+.ws-plus-menu-host-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.ws-plus-menu-host-info strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-plus-menu-host-info small {
+  font-size: 11px;
+  color: var(--w-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-plus-menu-check {
+  flex: none;
+  color: var(--w-accent);
+}
+.ws-plus-menu-empty {
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px dashed var(--w-line);
+  border-radius: 10px;
+  background: var(--w-soft);
+  color: var(--w-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-plus-menu-empty:hover {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+}
+.ws-ssh-bar {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--w-accent) 30%, var(--w-line));
+  background: color-mix(in srgb, var(--w-accent) 7%, var(--w-soft));
+}
+.ws-ssh-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-ssh-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--w-ink);
+  min-width: 0;
+}
+.ws-ssh-chip svg {
+  flex: none;
+  color: var(--w-accent);
+}
+.ws-ssh-chip strong {
+  font-weight: 600;
+}
+.ws-ssh-chip small {
+  color: var(--w-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+.ws-ssh-chip-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ws-ssh-chip-btn:hover {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+}
+.ws-ssh-chip-close {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--w-muted);
+  cursor: pointer;
+  padding: 0;
+}
+.ws-ssh-chip-close:hover {
+  background: color-mix(in srgb, var(--w-ink) 10%, transparent);
+  color: var(--w-ink);
+}
+.ws-ssh-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-ssh-prompt-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-ink);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.ws-ssh-prompt-pill:hover:not(:disabled) {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+  background: color-mix(in srgb, var(--w-accent) 8%, var(--w-card));
+}
+.ws-ssh-prompt-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

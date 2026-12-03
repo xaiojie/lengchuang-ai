@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowRight,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -23,8 +24,10 @@ import {
   Pencil,
   Plus,
   Search,
+  Server,
   Sparkles,
   Square,
+  Terminal,
   Trash2,
   Users,
   X,
@@ -64,11 +67,31 @@ import { ProfilePage } from "./Profile";
 import { ImportSource } from "./ImportSource";
 import { AccountLink } from "./AccountDialog";
 import type { MembershipTier } from "@/components/MembershipBadge";
+import type { SshHostSummary } from "@/lib/platform/ssh-hosts";
 import { PricingDialog, type PricingView } from "./PricingDialog";
 import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
 import "./workspace-activity.css";
+
+const SSH_QUICK_PROMPTS: Array<{ label: string; text: string }> = [
+  {
+    label: "查看服务器状态",
+    text: "请通过 SSH 连接该主机，检查系统负载、内存、磁盘空间以及当前运行的服务/容器状态。",
+  },
+  {
+    label: "部署当前项目",
+    text: "请先在沙箱构建当前项目，再通过 SSH 上传并部署到该主机（部署前先检查目标目录和端口占用，不要影响无关服务）。",
+  },
+  {
+    label: "排查服务日志",
+    text: "请通过 SSH 登录该主机，查看最近的服务运行日志与报错信息，并总结排查结果与修复建议。",
+  },
+  {
+    label: "只读环境巡检",
+    text: "请通过 SSH 登录该主机（仅执行只读检查命令，不做修改），帮我梳理当前 Nginx、Docker 和端口监听情况。",
+  },
+];
 
 type User = { email: string; membershipTier?: MembershipTier };
 const suggestions = [
@@ -176,8 +199,61 @@ export function Workspace({
     scope: "",
     items: [],
   });
+  const [sshState, setSshState] = useState<{ loaded: boolean; enabled: boolean; hosts: SshHostSummary[] }>({
+    loaded: false,
+    enabled: false,
+    hosts: [],
+  });
+  const [selectedSshState, setSelectedSshState] = useState<{ scope: string; hostId: string | null }>({
+    scope: "",
+    hostId: null,
+  });
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const selectedSshHost = useMemo(() => {
+    if (selectedSshState.scope !== scope || !selectedSshState.hostId) return null;
+    return sshState.hosts.find((h) => h.id === selectedSshState.hostId) ?? null;
+  }, [selectedSshState, scope, sshState.hosts]);
+  const setSelectedSshHostId = useCallback(
+    (hostId: string | null) => {
+      setSelectedSshState({ scope, hostId });
+    },
+    [scope],
+  );
+  const refreshSshHosts = useCallback(async () => {
+    try {
+      const res = await api<{ enabled: boolean; hosts: SshHostSummary[] }>("/api/account/ssh-hosts");
+      setSshState({ loaded: true, enabled: Boolean(res.enabled), hosts: res.hosts || [] });
+    } catch {
+      setSshState((prev) => ({ ...prev, loaded: true }));
+    }
+  }, []);
+  useEffect(() => {
+    if (!user?.email) {
+      setSshState({ loaded: true, enabled: false, hosts: [] });
+      return;
+    }
+    void refreshSshHosts();
+  }, [user?.email, view, refreshSshHosts]);
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: globalThis.KeyboardEvent) {
+      if (e.key === "Escape") setPlusMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [plusMenuOpen]);
   const attachments = useMemo(
     () => (attachmentsState.scope === scope ? attachmentsState.items : []),
     [attachmentsState, scope],
@@ -716,7 +792,11 @@ export function Workspace({
     setSending(true);
     setSendError("");
     const attFingerprint = attachments.map((a) => `${a.name}:${a.size}:${a.kind}`).join(",");
-    const identity = JSON.stringify([prompt, attFingerprint, model.provider, model.model, model.reasoningEffort]);
+    const sshPrefix = selectedSshHost
+      ? `[指定 SSH 主机：${selectedSshHost.name} (${selectedSshHost.username}@${selectedSshHost.host}:${selectedSshHost.port}，host_id=${selectedSshHost.id})]\n`
+      : "";
+    const finalPrompt = sshPrefix ? `${sshPrefix}${prompt.trim()}` : prompt;
+    const identity = JSON.stringify([finalPrompt, attFingerprint, model.provider, model.model, model.reasoningEffort]);
     const remembered = previousRequest.indexOf("\n");
     const requestId = remembered > 0 && previousRequest.slice(remembered + 1) === identity
       ? previousRequest.slice(0, remembered) : crypto.randomUUID();
@@ -724,7 +804,7 @@ export function Workspace({
     setPreviousRequest(requestId + "\n" + identity);
     try {
       const data = {
-        prompt,
+        prompt: finalPrompt,
         ...(attachments.length > 0 ? { attachments } : {}),
         provider: model.provider,
         model: model.model,
@@ -803,6 +883,52 @@ export function Workspace({
           e.currentTarget.value = "";
         }}
       />
+      {selectedSshHost && (
+        <div className="ws-ssh-bar" aria-label="已选 SSH 主机与快捷提示词">
+          <div className="ws-ssh-chip-row">
+            <span className="ws-ssh-chip">
+              <Terminal size={13} aria-hidden="true" />
+              <strong>{selectedSshHost.name}</strong>
+              <small>{selectedSshHost.username}@{selectedSshHost.host}:{selectedSshHost.port}</small>
+            </span>
+            <button
+              type="button"
+              className="ws-ssh-chip-btn"
+              onClick={() => {
+                setPlusMenuOpen(true);
+                void refreshSshHosts();
+              }}
+            >
+              切换主机
+            </button>
+            <button
+              type="button"
+              className="ws-ssh-chip-close"
+              aria-label="取消指定 SSH 主机"
+              onClick={() => setSelectedSshHostId(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div className="ws-ssh-prompts" role="group" aria-label="SSH 快捷提示词">
+            {SSH_QUICK_PROMPTS.map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                className="ws-ssh-prompt-pill"
+                disabled={sending}
+                onClick={() => {
+                  setPrompt(prompt.trim() ? `${prompt.trim()}\n${tpl.text}` : tpl.text);
+                  setSendError("");
+                  requestAnimationFrame(() => field.current?.focus());
+                }}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="ws-attach-tray" aria-label="已选附件">
           {attachments.map((att, idx) => (
@@ -853,7 +979,101 @@ export function Workspace({
       )}
       <div className="ws-composer-bar">
         <div className="ws-composer-left">
-          {!projectId ? (
+          {sshState.enabled ? (
+            <div className="ws-plus-wrap" ref={plusMenuRef}>
+              <button
+                className={"ws-plus" + (plusMenuOpen || selectedSshHost ? " is-active" : "")}
+                type="button"
+                title={projectId ? "选择 SSH 主机" : "从源码导入或选择 SSH 主机"}
+                aria-label="更多操作（源码导入 / SSH 主机）"
+                aria-expanded={plusMenuOpen}
+                onClick={() => {
+                  setPlusMenuOpen((prev) => {
+                    const next = !prev;
+                    if (next) void refreshSshHosts();
+                    return next;
+                  });
+                }}
+              >
+                <Plus size={20} />
+              </button>
+              {plusMenuOpen && (
+                <div className="ws-plus-menu" role="menu">
+                  {!projectId && (
+                    <button
+                      type="button"
+                      className="ws-plus-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        setShowImport(true);
+                      }}
+                    >
+                      <FolderGit2 size={15} aria-hidden="true" />
+                      <span>
+                        <strong>从已有源码导入</strong>
+                        <small>上传压缩包或导入 GitHub 仓库</small>
+                      </span>
+                    </button>
+                  )}
+                  <div className="ws-plus-menu-head">
+                    <span>
+                      <Server size={13} aria-hidden="true" /> SSH 托管主机
+                    </span>
+                    <button
+                      type="button"
+                      className="ws-plus-menu-link"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        router.push("/workspace?view=profile#ssh-hosts");
+                      }}
+                    >
+                      管理主机
+                    </button>
+                  </div>
+                  {sshState.hosts.length === 0 ? (
+                    <button
+                      type="button"
+                      className="ws-plus-menu-empty"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        router.push("/workspace?view=profile#ssh-hosts");
+                      }}
+                    >
+                      暂未配置主机，前往个人中心添加 →
+                    </button>
+                  ) : (
+                    <div className="ws-plus-menu-hosts">
+                      {sshState.hosts.map((h) => {
+                        const active = selectedSshHost?.id === h.id;
+                        return (
+                          <button
+                            key={h.id}
+                            type="button"
+                            className={"ws-plus-menu-host" + (active ? " is-selected" : "")}
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setSelectedSshHostId(active ? null : h.id);
+                              setPlusMenuOpen(false);
+                              requestAnimationFrame(() => field.current?.focus());
+                            }}
+                          >
+                            <Terminal size={14} aria-hidden="true" />
+                            <span className="ws-plus-menu-host-info">
+                              <strong>{h.name}</strong>
+                              <small>{h.username}@{h.host}:{h.port}</small>
+                            </span>
+                            {active && <Check size={14} className="ws-plus-menu-check" aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : !projectId ? (
             <button
               className="ws-plus"
               type="button"
@@ -863,7 +1083,8 @@ export function Workspace({
             >
               <Plus size={20} />
             </button>
-          ) : (
+          ) : null}
+          {projectId && (
             <button type="button" className="ws-plain" onClick={() => selectTool("code")}>
               <FolderGit2 size={16} /> 源码
             </button>
