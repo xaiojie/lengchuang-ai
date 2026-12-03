@@ -78,7 +78,7 @@ export function Sidebar({
   onLogout,
   collapsed,
   onCollapse,
-  onOpenPricing, onRecharge, membershipTier,
+  onOpenPricing, membershipTier,
   divider,
   open,
   onOpen,
@@ -106,7 +106,6 @@ export function Sidebar({
   collapsed: boolean;
   onCollapse: () => void;
   onOpenPricing: () => void;
-  onRecharge: () => void;
   membershipTier: MembershipTier | null;
   divider: ReactNode;
   open: boolean;
@@ -618,8 +617,8 @@ export function Sidebar({
         <div className="ws-side-foot" ref={foot}>
           <button
             className="ws-price-link"
-            title="升级会员"
-            aria-label="升级会员与套餐方案"
+            title="升级会员与积分充值"
+            aria-label="升级会员与积分充值"
             aria-current={activeView === "billing" ? "page" : undefined}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
@@ -631,22 +630,7 @@ export function Sidebar({
               <Wallet size={17} />
             </span>
             <span>
-              升级会员<small>会员折扣 · 积分赠额</small>
-            </span>
-            <ChevronRight size={14} />
-          </button>
-          <button
-            className="ws-price-link"
-            title="积分与算力商城"
-            aria-label="积分充值与算力商城"
-            onClick={() => {
-              setAccountReturn(null);
-              onRecharge();
-            }}
-          >
-            <span className="ws-tile"><Coins size={17} /></span>
-            <span>
-              算力商城<small>积分包 · 部署位</small>
+              升级会员<small>积分充值 · 套餐 · 部署位</small>
             </span>
             <ChevronRight size={14} />
           </button>

@@ -935,10 +935,6 @@ export function Workspace({
         showImageStudio={imageStudioState.enabled}
         user={user}
         membershipTier={user?.membershipTier ?? null}
-        onRecharge={() => {
-          setDrawer(false);
-          router.push("/workspace?view=billing&tab=credits");
-        }}
         name={name}
         appearance={appearance}
         onAppearance={manageAppearance}
@@ -948,7 +944,7 @@ export function Workspace({
         onCollapse={() => setFold(String(!collapsed))}
         onOpenPricing={() => {
           setDrawer(false);
-          router.push("/workspace?view=billing&tab=plans");
+          router.push("/workspace?view=billing&tab=all");
         }}
         divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
         onLogout={() => {
