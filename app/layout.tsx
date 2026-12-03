@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Script from "next/script";
 import { AccountDialogProvider } from "@/components/studio/AccountDialog";
 import { DEFAULT_KEYWORDS, SITE_NAME, SITE_URL } from "@/lib/seo";
 import { withBasePath } from "@/lib/base-path";
@@ -28,7 +29,37 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="zh-CN">
-      <body><AccountDialogProvider>{children}</AccountDialogProvider></body>
+      <body>
+        <AccountDialogProvider>{children}</AccountDialogProvider>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `var sc_project=13379105;var sc_invisible=1;var sc_security="32921d49";`,
+          }}
+        />
+        <Script
+          id="statcounter-js"
+          src="https://www.statcounter.com/counter/counter.js"
+          strategy="afterInteractive"
+        />
+        <noscript>
+          <div className="statcounter">
+            <a
+              title="Web Analytics Made Easy - Statcounter"
+              href="https://statcounter.com/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                className="statcounter"
+                src="https://c.statcounter.com/13379105/0/32921d49/1/"
+                alt="Web Analytics Made Easy - Statcounter"
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+            </a>
+          </div>
+        </noscript>
+      </body>
     </html>
   );
 }
