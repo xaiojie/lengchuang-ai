@@ -5,6 +5,7 @@ import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
 import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
+import { verifySandboxPreview } from "@/lib/sandbox/preview-check";
 import { MAX_TEXT_IN_PROMPT_CHARS, parseMessageAttachments } from "./attachments";
 import {
   analyzeImagesWithVisionBridge,
@@ -146,6 +147,19 @@ const AGENT_TOOLS: ChatToolDefinition[] = [
         properties: {
           tail_lines: { type: "integer", minimum: 10, maximum: 200 },
         },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "verify_preview",
+      description:
+        "通过真实同源代理链路自检应用预览页面：检查预览地址 HTTP 状态、是否存在重定向循环、HTML 挂载节点、全部首屏 JS/CSS 模块与 Strict MIME 类型是否正确、以及后端 /api/* 接口是否返回正常，并返回预览地址与完整错误明细（如有）。完成构建后交付前务必调用一次确认页面可正常打开显示。",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
       },
     },
   },
@@ -750,6 +764,7 @@ class AgentRunManager {
       let completedNaturally = false;
       let stepCounter = 0;
       let dirtySinceLastBuild = false;
+      let verifiedPreviewSinceLastEdit = false;
       let wroteAnyFile = false;
       let emptyWriteNudgeRounds = 0;
       let autoHealRounds = 0;
@@ -766,10 +781,44 @@ class AgentRunManager {
       };
 
       const checkIndexCssGuard = (relPath: string, content: string): string => {
+        const warnings: string[] = [];
         if (relPath === "src/index.css" && /@import\s+["']\.\.?\//i.test(content)) {
-          return "\n⚠️ 警告：检测到 src/index.css 中包含相对 CSS @import（如 @import \"./styles/...\"），在 Tailwind v4 开发模式下极易触发缓存丢样式！请删除 src/index.css 中的相对 @import，改在 src/main.tsx 中直接用 JS `import \"./styles/...\"` 引入，或把自定义样式直接写在 src/index.css 内。";
+          warnings.push(
+            "⚠️ 警告：检测到 src/index.css 中包含相对 CSS @import（如 @import \"./styles/...\"），在 Tailwind v4 开发模式下极易触发缓存丢样式！请删除 src/index.css 中的相对 @import，改在 src/main.tsx 中直接用 JS `import \"./styles/...\"` 引入，或把自定义样式直接写在 src/index.css 内。",
+          );
         }
-        return "";
+        if ((relPath === "vite.config.ts" || relPath === "vite.config.js") && /\bbase\s*:/i.test(content)) {
+          warnings.push(
+            "⚠️ 警告：请勿在 vite.config.ts 中设置 `base` 路径（尤其是沙箱代理路径或 `./`），否则会导致预览重定向死循环或发布后路径异常！请删除 `base` 字段保持默认根路径，平台代理会自动改写所有子路径。",
+          );
+        }
+        return warnings.length ? "\n" + warnings.join("\n") : "";
+      };
+
+      const runPreviewSelfCheck = async () => {
+        const info = await ensureSandboxReady();
+        const targetOrigin = info.previewUrl || run.snapshot.previewUrl;
+        if (!targetOrigin) {
+          return {
+            ok: false,
+            previewUrl: "",
+            proxyBasePath: "",
+            htmlStatus: 0,
+            checkedModules: 0,
+            checkedApis: 0,
+            errors: ["沙箱容器预览端口尚未就绪，请稍后重试。"],
+            warnings: [],
+            summary: "检查结果：❌ 沙箱容器预览端口尚未就绪。",
+          };
+        }
+        const routes = await discoverApiGetRoutes(wsKey);
+        return verifySandboxPreview({
+          projectId: params.projectId,
+          threadId: params.threadId,
+          wsKey,
+          targetOrigin,
+          apiRoutes: routes,
+        });
       };
 
       // 3. Streaming multi-turn Agent tool loop
@@ -1026,17 +1075,56 @@ class AgentRunManager {
 
             if (checkRes.exitCode === 0) {
               dirtySinceLastBuild = false;
+            } else {
+              // Auto-heal: feed exact compile/API failure back into the loop!
+              autoHealRounds++;
+              run.snapshot.phase = `构建检查发现问题，正在自动修复（第 ${autoHealRounds}/${MAX_AUTO_HEAL_ROUNDS} 轮）…`;
+              this.emit(run, true, db);
+              messages.push({
+                role: "user",
+                content: `自动交付检查未通过（退出码 ${checkRes.exitCode}），请根据以下精确报错立即修复代码，并确认构建与后端接口通过后再总结：\n\`\`\`\n${checkRes.output.slice(-5000)}\n\`\`\``,
+              });
+              continue;
+            }
+          }
+
+          // Mandatory pre-delivery preview self-check: verify the real proxied URL, module graph, MIME types & APIs
+          if (wroteAnyFile && !verifiedPreviewSinceLastEdit && autoHealRounds < MAX_AUTO_HEAL_ROUNDS) {
+            const verifyStarted = Date.now();
+            const verifyStep: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command: "预览自检：验证预览地址可访问性、首屏模块与接口",
+              status: "running",
+              output: "",
+              startedAt: verifyStarted,
+            };
+            run.snapshot.steps = [...run.snapshot.steps, verifyStep];
+            run.snapshot.phase = "正在自动检查预览页面能否正常访问与显示…";
+            this.emit(run, true, db);
+
+            const report = await runPreviewSelfCheck();
+            verifyStep.exitCode = report.ok ? 0 : 1;
+            verifyStep.durationMs = Date.now() - verifyStarted;
+            verifyStep.output = report.summary;
+            verifyStep.status = report.ok ? "done" : "error";
+            verifyStep.endedAt = Date.now();
+            this.emit(run, true, db);
+
+            if (report.ok) {
+              verifiedPreviewSinceLastEdit = true;
               completedNaturally = true;
               break;
             }
 
-            // Auto-heal: feed exact compile/API failure back into the loop!
             autoHealRounds++;
-            run.snapshot.phase = `构建检查发现问题，正在自动修复（第 ${autoHealRounds}/${MAX_AUTO_HEAL_ROUNDS} 轮）…`;
+            run.snapshot.phase = `预览自检发现访问或控制台问题，正在自动修复（第 ${autoHealRounds}/${MAX_AUTO_HEAL_ROUNDS} 轮）…`;
             this.emit(run, true, db);
             messages.push({
               role: "user",
-              content: `自动交付检查未通过（退出码 ${checkRes.exitCode}），请根据以下精确报错立即修复代码，并确认构建与后端接口通过后再总结：\n\`\`\`\n${checkRes.output.slice(-5000)}\n\`\`\``,
+              content:
+                `首版预览自检未通过！请不要直接结束，先根据以下真实预览地址和报错明细彻底修复问题，然后重新验证直到通过：\n` +
+                `\`\`\`\n${report.summary}\n\`\`\``,
             });
             continue;
           }
@@ -1147,6 +1235,7 @@ class AgentRunManager {
                 try {
                   const mut = await sandboxManager.writeFile(wsKey, path, content);
                   dirtySinceLastBuild = true;
+                  verifiedPreviewSinceLastEdit = false;
                   wroteAnyFile = true;
                   step.action = mut.action;
                   step.status = "done";
@@ -1184,6 +1273,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.writeFile(wsKey, path, content);
               dirtySinceLastBuild = true;
+              verifiedPreviewSinceLastEdit = false;
               wroteAnyFile = true;
               step.action = mut.action;
               step.status = "done";
@@ -1219,6 +1309,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.editFile(wsKey, path, oldText, newText);
               dirtySinceLastBuild = true;
+              verifiedPreviewSinceLastEdit = false;
               wroteAnyFile = true;
               step.status = "done";
               step.addedLines = mut.addedLines;
@@ -1251,6 +1342,7 @@ class AgentRunManager {
             try {
               const mut = await sandboxManager.deleteFile(wsKey, path);
               dirtySinceLastBuild = true;
+              verifiedPreviewSinceLastEdit = false;
               wroteAnyFile = true;
               step.status = "done";
               step.removedLines = mut.removedLines;
@@ -1319,6 +1411,30 @@ class AgentRunManager {
             step.endedAt = Date.now();
             this.emit(run, false, db);
             toolOutput = logs ? logs.slice(-6000) : "(暂无日志输出)";
+          } else if (toolName === "verify_preview") {
+            const verifyStarted = Date.now();
+            const step: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command: "verify_preview（检查预览地址可访问性与模块/接口）",
+              status: "running",
+              output: "",
+              startedAt: verifyStarted,
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = "正在自检预览页面可访问性与控制台报错…";
+            this.emit(run, true, db);
+            const report = await runPreviewSelfCheck();
+            if (report.ok) {
+              verifiedPreviewSinceLastEdit = true;
+            }
+            step.exitCode = report.ok ? 0 : 1;
+            step.durationMs = Date.now() - verifyStarted;
+            step.output = report.summary;
+            step.status = report.ok ? "done" : "error";
+            step.endedAt = Date.now();
+            this.emit(run, true, db);
+            toolOutput = report.summary;
           } else {
             toolOutput = `未知工具：${toolName}`;
           }

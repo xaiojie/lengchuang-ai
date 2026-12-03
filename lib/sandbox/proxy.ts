@@ -66,7 +66,7 @@ export function rewriteCssUrls(css: string, basePath: string): string {
 export function buildApiShimScript(basePath: string, includeErrorOverlay = false): string {
   const cleanBase = basePath.replace(/\/+$/, "");
   const overlayCode = includeErrorOverlay
-    ? `function showErr(m){if(!m)return;var msg=String(m).slice(0,500);try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"lc-preview-runtime-error",message:msg},"*");}}catch(e){}if(!document.body){window.addEventListener("DOMContentLoaded",function(){showErr(msg);},{once:true});return;}var b=document.getElementById("__lc_err_bar");if(!b){b=document.createElement("div");b.id="__lc_err_bar";b.style.cssText="position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;background:rgba(15,23,42,.95);color:#fecaca;border:1px solid rgba(248,113,113,.45);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 12px 30px rgba(0,0,0,.35);display:flex;align-items:flex-start;gap:10px;";b.innerHTML='<div style="flex:1;min-width:0;word-break:break-word;"><strong style="color:#f87171;display:block;margin-bottom:2px;">页面运行时异常</strong><span id="__lc_err_txt"></span></div><button id="__lc_err_cp" style="border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;flex:none;">复制报错</button><button id="__lc_err_x" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;flex:none;">×</button>';document.body.appendChild(b);document.getElementById("__lc_err_x").onclick=function(){b.remove();};document.getElementById("__lc_err_cp").onclick=function(){var t=document.getElementById("__lc_err_txt");if(t&&navigator.clipboard)navigator.clipboard.writeText(t.textContent||"");};}var s=document.getElementById("__lc_err_txt");if(s)s.textContent=msg;}window.addEventListener("error",function(ev){showErr((ev&&ev.error&&ev.error.message)||ev.message||"未知脚本错误");});window.addEventListener("unhandledrejection",function(ev){var r=ev&&ev.reason;showErr((r&&r.message)||String(r||"未处理的异步异常"));});`
+    ? `function showErr(m){if(!m)return;var msg=String(m).slice(0,500);try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"lc-preview-runtime-error",message:msg},"*");}}catch(e){}if(!document.body){window.addEventListener("DOMContentLoaded",function(){showErr(msg);},{once:true});return;}var b=document.getElementById("__lc_err_bar");if(!b){b=document.createElement("div");b.id="__lc_err_bar";b.style.cssText="position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;background:rgba(15,23,42,.95);color:#fecaca;border:1px solid rgba(248,113,113,.45);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 12px 30px rgba(0,0,0,.35);display:flex;align-items:flex-start;gap:10px;";b.innerHTML='<div style="flex:1;min-width:0;word-break:break-word;"><strong style="color:#f87171;display:block;margin-bottom:2px;">页面运行时异常</strong><span id="__lc_err_txt"></span></div><button id="__lc_err_cp" style="border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;flex:none;">复制报错</button><button id="__lc_err_x" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;flex:none;">×</button>';document.body.appendChild(b);document.getElementById("__lc_err_x").onclick=function(){b.remove();};document.getElementById("__lc_err_cp").onclick=function(){var t=document.getElementById("__lc_err_txt");if(t&&navigator.clipboard)navigator.clipboard.writeText(t.textContent||"");};}var s=document.getElementById("__lc_err_txt");if(s)s.textContent=msg;}window.addEventListener("error",function(ev){showErr((ev&&ev.error&&ev.error.message)||ev.message||"未知脚本错误");});window.addEventListener("unhandledrejection",function(ev){var r=ev&&ev.reason;showErr((r&&r.message)||String(r||"未处理的异步异常"));});window.addEventListener("load",function(){setTimeout(function(){try{var r=document.getElementById("root");if(r&&r.childElementCount===0&&!(r.textContent||"").trim()&&!document.getElementById("__lc_err_bar")){showErr("页面挂载节点 #root 为空，可能存在模块加载失败或渲染异常，请查看浏览器控制台报错。");}}catch(e){}},4500);});`
     : "";
   const legacyPrefix = legacyPublishedPrefix(cleanBase);
   const legacyAssetClause = legacyPrefix
@@ -101,6 +101,7 @@ export function buildApiShimScript(basePath: string, includeErrorOverlay = false
     `if(u===B||u.indexOf(B+"/")===0)return u;` +
     `if(u==="/api"||u.indexOf("/api/")===0||u.indexOf("/api?")===0)return B+u;` +
     `if(u==="./api"||u.indexOf("./api/")===0||u.indexOf("./api?")===0)return B+"/"+u.slice(2);` +
+    `if(u==="api"||u.indexOf("api/")===0||u.indexOf("api?")===0)return B+"/"+u;` +
     `if(u.indexOf("./")===0)return B+"/"+u.slice(2);` +
     `return u;` +
     `}`;
@@ -150,15 +151,17 @@ function rewriteHtml(html: string, basePath: string, rewriteDevAssets: boolean):
 
 function rewriteDevJs(code: string, basePath: string, isViteClient = false): string {
   const cleanBase = basePath.replace(/\/+$/, "");
-  // 1. Rewrite Vite dev-server root-relative module specifiers (`from "/src/..."`, `import "/@vite/client"`, etc.)
+  // 1. Rewrite Vite dev-server root-relative module specifiers (`from "/..."`, `import "/..."`, `import("/...")`)
   let out = code
     .replace(
-      /(\b(?:from|import)\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
-      `$1${cleanBase}/`,
+      /(\b(?:from|import)\s*["'])(\/[^"'\n]+)(["'])/g,
+      (full, prefix: string, urlPath: string, quote: string) =>
+        shouldRewriteRootUrl(urlPath, cleanBase) ? `${prefix}${cleanBase}${urlPath}${quote}` : full,
     )
     .replace(
-      /(\bimport\s*\(\s*["'])\/(?=(?:@vite|@react-refresh|@fs|@id|src\/|node_modules\/))/g,
-      `$1${cleanBase}/`,
+      /(\bimport\s*\(\s*["'])(\/[^"'\n]+)(["'])/g,
+      (full, prefix: string, urlPath: string, quote: string) =>
+        shouldRewriteRootUrl(urlPath, cleanBase) ? `${prefix}${cleanBase}${urlPath}${quote}` : full,
     )
     // 2. Rewrite Vite static asset module exports: `export default "/src/photos/a.jpg"` or `export default "/img.png"`
     .replace(
@@ -168,7 +171,7 @@ function rewriteDevJs(code: string, basePath: string, isViteClient = false): str
     )
     // 3. Rewrite Vite HMR / CSS-in-JS / helper asset strings pointing to `/src/...`, `/@fs/...`, or `/@vite/...`
     .replace(
-      /(["'])(\/(?:src|@fs|@vite|@id|node_modules)\/[^"'\n\\]*)\1/g,
+      /(["'])(\/(?:src|@fs|@vite|@id|@react-refresh|node_modules)\/[^"'\n\\]*)\1/g,
       (full, quote: string, urlPath: string) =>
         shouldRewriteRootUrl(urlPath, cleanBase) ? `${quote}${cleanBase}${urlPath}${quote}` : full,
     );
@@ -211,7 +214,7 @@ export async function proxyToContainer(params: {
   const forwardSearch = new URLSearchParams(incomingUrl.searchParams);
   if (rewriteDevAssets) forwardSearch.delete("__lc_thread");
   const qs = forwardSearch.toString();
-  const targetUrl = `${targetOrigin}${normalizedSub}${qs ? "?" + qs : ""}`;
+  const cleanBase = basePath.replace(/\/+$/, "");
 
   const forwardHeaders = new Headers();
   request.headers.forEach((value, key) => {
@@ -223,23 +226,27 @@ export async function proxyToContainer(params: {
   const hasBody = !["GET", "HEAD"].includes(request.method.toUpperCase());
   const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
 
-  let upstream: Response | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      upstream = await fetch(targetUrl, {
-        method: request.method,
-        headers: forwardHeaders,
-        body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
-        redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
-      });
-      break;
-    } catch {
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+  const fetchUpstream = async (targetPath: string): Promise<Response | null> => {
+    const targetUrl = `${targetOrigin}${targetPath}${qs ? "?" + qs : ""}`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await fetch(targetUrl, {
+          method: request.method,
+          headers: forwardHeaders,
+          body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
+          redirect: "manual",
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch {
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        }
       }
     }
-  }
+    return null;
+  };
+
+  let upstream = await fetchUpstream(normalizedSub);
   if (!upstream) {
     const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
     if (acceptsHtml && request.method.toUpperCase() === "GET") {
@@ -254,6 +261,48 @@ export async function proxyToContainer(params: {
     });
   }
 
+  // Guard against Next.js trailingSlash:false (308 /proxy/ -> /proxy) colliding with Vite `base` (302 / -> /proxy/).
+  // When upstream redirects to `cleanBase` (or inside `cleanBase`), follow it internally against `targetOrigin` instead of looping in the browser.
+  if (
+    request.method.toUpperCase() === "GET" &&
+    (upstream.status === 301 || upstream.status === 302 || upstream.status === 307 || upstream.status === 308)
+  ) {
+    const loc = upstream.headers.get("location") || "";
+    if (
+      cleanBase &&
+      (loc === cleanBase || loc === `${cleanBase}/` || loc.startsWith(`${cleanBase}/`))
+    ) {
+      const followed = await fetchUpstream(loc);
+      if (followed) {
+        upstream = followed;
+      }
+    }
+  }
+
+  // Also handle dev-server requests for sub-assets when Vite was misconfigured with `base: "<cleanBase>/"`:
+  // Vite serves `<cleanBase>/src/main.tsx` instead of `/src/main.tsx` (returning 404 or SPA HTML fallback on `/src/main.tsx`).
+  if (
+    rewriteDevAssets &&
+    request.method.toUpperCase() === "GET" &&
+    cleanBase &&
+    normalizedSub !== "/" &&
+    !normalizedSub.startsWith(`${cleanBase}/`) &&
+    (upstream.status === 404 ||
+      ((normalizedSub.endsWith(".ts") ||
+        normalizedSub.endsWith(".tsx") ||
+        normalizedSub.endsWith(".js") ||
+        normalizedSub.endsWith(".mjs") ||
+        normalizedSub.endsWith(".jsx") ||
+        normalizedSub.endsWith(".css") ||
+        normalizedSub.startsWith("/@")) &&
+        (upstream.headers.get("content-type") || "").toLowerCase().includes("text/html")))
+  ) {
+    const prefixedResp = await fetchUpstream(`${cleanBase}${normalizedSub}`);
+    if (prefixedResp && prefixedResp.ok) {
+      upstream = prefixedResp;
+    }
+  }
+
   const respHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
     if (!STRIP_RESPONSE_HEADERS.has(key.toLowerCase())) {
@@ -262,11 +311,12 @@ export async function proxyToContainer(params: {
   });
 
   const location = upstream.headers.get("location");
-  if (location && location.startsWith("/") && !location.startsWith(basePath)) {
-    respHeaders.set("location", basePath.replace(/\/+$/, "") + location);
+  if (location && location.startsWith("/") && !location.startsWith(cleanBase)) {
+    respHeaders.set("location", cleanBase + location);
   }
 
   const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+  const isJsResponse = contentType.includes("javascript") || contentType.includes("ecmascript");
 
   if (contentType.includes("text/html")) {
     const html = await upstream.text();
@@ -275,16 +325,11 @@ export async function proxyToContainer(params: {
     return new Response(rewritten, { status: upstream.status, headers: respHeaders });
   }
 
-  if (contentType.includes("text/css") || normalizedSub.endsWith(".css")) {
-    const css = await upstream.text();
-    const rewritten = rewriteCssUrls(css, basePath);
-    respHeaders.set("Cache-Control", "no-store");
-    return new Response(rewritten, { status: upstream.status, headers: respHeaders });
-  }
-
+  // IMPORTANT: Check JS responses BEFORE `.css` extension checks!
+  // Vite dev server serves `import "./index.css"` with `Content-Type: text/javascript` containing `from "/@vite/client"`.
   if (
     rewriteDevAssets &&
-    (contentType.includes("javascript") || contentType.includes("ecmascript") || normalizedSub.endsWith(".tsx") || normalizedSub.endsWith(".ts"))
+    (isJsResponse || normalizedSub.endsWith(".tsx") || normalizedSub.endsWith(".ts"))
   ) {
     const js = await upstream.text();
     const rewritten = rewriteDevJs(js, basePath, normalizedSub === "/@vite/client");
@@ -292,13 +337,20 @@ export async function proxyToContainer(params: {
     return new Response(rewritten, { status: upstream.status, headers: respHeaders });
   }
 
+  if (!isJsResponse && (contentType.includes("text/css") || normalizedSub.endsWith(".css"))) {
+    const css = await upstream.text();
+    const rewritten = rewriteCssUrls(css, basePath);
+    respHeaders.set("Cache-Control", "no-store");
+    return new Response(rewritten, { status: upstream.status, headers: respHeaders });
+  }
+
   if (
     !rewriteDevAssets &&
-    legacyPublishedPrefix(basePath.replace(/\/+$/, "")) &&
-    (contentType.includes("javascript") || contentType.includes("ecmascript") || normalizedSub.endsWith(".js"))
+    legacyPublishedPrefix(cleanBase) &&
+    (isJsResponse || normalizedSub.endsWith(".js"))
   ) {
     const js = await upstream.text();
-    const rewritten = rewriteLegacyPublishedPrefix(js, basePath.replace(/\/+$/, ""));
+    const rewritten = rewriteLegacyPublishedPrefix(js, cleanBase);
     respHeaders.set("Cache-Control", "no-store");
     return new Response(rewritten, { status: upstream.status, headers: respHeaders });
   }

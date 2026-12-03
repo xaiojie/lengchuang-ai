@@ -51,7 +51,7 @@ export function SandboxPreviewPane({
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState("");
 
-  const proxyUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/proxy/?__lc_thread=${encodeURIComponent(threadId)}`);
+  const proxyUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/proxy?__lc_thread=${encodeURIComponent(threadId)}`);
   const activeUrl = previewUrl ? (useProxy ? proxyUrl : previewUrl) : null;
 
   const wakeSandbox = useCallback(async () => {
