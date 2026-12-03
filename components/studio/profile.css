@@ -394,3 +394,103 @@
 @container profile (max-width: 680px) {
   .profile-wallet-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.profile-ssh-locked {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.profile-ssh-locked svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--w-accent);
+}
+.profile-ssh-locked p {
+  margin: 0;
+}
+.profile-ssh-form {
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  display: grid;
+  gap: 12px;
+}
+.profile-ssh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.profile-ssh-auth {
+  display: grid;
+  gap: 10px;
+}
+.profile-ssh-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+.profile-ssh-form input,
+.profile-ssh-form select,
+.profile-ssh-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-ink);
+  font: inherit;
+  font-size: 13px;
+}
+.profile-ssh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.profile-ssh-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.profile-ssh-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+}
+.profile-ssh-info {
+  display: grid;
+  gap: 3px;
+}
+.profile-ssh-info strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--w-ink);
+}
+.profile-ssh-info small {
+  font-size: 12px;
+  color: var(--w-muted);
+}
+.profile-ssh-row-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

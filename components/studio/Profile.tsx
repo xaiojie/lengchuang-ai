@@ -12,6 +12,7 @@ import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, launchGroups, isLaunchProvider, type Provider } from "@/lib/models";
 import { PricingDialog, type PricingView } from "./PricingDialog";
 import { ProfilePreferences } from "./ProfilePreferences";
+import { ProfileSshHosts } from "./ProfileSshHosts";
 import { AccountLink } from "./AccountDialog";
 import { UsageRecords } from "./UsageRecords";
 import "./profile.css";
@@ -422,6 +423,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
               </div>
               <p className="profile-description">当前选中的 {group.name} 包含：{group.models.map(m => m.name).join("、")}。</p>
             </details>
+            <ProfileSshHosts />
             <ProfilePreferences />
           </div>
 

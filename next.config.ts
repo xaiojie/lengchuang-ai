@@ -6,7 +6,7 @@ const config: NextConfig = {
   ...(basePath ? { basePath } : {}),
   output: "standalone",
   poweredByHeader: false,
-  serverExternalPackages: ["mysql2"],
+  serverExternalPackages: ["mysql2", "ssh2"],
   outputFileTracingIncludes: {
     "/api/**": [
       "./node_modules/esbuild/{lib/main.js,package.json}",

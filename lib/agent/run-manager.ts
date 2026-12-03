@@ -4,6 +4,12 @@ import { isValidProviderId, type Provider, type ReasoningEffort } from "@/lib/mo
 import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
 import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
+import {
+  execUserSshCommand,
+  isAccountSshEnabled,
+  listUserSshHosts,
+  uploadWorkspaceFileOverSsh,
+} from "@/lib/platform/ssh-hosts";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { verifySandboxPreview } from "@/lib/sandbox/preview-check";
 import { MAX_TEXT_IN_PROMPT_CHARS, parseMessageAttachments } from "./attachments";
@@ -160,6 +166,50 @@ const AGENT_TOOLS: ChatToolDefinition[] = [
         type: "object",
         properties: {},
         additionalProperties: false,
+      },
+    },
+  },
+];
+
+const SSH_AGENT_TOOLS: ChatToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "ssh_list_hosts",
+      description: "列出当前已授权账号在个人中心托管的外部 SSH 主机列表（返回主机 ID、名称、地址、端口和用户名，不含任何明文凭据）。",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "ssh_exec",
+      description:
+        "在指定的外部托管 SSH 主机上执行一条 shell 命令并返回退出码与输出（由平台后端使用加密凭据安全执行，严禁连接平台本机与内网，每次执行均有审计日志）。",
+      parameters: {
+        type: "object",
+        properties: {
+          host_id: { type: "string", description: "来自 ssh_list_hosts 的目标主机 ID" },
+          command: { type: "string", description: "要在目标外部服务器上执行的 shell 命令" },
+          timeout_ms: { type: "integer", minimum: 5000, maximum: 120000 },
+        },
+        required: ["host_id", "command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "ssh_upload_file",
+      description: "通过 SFTP 将当前沙箱 /workspace 中的单个文件上传到指定外部托管 SSH 主机的绝对路径（自动创建目标父目录）。",
+      parameters: {
+        type: "object",
+        properties: {
+          host_id: { type: "string", description: "来自 ssh_list_hosts 的目标主机 ID" },
+          workspace_path: { type: "string", description: "沙箱工作区内的相对文件路径，例如 dist/index.html 或 deploy.sh" },
+          remote_path: { type: "string", description: "远程服务器绝对路径，例如 /srv/myapp/deploy.sh" },
+        },
+        required: ["host_id", "workspace_path", "remote_path"],
       },
     },
   },
@@ -674,11 +724,25 @@ class AgentRunManager {
         ? "\n提示：当前工作区为默认空白全栈模板（server/index.ts 仅含 /api/health，src/App.tsx 为空白占位，tsconfig 为 strict 模式，构建命令为 tsc --noEmit && vite build），无需逐个 read_file 查看模板文件，可直接开始写入业务代码。"
         : await buildFollowUpCodeSummary(wsKey, files);
 
+      const runAccountCtx = await resolveProjectAccountInfo(db, params.projectId).catch(() => ({
+        accountId: null,
+        effectiveTier: "free" as const,
+      }));
+      const sshEnabled = await isAccountSshEnabled(db, runAccountCtx.accountId);
+      const userSshHosts = sshEnabled && runAccountCtx.accountId ? await listUserSshHosts(db, runAccountCtx.accountId) : [];
+      const activeTools = sshEnabled ? [...AGENT_TOOLS, ...SSH_AGENT_TOOLS] : AGENT_TOOLS;
+
+      const sshPromptNote = sshEnabled
+        ? userSshHosts.length > 0
+          ? `\n\n[已开通受控外部 SSH 运维能力]\n当前账号已在「个人中心 → 外部 SSH 主机」加密托管以下外部服务器：\n${userSshHosts.map((h) => `- host_id="${h.id}" ｜ ${h.name} (${h.username}@${h.host}:${h.port})`).join("\n")}\n当用户要求部署、运维或查看外部服务器时，直接使用 ssh_list_hosts / ssh_exec / ssh_upload_file 工具，切勿向用户索要明文密码。出于安全策略，严禁连接平台本机与内网地址。`
+          : "\n\n[已开通受控外部 SSH 运维能力]\n当前账号已开通外部 SSH 权限，但尚未添加外部主机。若用户需要连接外部服务器，请引导用户前往「个人中心 → 外部 SSH 主机」加密添加主机后再使用 ssh_exec / ssh_upload_file，切勿让用户在对话中发送明文密码。"
+        : "";
+
       const messages: ChatMessageParam[] = [
         { role: "system", content: buildSandboxSystemPrompt() },
         {
           role: "system",
-          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}`,
+          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}`,
         },
       ];
 
@@ -766,6 +830,7 @@ class AgentRunManager {
       let dirtySinceLastBuild = false;
       let verifiedPreviewSinceLastEdit = false;
       let wroteAnyFile = false;
+      let usedSshTool = false;
       let emptyWriteNudgeRounds = 0;
       let autoHealRounds = 0;
       let previewRevision = 0;
@@ -874,7 +939,7 @@ class AgentRunManager {
             model: params.model,
             reasoningEffort: params.reasoningEffort,
             messages,
-            tools: AGENT_TOOLS,
+            tools: activeTools,
             signal: run.controller.signal,
             onRetryWait: ({ status, attempt, delayMs, reason }) => {
               run.snapshot.phase = `触发上游${reason || `限流 (${status})`}，${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次续跑…`;
@@ -1033,7 +1098,7 @@ class AgentRunManager {
 
         // If no tool calls, nudge once/twice if the model stopped after only reading files or outputting an opener without writing any code
         if (turnResult.toolCalls.length === 0) {
-          if (!wroteAnyFile && emptyWriteNudgeRounds < 2) {
+          if (!wroteAnyFile && !usedSshTool && emptyWriteNudgeRounds < 2) {
             emptyWriteNudgeRounds++;
             run.snapshot.phase = "检测到尚未写入代码，正在自动继续生成…";
             this.emit(run, true, db);
@@ -1437,6 +1502,131 @@ class AgentRunManager {
             step.endedAt = Date.now();
             this.emit(run, true, db);
             toolOutput = report.summary;
+          } else if (toolName === "ssh_list_hosts") {
+            usedSshTool = true;
+            if (!sshEnabled || !runAccountCtx.accountId) {
+              toolOutput = "错误：当前账号未开通外部 SSH 运维权限，请联系管理员在后台开启。";
+            } else {
+              const hosts = await listUserSshHosts(db, runAccountCtx.accountId);
+              toolOutput = hosts.length
+                ? hosts
+                    .map(
+                      (h) =>
+                        `host_id="${h.id}" | 名称=${h.name} | 地址=${h.username}@${h.host}:${h.port} | 认证=${h.authType} | 状态=${h.lastStatus || "未测试"}`,
+                    )
+                    .join("\n")
+                : "当前尚未配置任何外部 SSH 主机，请先在「个人中心 → 外部 SSH 主机」中添加。";
+            }
+          } else if (toolName === "ssh_exec") {
+            usedSshTool = true;
+            const hostId = String(args.host_id ?? "").trim();
+            const command = String(args.command ?? "").trim();
+            const timeoutMs = typeof args.timeout_ms === "number" ? args.timeout_ms : 45_000;
+            const startedAt = Date.now();
+            const step: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command: `[SSH] ${command.slice(0, 80)}`,
+              status: "running",
+              output: "",
+              startedAt,
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = "正在通过受控 SSH 在外部主机执行命令…";
+            this.emit(run, true, db);
+            if (!sshEnabled || !runAccountCtx.accountId) {
+              step.status = "error";
+              step.exitCode = 1;
+              step.output = "当前账号未开通外部 SSH 运维权限。";
+              step.endedAt = Date.now();
+              this.emit(run, true, db);
+              toolOutput = "错误：当前账号未开通外部 SSH 运维权限。";
+            } else {
+              try {
+                const res = await execUserSshCommand(db, {
+                  accountId: runAccountCtx.accountId,
+                  projectId: params.projectId,
+                  hostId,
+                  command,
+                  timeoutMs,
+                  signal: run.controller.signal,
+                  onChunk: (chunk) => {
+                    step.output = (step.output + chunk).slice(-16_000);
+                    this.emit(run, false, db);
+                  },
+                });
+                step.command = `[SSH ${res.hostName}] ${command.slice(0, 72)}`;
+                step.exitCode = res.exitCode;
+                step.durationMs = res.durationMs;
+                step.output = res.output;
+                step.status = res.exitCode === 0 ? "done" : "error";
+                step.endedAt = Date.now();
+                this.emit(run, true, db);
+                toolOutput = `主机：${res.hostName}（${res.targetHost}）\n退出码：${res.exitCode}（耗时 ${res.durationMs}ms）\n输出：\n${res.output.slice(-6000) || "(无输出)"}`;
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                step.status = "error";
+                step.exitCode = 1;
+                step.durationMs = Date.now() - startedAt;
+                step.output = msg;
+                step.endedAt = Date.now();
+                this.emit(run, true, db);
+                toolOutput = `SSH 执行失败：${msg}`;
+              }
+            }
+          } else if (toolName === "ssh_upload_file") {
+            usedSshTool = true;
+            const hostId = String(args.host_id ?? "").trim();
+            const workspacePath = String(args.workspace_path ?? "").trim();
+            const remotePath = String(args.remote_path ?? "").trim();
+            const startedAt = Date.now();
+            const step: Extract<AgentStep, { kind: "command" }> = {
+              id: nextStepId(),
+              kind: "command",
+              command: `[SFTP 上传] ${workspacePath} -> ${remotePath}`,
+              status: "running",
+              output: "",
+              startedAt,
+            };
+            run.snapshot.steps = [...run.snapshot.steps, step];
+            run.snapshot.phase = `正在上传 ${workspacePath} 至外部 SSH 主机…`;
+            this.emit(run, true, db);
+            if (!sshEnabled || !runAccountCtx.accountId) {
+              step.status = "error";
+              step.exitCode = 1;
+              step.output = "当前账号未开通外部 SSH 运维权限。";
+              step.endedAt = Date.now();
+              this.emit(run, true, db);
+              toolOutput = "错误：当前账号未开通外部 SSH 运维权限。";
+            } else {
+              try {
+                const { absPath, cleanRel } = sandboxManager.resolveWorkspaceFilePath(wsKey, workspacePath);
+                const res = await uploadWorkspaceFileOverSsh(db, {
+                  accountId: runAccountCtx.accountId,
+                  projectId: params.projectId,
+                  hostId,
+                  localAbsPath: absPath,
+                  remotePath,
+                });
+                step.command = `[SFTP ${res.hostName}] ${cleanRel} -> ${res.remotePath}`;
+                step.exitCode = 0;
+                step.durationMs = res.durationMs;
+                step.output = `上传成功：${cleanRel} (${res.bytes} B) -> ${res.remotePath}`;
+                step.status = "done";
+                step.endedAt = Date.now();
+                this.emit(run, true, db);
+                toolOutput = `SFTP 上传成功：${cleanRel}（${res.bytes} 字节）已上传至 ${res.hostName}:${res.remotePath}（耗时 ${res.durationMs}ms）。`;
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                step.status = "error";
+                step.exitCode = 1;
+                step.durationMs = Date.now() - startedAt;
+                step.output = msg;
+                step.endedAt = Date.now();
+                this.emit(run, true, db);
+                toolOutput = `SFTP 上传失败：${msg}`;
+              }
+            }
           } else {
             toolOutput = `未知工具：${toolName}`;
           }

@@ -54,6 +54,7 @@ export class AdminLengchuangAccountsController extends BaseController {
       ),
       this.bizDb.query<any>(
         `SELECT a.id, a.email, a.display_name AS displayName, a.created_at AS createdAt,
+                COALESCE(a.ssh_enabled, 0) AS sshEnabled,
                 COALESCE(w.membership_tier, a.membership_tier) AS membershipTier,
                 w.membership_expires_at AS membershipExpiresAt,
                 COALESCE(w.balance_credits, 0) AS balanceCredits,
@@ -79,6 +80,7 @@ export class AdminLengchuangAccountsController extends BaseController {
           ...r,
           membershipTier: tier,
           effectiveTier: resolveEffectiveTier(tier, r.membershipExpiresAt, nowMs),
+          sshEnabled: Boolean(r.sshEnabled),
           balanceCredits: Number(r.balanceCredits) || 0,
           totalRechargedFen: Number(r.totalRechargedFen) || 0,
           totalSpentCredits: Number(r.totalSpentCredits) || 0,
@@ -98,6 +100,7 @@ export class AdminLengchuangAccountsController extends BaseController {
       membershipExpiresAt?: string | null;
       status?: 'active' | 'suspended';
       suspendReason?: string | null;
+      sshEnabled?: boolean;
     }
   ) {
     const accountId = String(body.accountId || '').trim();
@@ -137,6 +140,9 @@ export class AdminLengchuangAccountsController extends BaseController {
         [nextTier, nextExp, nextStatus, nextReason, nowIso, accountId]
       );
       await conn.execute('UPDATE accounts SET membership_tier=? WHERE id=?', [nextTier, accountId]);
+      if (typeof body.sshEnabled === 'boolean') {
+        await conn.execute('UPDATE accounts SET ssh_enabled=? WHERE id=?', [body.sshEnabled ? 1 : 0, accountId]);
+      }
     });
 
     return this.ok({ accountId });
@@ -151,6 +157,7 @@ export class AdminLengchuangAccountsController extends BaseController {
       membershipExpiresAt?: string | null;
       status?: 'active' | 'suspended';
       suspendReason?: string | null;
+      sshEnabled?: boolean;
     }
   ) {
     const accountIds = Array.isArray(body.accountIds)

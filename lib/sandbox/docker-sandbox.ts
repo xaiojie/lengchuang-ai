@@ -826,6 +826,13 @@ class DockerSandboxManager implements SandboxProvider {
     return readFileSync(absPath);
   }
 
+  resolveWorkspaceFilePath(workspaceKey: string, relPath: string): { absPath: string; cleanRel: string } {
+    const dir = safeWorkspaceDir(workspaceKey);
+    const { absPath, cleanRel } = resolveSafePath(dir, relPath);
+    if (!existsSync(absPath)) throw new Error(`工作区文件不存在：${cleanRel}`);
+    return { absPath, cleanRel };
+  }
+
   async writeBinaryFile(workspaceKey: string, relPath: string, data: Buffer): Promise<{ path: string; bytes: number }> {
     const dir = safeWorkspaceDir(workspaceKey);
     const { absPath, cleanRel } = resolveSafePath(dir, relPath);

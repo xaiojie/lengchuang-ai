@@ -52,6 +52,15 @@
 						¥{{ (row.totalRechargedFen / 100).toFixed(2) }} / {{ fmt(row.totalSpentCredits) }} 积分
 					</template>
 				</el-table-column>
+				<el-table-column label="外部 SSH" width="95" align="center">
+					<template #default="{ row }">
+						<el-switch
+							:model-value="Boolean(row.sshEnabled)"
+							size="small"
+							@change="(val: any) => toggleSsh(row, Boolean(val))"
+						/>
+					</template>
+				</el-table-column>
 				<el-table-column label="状态" width="110" align="center">
 					<template #default="{ row }">
 						<el-tag :type="row.status === 'suspended' ? 'danger' : 'success'" size="small">
@@ -289,6 +298,20 @@ async function quickAdjust(row: any) {
 		await load();
 	} catch (err: any) {
 		ElMessage.error(err?.message || '调账失败');
+	}
+}
+
+async function toggleSsh(row: any, nextVal: boolean) {
+	try {
+		await lcApi.post('/accounts/updateCommercial', {
+			accountId: row.id,
+			sshEnabled: nextVal
+		});
+		row.sshEnabled = nextVal;
+		ElMessage.success(nextVal ? `已为 ${row.email} 开通外部 SSH 运维权限` : `已关闭 ${row.email} 的外部 SSH 权限`);
+	} catch (err: any) {
+		ElMessage.error(err?.message || '更新 SSH 权限失败');
+		await load();
 	}
 }
 
