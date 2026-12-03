@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { BASE_PATH } from "@/lib/base-path";
 
 export const SITE_NAME = "棱创AI";
-export const SITE_URL = (process.env.LC_SITE_ORIGIN || "https://lengchuang.papaclaoud.top").replace(/\/+$/, "");
+const rawOrigin = (process.env.LC_SITE_ORIGIN || "https://lengchuang.papaclaoud.top").replace(/\/+$/, "");
+export const SITE_URL = BASE_PATH && !rawOrigin.endsWith(BASE_PATH) ? `${rawOrigin}${BASE_PATH}` : rawOrigin;
 
 export const DEFAULT_KEYWORDS = [
   "棱创AI",

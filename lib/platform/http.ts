@@ -1,4 +1,5 @@
 import { getDb, type PlatformDatabase } from "@/db";
+import { BASE_PATH } from "@/lib/base-path";
 
 export class ApiError extends Error {
   constructor(
@@ -33,8 +34,10 @@ export function browserOrigin(request: Request): string | null {
   const site = process.env.LC_SITE_ORIGIN;
   if (site) {
     const url = URL.canParse(site) ? new URL(site) : null;
+    const cleanPath = url ? url.pathname.replace(/\/+$/, "") : "";
+    const validPath = cleanPath === "" || (Boolean(BASE_PATH) && cleanPath === BASE_PATH);
     if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-        url.pathname !== "/" || url.search || url.hash) throw new Error("请正确配置 LC_SITE_ORIGIN。");
+        !validPath || url.search || url.hash) throw new Error("请正确配置 LC_SITE_ORIGIN。");
     if (host === url.host || (localListener && loopbackHost(host) && forwarded === url.host)) return url.origin;
   }
   if (localListener && loopbackHost(host)) {
