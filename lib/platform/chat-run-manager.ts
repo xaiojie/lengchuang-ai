@@ -1,0 +1,423 @@
+import { getDb } from "@/db";
+import type { UploadedAttachmentInput } from "@/lib/agent/attachments";
+import { streamChatCompletion } from "@/lib/agent/llm-client";
+import type { Provider, ReasoningEffort } from "@/lib/models";
+import {
+  buildChatLlmMessages,
+  generateAiChatTitle,
+  type ChatMessageRecord,
+} from "@/lib/platform/chat-sessions";
+import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
+import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
+import { settleUsageBilling } from "@/lib/platform/wallet";
+import type { MembershipTier } from "@/components/MembershipBadge";
+
+export interface ActiveChatRunSnapshot {
+  sessionId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+  provider: Provider;
+  model: string;
+  reasoningEffort: ReasoningEffort | null;
+  status: "running" | "done" | "error" | "stopped";
+  content: string;
+  reasoning: string;
+  error?: string;
+  createdAt: string;
+}
+
+export type ChatRunEvent =
+  | { event: "meta"; data: { sessionId: string; title: string; isNew: boolean; userMessageId: string; assistantMessageId: string } }
+  | { event: "snapshot"; data: ActiveChatRunSnapshot }
+  | { event: "reasoning"; data: { chunk: string } }
+  | { event: "delta"; data: { chunk: string } }
+  | { event: "title"; data: { sessionId: string; title: string } }
+  | { event: "done"; data: { sessionId: string; title: string; assistantMessage: ChatMessageRecord; stopped?: boolean } }
+  | { event: "error"; data: { message: string } };
+
+type Listener = (evt: ChatRunEvent) => void;
+
+interface ActiveChatRun {
+  snapshot: ActiveChatRunSnapshot;
+  title: string;
+  isNew: boolean;
+  controller: AbortController;
+  listeners: Set<Listener>;
+  done: boolean;
+  finalMessage?: ChatMessageRecord;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface StartChatRunParams {
+  sessionId: string;
+  title: string;
+  isNew: boolean;
+  userMessageId: string;
+  history: ChatMessageRecord[];
+  summary: string | null;
+  prompt: string;
+  attachments: UploadedAttachmentInput[];
+  provider: Provider;
+  model: string;
+  reasoningEffort: ReasoningEffort | null;
+  accountId: string | null;
+  effectiveTier: MembershipTier;
+  shouldAutoName: boolean;
+}
+
+class ChatRunManager {
+  private runs = new Map<string, ActiveChatRun>();
+
+  getActiveRun(sessionId: string): ActiveChatRunSnapshot | null {
+    const run = this.runs.get(sessionId);
+    if (!run || run.done) return null;
+    return { ...run.snapshot };
+  }
+
+  isRunning(sessionId: string): boolean {
+    const run = this.runs.get(sessionId);
+    return Boolean(run && !run.done);
+  }
+
+  subscribe(sessionId: string, listener: Listener): { attached: boolean; unsubscribe: () => void } {
+    const run = this.runs.get(sessionId);
+    if (!run) {
+      return { attached: false, unsubscribe: () => {} };
+    }
+    if (run.done) {
+      if (run.finalMessage) {
+        listener({
+          event: "done",
+          data: {
+            sessionId: run.snapshot.sessionId,
+            title: run.title,
+            assistantMessage: run.finalMessage,
+            stopped: run.snapshot.status === "stopped",
+          },
+        });
+      } else if (run.snapshot.error) {
+        listener({ event: "error", data: { message: run.snapshot.error } });
+      }
+      return { attached: true, unsubscribe: () => {} };
+    }
+    run.listeners.add(listener);
+    listener({ event: "snapshot", data: { ...run.snapshot } });
+    return {
+      attached: true,
+      unsubscribe: () => {
+        run.listeners.delete(listener);
+      },
+    };
+  }
+
+  stopRun(sessionId: string): boolean {
+    const run = this.runs.get(sessionId);
+    if (!run || run.done) return false;
+    run.controller.abort(new Error("USER_STOPPED"));
+    return true;
+  }
+
+  private broadcast(run: ActiveChatRun, evt: ChatRunEvent) {
+    for (const listener of run.listeners) {
+      try {
+        listener(evt);
+      } catch {
+        run.listeners.delete(listener);
+      }
+    }
+  }
+
+  startRun(params: StartChatRunParams, initialListener?: Listener): { run: ActiveChatRun; unsubscribe: () => void } {
+    const existing = this.runs.get(params.sessionId);
+    if (existing && !existing.done) {
+      existing.controller.abort(new Error("SUPERSEDED"));
+    }
+    if (existing?.cleanupTimer) {
+      clearTimeout(existing.cleanupTimer);
+    }
+
+    const assistantMessageId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const controller = new AbortController();
+
+    const run: ActiveChatRun = {
+      snapshot: {
+        sessionId: params.sessionId,
+        userMessageId: params.userMessageId,
+        assistantMessageId,
+        provider: params.provider,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
+        status: "running",
+        content: "",
+        reasoning: "",
+        createdAt: nowIso,
+      },
+      title: params.title,
+      isNew: params.isNew,
+      controller,
+      listeners: new Set(),
+      done: false,
+    };
+
+    if (initialListener) {
+      run.listeners.add(initialListener);
+    }
+    this.runs.set(params.sessionId, run);
+
+    this.broadcast(run, {
+      event: "meta",
+      data: {
+        sessionId: params.sessionId,
+        title: params.title,
+        isNew: params.isNew,
+        userMessageId: params.userMessageId,
+        assistantMessageId,
+      },
+    });
+
+    void this.executeRun(run, params);
+
+    return {
+      run,
+      unsubscribe: () => {
+        if (initialListener) {
+          run.listeners.delete(initialListener);
+        }
+      },
+    };
+  }
+
+  private async executeRun(run: ActiveChatRun, params: StartChatRunParams) {
+    const db = getDb();
+    try {
+      const llmMessages = await buildChatLlmMessages({
+        history: params.history,
+        summary: params.summary,
+        currentPrompt: params.prompt,
+        attachments: params.attachments,
+        provider: params.provider,
+        model: params.model,
+        signal: run.controller.signal,
+      });
+
+      const turn = await streamChatCompletion({
+        provider: params.provider,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
+        messages: llmMessages,
+        signal: run.controller.signal,
+        onReasoningDelta: (chunk) => {
+          run.snapshot.reasoning += chunk;
+          this.broadcast(run, { event: "reasoning", data: { chunk } });
+        },
+        onContentDelta: (chunk) => {
+          run.snapshot.content += chunk;
+          this.broadcast(run, { event: "delta", data: { chunk } });
+        },
+      });
+
+      const doneIso = new Date().toISOString();
+      const replyContent = turn.content.trim() || run.snapshot.content.trim() || "（模型未返回正文内容）";
+      const reasoningText = turn.reasoning.trim() || run.snapshot.reasoning.trim() || null;
+
+      await db
+        .prepare(
+          `INSERT INTO chat_messages
+            (id, session_id, role, content, reasoning, provider, model, input_tokens, output_tokens, created_at)
+           VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          run.snapshot.assistantMessageId,
+          params.sessionId,
+          replyContent,
+          reasoningText,
+          params.provider,
+          params.model,
+          turn.usage.inputTokens ?? null,
+          turn.usage.outputTokens ?? null,
+          doneIso,
+        )
+        .run();
+
+      await db
+        .prepare("UPDATE chat_sessions SET updated_at = ? WHERE id = ?")
+        .bind(doneIso, params.sessionId)
+        .run();
+
+      if (params.accountId && (turn.usage.inputTokens || turn.usage.outputTokens)) {
+        try {
+          const rateInfo = await resolveDynamicRateCard(db, params.provider, params.model, params.effectiveTier);
+          const pricing = priceUsageBreakdown(
+            rateInfo.card,
+            {
+              inputTokens: turn.usage.inputTokens ?? 0,
+              outputTokens: turn.usage.outputTokens ?? 0,
+              cacheReadTokens: turn.usage.cacheReadTokens ?? 0,
+              cacheWriteTokens: turn.usage.cacheWriteTokens ?? 0,
+            },
+            true,
+            rateInfo.creditsPerYuan,
+          );
+          await settleUsageBilling(db, {
+            usageId: `chat:${run.snapshot.assistantMessageId}`,
+            accountId: params.accountId,
+            projectId: params.sessionId,
+            jobId: `chat:${run.snapshot.assistantMessageId}`,
+            provider: params.provider,
+            model: params.model,
+            officialCostCny: pricing.officialCostCny,
+            billedCostCny: pricing.billedCostCny,
+            billedCredits: pricing.billedCredits,
+            modelMultiplier: rateInfo.modelMultiplier,
+            memberDiscount: rateInfo.memberDiscount,
+            effectiveMultiplier: rateInfo.effectiveMultiplier,
+            trialFreeMode: rateInfo.trialFreeMode,
+          });
+        } catch {
+          // Do not fail chat reply if billing ledger write encounters transient error
+        }
+      }
+
+      let finalTitle = run.title;
+      if (params.shouldAutoName) {
+        finalTitle = await generateAiChatTitle(db, {
+          userPrompt: params.prompt,
+          assistantReply: replyContent,
+          provider: params.provider,
+          model: params.model,
+        });
+        if (finalTitle && finalTitle !== run.title) {
+          run.title = finalTitle;
+          await db
+            .prepare("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?")
+            .bind(finalTitle, new Date().toISOString(), params.sessionId)
+            .run();
+          this.broadcast(run, { event: "title", data: { sessionId: params.sessionId, title: finalTitle } });
+        }
+      }
+
+      const finalMessage: ChatMessageRecord = {
+        id: run.snapshot.assistantMessageId,
+        role: "assistant",
+        content: replyContent,
+        reasoning: reasoningText,
+        provider: params.provider,
+        model: params.model,
+        inputTokens: turn.usage.inputTokens ?? null,
+        outputTokens: turn.usage.outputTokens ?? null,
+        createdAt: doneIso,
+      };
+      run.snapshot.status = "done";
+      run.snapshot.content = replyContent;
+      run.snapshot.reasoning = reasoningText || "";
+      run.finalMessage = finalMessage;
+      run.done = true;
+
+      this.broadcast(run, {
+        event: "done",
+        data: {
+          sessionId: params.sessionId,
+          title: finalTitle,
+          assistantMessage: finalMessage,
+        },
+      });
+    } catch (err) {
+      const stoppedByUser = run.controller.signal.aborted;
+      const partialContent = run.snapshot.content.trim();
+      const partialReasoning = run.snapshot.reasoning.trim() || null;
+
+      if (stoppedByUser) {
+        const doneIso = new Date().toISOString();
+        const savedContent = partialContent || "（已停止生成）";
+        try {
+          await db
+            .prepare(
+              `INSERT INTO chat_messages
+                (id, session_id, role, content, reasoning, provider, model, created_at)
+               VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              run.snapshot.assistantMessageId,
+              params.sessionId,
+              savedContent,
+              partialReasoning,
+              params.provider,
+              params.model,
+              doneIso,
+            )
+            .run();
+          await db
+            .prepare("UPDATE chat_sessions SET updated_at = ? WHERE id = ?")
+            .bind(doneIso, params.sessionId)
+            .run();
+        } catch {
+          // ignore
+        }
+        const finalMessage: ChatMessageRecord = {
+          id: run.snapshot.assistantMessageId,
+          role: "assistant",
+          content: savedContent,
+          reasoning: partialReasoning,
+          provider: params.provider,
+          model: params.model,
+          createdAt: doneIso,
+        };
+        run.snapshot.status = "stopped";
+        run.snapshot.content = savedContent;
+        run.finalMessage = finalMessage;
+        run.done = true;
+        this.broadcast(run, {
+          event: "done",
+          data: {
+            sessionId: params.sessionId,
+            title: run.title,
+            assistantMessage: finalMessage,
+            stopped: true,
+          },
+        });
+      } else {
+        const msg = err instanceof Error ? err.message : "对话请求失败，请稍后重试。";
+        run.snapshot.status = "error";
+        run.snapshot.error = msg;
+        run.done = true;
+        // Persist partial output if some tokens already streamed so nothing vanishes
+        if (partialContent) {
+          const doneIso = new Date().toISOString();
+          try {
+            await db
+              .prepare(
+                `INSERT INTO chat_messages
+                  (id, session_id, role, content, reasoning, provider, model, created_at)
+                 VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)`,
+              )
+              .bind(
+                run.snapshot.assistantMessageId,
+                params.sessionId,
+                `${partialContent}\n\n（连接中断：${msg}）`,
+                partialReasoning,
+                params.provider,
+                params.model,
+                doneIso,
+              )
+              .run();
+          } catch {
+            // ignore
+          }
+        }
+        this.broadcast(run, { event: "error", data: { message: msg } });
+      }
+    } finally {
+      run.listeners.clear();
+      // Keep finished run briefly (30s) so clients re-attaching right as it finishes still get `done`
+      run.cleanupTimer = setTimeout(() => {
+        if (this.runs.get(params.sessionId) === run) {
+          this.runs.delete(params.sessionId);
+        }
+      }, 30_000);
+    }
+  }
+}
+
+const globalChatRunManager = globalThis as unknown as { __lcChatRunManager?: ChatRunManager };
+export const chatRunManager = (globalChatRunManager.__lcChatRunManager ??= new ChatRunManager());

@@ -120,6 +120,7 @@ export function Workspace({
     [name, setName] = useState(""),
     [projects, setProjects] = useState<ProjectSummary[]>([]),
     [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]),
+    [chatModelsById, setChatModelsById] = useState<Record<string, { provider: string; model: string; reasoningEffort: string | null }>>({}),
     [imageStudioState, setImageStudioState] = useState<{ loaded: boolean; enabled: boolean }>({
       loaded: false,
       enabled: false,
@@ -160,7 +161,13 @@ export function Workspace({
   }, [toolsOpen]);
   const catalog = useModelCatalog();
   const selected = threadId ?? projectId ?? "";
-  const scope = projectId ? `lc:workspace:${projectId}:${selected}:` : "lc:workspace:new:";
+  const scope = projectId
+    ? `lc:workspace:project:${projectId}:${selected}:`
+    : view === "chat"
+      ? chatId
+        ? `lc:workspace:chat:${chatId}:`
+        : "lc:workspace:chat:new:"
+      : "lc:workspace:new:";
   const [prompt, setPrompt] = useTabDraft(scope + "prompt");
   const [choice, setChoice] = useTabDraft(scope + "model");
   const [previousRequest, setPreviousRequest] = useTabDraft(scope + "send");
@@ -357,8 +364,46 @@ export function Workspace({
       { id: created.id, title: created.title, updatedAt: created.updatedAt },
       ...prev.filter((c) => c.id !== created.id),
     ]);
+    setChatModelsById((prev) => ({
+      ...prev,
+      [created.id]: {
+        provider: created.provider,
+        model: created.model,
+        reasoningEffort: created.reasoningEffort ?? null,
+      },
+    }));
+    // Clear the transient "new chat" model override so the next new chat starts on default
+    try {
+      sessionStorage.removeItem("lc:workspace:chat:new:model");
+      window.dispatchEvent(new Event("lc:tab-draft:lc:workspace:chat:new:model"));
+    } catch {
+      // ignore
+    }
     router.replace(`/workspace?view=chat&chatId=${encodeURIComponent(created.id)}`);
   }, [router]);
+
+  const handleChatSessionLoaded = useCallback((loaded: ChatSessionSummary) => {
+    setChatModelsById((prev) => ({
+      ...prev,
+      [loaded.id]: {
+        provider: loaded.provider,
+        model: loaded.model,
+        reasoningEffort: loaded.reasoningEffort ?? null,
+      },
+    }));
+  }, []);
+
+  const handleChatModelUsed = useCallback((targetChatId: string, used: ModelSelection) => {
+    setChatModelsById((prev) => ({
+      ...prev,
+      [targetChatId]: {
+        provider: used.provider,
+        model: used.model,
+        reasoningEffort: used.reasoningEffort ?? null,
+      },
+    }));
+    setChoice("");
+  }, [setChoice]);
 
   const handleChatTitleUpdated = useCallback((targetChatId: string, nextTitle: string) => {
     setChatSessions((prev) =>
@@ -366,11 +411,18 @@ export function Workspace({
     );
   }, []);
 
-  const thread = detail?.thread;
+  const thread = projectId && detail?.project.id === projectId ? detail.thread : undefined;
   const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"), catalog);
   const replacement = catalog.groups.find(group => group.provider === thread?.provider)?.models[0];
-  const model = readModelChoice(choice, catalog) ?? threadSelection ??
-    (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id, catalog)) ?? catalog.default;
+  const savedChatModel = !projectId && view === "chat" && chatId ? chatModelsById[chatId] : undefined;
+  const chatSelection = savedChatModel
+    ? readModelChoice([savedChatModel.provider, savedChatModel.model, savedChatModel.reasoningEffort || ""].join(":"), catalog)
+    : undefined;
+  const model = readModelChoice(choice, catalog) ??
+    (projectId
+      ? (threadSelection ?? (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id, catalog)))
+      : chatSelection) ??
+    catalog.default;
   function selectModel(selection: ModelSelection) { setChoice(encodeModelChoice(selection)); }
   const appearance: Appearance = {
     theme,
@@ -402,6 +454,17 @@ export function Workspace({
           .then((res) => {
             if (!cancelled) {
               setChatSessions(res.sessions.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })));
+              setChatModelsById((prev) => {
+                const next = { ...prev };
+                for (const s of res.sessions) {
+                  next[s.id] = {
+                    provider: s.provider,
+                    model: s.model,
+                    reasoningEffort: s.reasoningEffort ?? null,
+                  };
+                }
+                return next;
+              });
             }
           })
           .catch(() => {});
@@ -989,6 +1052,8 @@ export function Workspace({
             catalog={catalog}
             model={model}
             onSelectModel={selectModel}
+            onSessionLoaded={handleChatSessionLoaded}
+            onSessionModelUsed={handleChatModelUsed}
             onSessionCreated={handleChatCreated}
             onSessionTitleUpdated={handleChatTitleUpdated}
             onStartNewChat={() => router.push("/workspace?view=chat")}

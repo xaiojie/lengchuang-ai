@@ -35,6 +35,7 @@ import {
 import { api, errorText } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
 import type { ModelSelection } from "@/lib/models";
+import type { ActiveChatRunSnapshot } from "@/lib/platform/chat-run-manager";
 import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import { readBrowserAttachmentFile } from "./attachment-reader";
 import { MessageText } from "./MessageText";
@@ -69,6 +70,8 @@ export function WorkspaceChat({
   catalog,
   model,
   onSelectModel,
+  onSessionLoaded,
+  onSessionModelUsed,
   onSessionCreated,
   onSessionTitleUpdated,
   onStartNewChat,
@@ -78,6 +81,8 @@ export function WorkspaceChat({
   catalog: ModelCatalog;
   model: ModelSelection;
   onSelectModel: (choice: ModelSelection) => void;
+  onSessionLoaded?: (session: ChatSessionSummary) => void;
+  onSessionModelUsed?: (sessionId: string, model: ModelSelection) => void;
   onSessionCreated: (session: ChatSessionSummary) => void;
   onSessionTitleUpdated: (sessionId: string, title: string) => void;
   onStartNewChat: () => void;
@@ -94,13 +99,168 @@ export function WorkspaceChat({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({});
   const activeSessionRef = useRef<string | undefined>(sessionId);
-  const abortRef = useRef<AbortController | null>(null);
+  const sseAbortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const skipNextFetchRef = useRef<string | null>(null);
+  const onSessionLoadedRef = useRef(onSessionLoaded);
+  onSessionLoadedRef.current = onSessionLoaded;
+  const onSessionTitleUpdatedRef = useRef(onSessionTitleUpdated);
+  onSessionTitleUpdatedRef.current = onSessionTitleUpdated;
+
+  const consumeChatStream = useCallback(
+    async (
+      response: Response,
+      opts: {
+        initialSessionId?: string;
+        placeholderId: string;
+        controller: AbortController;
+        sentModel: ModelSelection;
+        nowIso: string;
+      },
+    ) => {
+      let boundSessionId = opts.initialSessionId;
+      const isCurrentSession = () => activeSessionRef.current === boundSessionId;
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("未收到流式响应");
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          let evt = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) evt = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          interface StreamPayload {
+            sessionId?: string;
+            isNew?: boolean;
+            title?: string;
+            chunk?: string;
+            message?: string;
+            assistantMessage?: LiveMessage;
+            content?: string;
+            reasoning?: string;
+            provider?: string;
+            model?: string;
+            createdAt?: string;
+          }
+          let payload: StreamPayload;
+          try {
+            payload = JSON.parse(dataStr) as StreamPayload;
+          } catch {
+            continue;
+          }
+          if (evt === "meta" && payload.sessionId) {
+            boundSessionId = payload.sessionId;
+            if (payload.isNew) {
+              activeSessionRef.current = payload.sessionId;
+              skipNextFetchRef.current = payload.sessionId;
+              setTitle(payload.title || "新对话");
+              onSessionCreated({
+                id: payload.sessionId,
+                title: payload.title || "新对话",
+                provider: opts.sentModel.provider,
+                model: opts.sentModel.model,
+                reasoningEffort: opts.sentModel.reasoningEffort,
+                createdAt: opts.nowIso,
+                updatedAt: opts.nowIso,
+              });
+            }
+          } else if (evt === "snapshot") {
+            if (!isCurrentSession()) continue;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === opts.placeholderId
+                  ? {
+                      ...m,
+                      content: typeof payload.content === "string" ? payload.content : m.content,
+                      reasoning: typeof payload.reasoning === "string" ? payload.reasoning : m.reasoning,
+                      provider: payload.provider || m.provider,
+                      model: payload.model || m.model,
+                      streaming: true,
+                    }
+                  : m,
+              ),
+            );
+            if (payload.reasoning) {
+              setOpenReasoning((prev) =>
+                prev[opts.placeholderId] === undefined ? { ...prev, [opts.placeholderId]: true } : prev,
+              );
+            }
+          } else if (evt === "reasoning" && typeof payload.chunk === "string") {
+            if (!isCurrentSession()) continue;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === opts.placeholderId ? { ...m, reasoning: (m.reasoning || "") + payload.chunk } : m,
+              ),
+            );
+            setOpenReasoning((prev) =>
+              prev[opts.placeholderId] === undefined ? { ...prev, [opts.placeholderId]: true } : prev,
+            );
+          } else if (evt === "delta" && typeof payload.chunk === "string") {
+            if (!isCurrentSession()) continue;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === opts.placeholderId ? { ...m, content: m.content + payload.chunk } : m,
+              ),
+            );
+          } else if (evt === "title" && payload.sessionId && payload.title) {
+            onSessionTitleUpdatedRef.current(payload.sessionId, payload.title);
+            if (activeSessionRef.current === payload.sessionId) {
+              setTitle(payload.title);
+            }
+          } else if (evt === "done" && payload.assistantMessage) {
+            if (!isCurrentSession()) continue;
+            const finalMsg = payload.assistantMessage as ChatMessageRecord;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === opts.placeholderId ? { ...finalMsg, streaming: false } : m)),
+            );
+            setStreaming(false);
+          } else if (evt === "error") {
+            if (!isCurrentSession()) continue;
+            setErrorMsg(payload.message || "对话生成中断");
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === opts.placeholderId
+                  ? { ...m, content: m.content || `（生成失败：${payload.message || "请重试"}）`, streaming: false }
+                  : m,
+              ),
+            );
+            setStreaming(false);
+          }
+        }
+      }
+      if (!opts.controller.signal.aborted && isCurrentSession()) {
+        setStreaming(false);
+        setMessages((prev) => prev.map((m) => (m.id === opts.placeholderId ? { ...m, streaming: false } : m)));
+      }
+    },
+    [onSessionCreated],
+  );
 
   useEffect(() => {
+    // Skip re-fetching if we just created and are actively streaming this exact session in-place
+    if (sessionId && skipNextFetchRef.current === sessionId) {
+      skipNextFetchRef.current = null;
+      activeSessionRef.current = sessionId;
+      return;
+    }
+
+    // Detach previous local SSE listener ONLY; background generation on server continues uninterrupted!
+    sseAbortRef.current?.abort();
+    sseAbortRef.current = null;
     activeSessionRef.current = sessionId;
+
     let active = true;
     async function syncSession() {
       if (!sessionId) {
@@ -108,26 +268,89 @@ export function WorkspaceChat({
         if (!active) return;
         setTitle("自由对话");
         setMessages([]);
+        setStreaming(false);
         setLoading(false);
         setErrorMsg("");
         return;
       }
-      // Skip re-fetching if we just created and streamed this session in-place
-      if (skipNextFetchRef.current === sessionId) {
-        skipNextFetchRef.current = null;
-        return;
-      }
       await Promise.resolve();
       if (!active) return;
+      setStreaming(false);
       setLoading(true);
       setErrorMsg("");
       try {
-        const res = await api<{ session: ChatSessionSummary; messages: ChatMessageRecord[] }>(
-          `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
-        );
+        const res = await api<{
+          session: ChatSessionSummary;
+          messages: ChatMessageRecord[];
+          activeRun?: ActiveChatRunSnapshot | null;
+        }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
         if (!active) return;
         setTitle(res.session.title);
-        setMessages(res.messages || []);
+        onSessionLoadedRef.current?.(res.session);
+
+        const baseMessages: LiveMessage[] = res.messages || [];
+        const liveRun = res.activeRun;
+        if (liveRun && liveRun.status === "running") {
+          const placeholderId = liveRun.assistantMessageId;
+          const alreadySaved = baseMessages.some((m) => m.id === placeholderId);
+          setMessages(
+            alreadySaved
+              ? baseMessages
+              : [
+                  ...baseMessages,
+                  {
+                    id: placeholderId,
+                    role: "assistant",
+                    content: liveRun.content || "",
+                    reasoning: liveRun.reasoning || "",
+                    provider: liveRun.provider,
+                    model: liveRun.model,
+                    createdAt: liveRun.createdAt,
+                    streaming: true,
+                  },
+                ],
+          );
+          if (liveRun.reasoning) {
+            setOpenReasoning((prev) => ({ ...prev, [placeholderId]: true }));
+          }
+          setStreaming(true);
+          setLoading(false);
+
+          const controller = new AbortController();
+          sseAbortRef.current = controller;
+          try {
+            const streamRes = await fetch(
+              withBasePath(`/api/chat/stream?sessionId=${encodeURIComponent(sessionId)}`),
+              {
+                method: "GET",
+                credentials: "same-origin",
+                signal: controller.signal,
+              },
+            );
+            if (streamRes.ok && active) {
+              await consumeChatStream(streamRes, {
+                initialSessionId: sessionId,
+                placeholderId,
+                controller,
+                sentModel: {
+                  provider: liveRun.provider,
+                  model: liveRun.model,
+                  reasoningEffort: liveRun.reasoningEffort ?? undefined,
+                },
+                nowIso: liveRun.createdAt,
+              });
+            }
+          } catch {
+            // Detached while switching away; server continues running cleanly
+          } finally {
+            if (sseAbortRef.current === controller) {
+              sseAbortRef.current = null;
+            }
+          }
+          return;
+        }
+
+        setMessages(baseMessages);
       } catch (err) {
         if (active) setErrorMsg(errorText(err));
       } finally {
@@ -138,7 +361,7 @@ export function WorkspaceChat({
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [sessionId, consumeChatStream]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -148,7 +371,8 @@ export function WorkspaceChat({
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      // Only detach browser SSE reader on unmount; server-side chat generation continues & saves!
+      sseAbortRef.current?.abort();
     };
   }, []);
 
@@ -218,8 +442,15 @@ export function WorkspaceChat({
   }
 
   function stopStreaming() {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    const targetSessionId = activeSessionRef.current;
+    if (targetSessionId) {
+      void fetch(withBasePath(`/api/chat/stream?sessionId=${encodeURIComponent(targetSessionId)}`), {
+        method: "DELETE",
+        credentials: "same-origin",
+      }).catch(() => {});
+    }
+    sseAbortRef.current?.abort();
+    sseAbortRef.current = null;
     setStreaming(false);
     setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
   }
@@ -229,6 +460,8 @@ export function WorkspaceChat({
     if ((!prompt.trim() && attachments.length === 0) || streaming) return;
     const userText = prompt.trim() || "请帮我分析上传的图片或文件内容。";
     const sendAtts = [...attachments];
+    const sentModel = { ...model };
+    const initialSessionId = activeSessionRef.current || undefined;
     const displayText =
       sendAtts.length > 0
         ? `${userText}\n\n${sendAtts.map((a) => `[已附带${a.kind === "image" ? "图片" : "文件"}: ${a.name}]`).join(" ")}`
@@ -237,6 +470,10 @@ export function WorkspaceChat({
     const tempUserId = `u-${Date.now()}`;
     const tempAssistantId = `a-${Date.now()}`;
     const nowIso = new Date().toISOString();
+
+    if (initialSessionId) {
+      onSessionModelUsed?.(initialSessionId, sentModel);
+    }
 
     setPrompt("");
     setAttachments([]);
@@ -250,15 +487,15 @@ export function WorkspaceChat({
         role: "assistant",
         content: "",
         reasoning: "",
-        provider: model.provider,
-        model: model.model,
+        provider: sentModel.provider,
+        model: sentModel.model,
         createdAt: nowIso,
         streaming: true,
       },
     ]);
 
     const controller = new AbortController();
-    abortRef.current = controller;
+    sseAbortRef.current = controller;
 
     try {
       const response = await fetch(withBasePath("/api/chat/stream"), {
@@ -266,12 +503,12 @@ export function WorkspaceChat({
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sessionId: activeSessionRef.current || undefined,
+          sessionId: initialSessionId,
           prompt: userText,
           attachments: sendAtts.length ? sendAtts : undefined,
-          provider: model.provider,
-          model: model.model,
-          reasoningEffort: model.reasoningEffort,
+          provider: sentModel.provider,
+          model: sentModel.model,
+          reasoningEffort: sentModel.reasoningEffort,
         }),
         signal: controller.signal,
       });
@@ -279,104 +516,33 @@ export function WorkspaceChat({
       if (!response.ok) {
         const errBody = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
         const msg = errBody?.error || `请求失败（HTTP ${response.status}）`;
-        setErrorMsg(msg);
-        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+        if (activeSessionRef.current === initialSessionId) {
+          setErrorMsg(msg);
+          setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+        }
         if (response.status === 402) {
           onOpenPricing(errBody?.code === "INSUFFICIENT_CREDITS" ? "credits" : "plans", msg);
         }
         return;
       }
 
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("未收到流式响应");
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx: number;
-        while ((idx = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          let evt = "message";
-          let dataStr = "";
-          for (const line of block.split("\n")) {
-            if (line.startsWith("event:")) evt = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-          interface StreamPayload {
-            sessionId?: string;
-            isNew?: boolean;
-            title?: string;
-            chunk?: string;
-            message?: string;
-            assistantMessage?: LiveMessage;
-          }
-          let payload: StreamPayload;
-          try {
-            payload = JSON.parse(dataStr) as StreamPayload;
-          } catch {
-            continue;
-          }
-          if (evt === "meta" && payload.sessionId) {
-            if (payload.isNew) {
-              activeSessionRef.current = payload.sessionId;
-              skipNextFetchRef.current = payload.sessionId;
-              setTitle(payload.title || "新对话");
-              onSessionCreated({
-                id: payload.sessionId,
-                title: payload.title || "新对话",
-                provider: model.provider,
-                model: model.model,
-                reasoningEffort: model.reasoningEffort,
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              });
-            }
-          } else if (evt === "reasoning" && typeof payload.chunk === "string") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === tempAssistantId ? { ...m, reasoning: (m.reasoning || "") + payload.chunk } : m,
-              ),
-            );
-            setOpenReasoning((prev) => (prev[tempAssistantId] === undefined ? { ...prev, [tempAssistantId]: true } : prev));
-          } else if (evt === "delta" && typeof payload.chunk === "string") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === tempAssistantId ? { ...m, content: m.content + payload.chunk } : m,
-              ),
-            );
-          } else if (evt === "title" && payload.sessionId && payload.title) {
-            setTitle(payload.title);
-            onSessionTitleUpdated(payload.sessionId, payload.title);
-          } else if (evt === "done" && payload.assistantMessage) {
-            const finalMsg = payload.assistantMessage as ChatMessageRecord;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === tempAssistantId ? { ...finalMsg, streaming: false } : m)),
-            );
-          } else if (evt === "error") {
-            setErrorMsg(payload.message || "对话生成中断");
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === tempAssistantId
-                  ? { ...m, content: m.content || `（生成失败：${payload.message || "请重试"}）`, streaming: false }
-                  : m,
-              ),
-            );
-          }
-        }
-      }
+      await consumeChatStream(response, {
+        initialSessionId,
+        placeholderId: tempAssistantId,
+        controller,
+        sentModel,
+        nowIso,
+      });
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && activeSessionRef.current === initialSessionId) {
         setErrorMsg(err instanceof Error ? err.message : "网络连接失败，请重试。");
         setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, streaming: false } : m)));
       }
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
+      if (sseAbortRef.current === controller) {
+        sseAbortRef.current = null;
+        setStreaming(false);
+      }
     }
   }
 
@@ -400,7 +566,7 @@ export function WorkspaceChat({
           <h1 title={title}>{title}</h1>
           <span className="ws-chat-mode-badge">多轮记忆对话 · 无沙箱极速响应</span>
         </div>
-        <button type="button" className="ws-outlined" onClick={onStartNewChat} disabled={streaming}>
+        <button type="button" className="ws-outlined" onClick={onStartNewChat}>
           <Plus size={14} aria-hidden="true" />
           新建对话
         </button>
@@ -420,7 +586,7 @@ export function WorkspaceChat({
             </span>
             <h2>有什么想聊的或需要思考的？</h2>
             <p>
-              不启动代码沙箱与构建工具，直接与 DeepSeek / Kimi / 智谱 GLM 进行极速多轮问答、文案润色、方案拆解与看图分析，会话名称会由 AI 自动总结生成。
+              不启动代码沙箱与构建工具，直接与 Claude 等旗舰模型进行极速多轮问答、文案润色、方案拆解与看图分析，支持后台持续回复与会话自动命名。
             </p>
             <div className="ws-chat-starters">
               {CHAT_STARTERS.map((item) => (

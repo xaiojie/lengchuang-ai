@@ -298,13 +298,26 @@ async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+type AnthropicThinkingMode = "off" | "enabled" | "adaptive";
+
+function prefersAdaptiveThinking(model: string): boolean {
+  return /claude-fable/i.test(model);
+}
+
+function mapAdaptiveEffort(effort?: ReasoningEffort | null): "low" | "medium" | "high" | "max" {
+  if (effort === "low") return "low";
+  if (effort === "medium") return "medium";
+  if (effort === "max" || effort === "xhigh") return "max";
+  return "high";
+}
+
 function buildAnthropicPayload(params: {
   model: string;
   messages: ChatMessageParam[];
   tools?: ChatToolDefinition[];
   maxTokens: number;
   reasoningEffort?: ReasoningEffort | null;
-  useThinking: boolean;
+  thinkingMode: AnthropicThinkingMode;
   allowMultimodal: boolean;
   usePromptCache: boolean;
 }): Record<string, unknown> {
@@ -446,7 +459,10 @@ function buildAnthropicPayload(params: {
   if (toolsPayload) {
     body.tools = toolsPayload;
   }
-  if (params.useThinking && params.reasoningEffort && params.reasoningEffort !== "none") {
+  if (params.thinkingMode === "adaptive" && params.reasoningEffort && params.reasoningEffort !== "none") {
+    body.thinking = { type: "adaptive" };
+    body.output_config = { effort: mapAdaptiveEffort(params.reasoningEffort) };
+  } else if (params.thinkingMode === "enabled" && params.reasoningEffort && params.reasoningEffort !== "none") {
     const budget =
       params.reasoningEffort === "low"
         ? 2048
@@ -522,7 +538,12 @@ async function streamAnthropicCompletion(params: {
 }): Promise<StreamTurnResult> {
   const maxTokenTiers = maxTokenTiersFor("anthropic", params.model);
   let maxTokenIdx = 0;
-  let useThinking = Boolean(params.reasoningEffort && params.reasoningEffort !== "none");
+  let thinkingMode: AnthropicThinkingMode =
+    params.reasoningEffort && params.reasoningEffort !== "none"
+      ? prefersAdaptiveThinking(params.model)
+        ? "adaptive"
+        : "enabled"
+      : "off";
   let allowMultimodal = hasMultimodalContent(params.messages);
   let usePromptCache = true;
   let res!: Response;
@@ -536,7 +557,7 @@ async function streamAnthropicCompletion(params: {
       tools: params.tools,
       maxTokens: maxTokenTiers[maxTokenIdx],
       reasoningEffort: params.reasoningEffort,
-      useThinking,
+      thinkingMode,
       allowMultimodal,
       usePromptCache,
     });
@@ -567,8 +588,12 @@ async function streamAnthropicCompletion(params: {
         maxTokenIdx++;
         continue;
       }
-      if (useThinking) {
-        useThinking = false;
+      if (thinkingMode === "enabled" && /adaptive/i.test(errBody)) {
+        thinkingMode = "adaptive";
+        continue;
+      }
+      if (thinkingMode !== "off") {
+        thinkingMode = "off";
         continue;
       }
       throw new Error(`Anthropic 模型请求失败（HTTP ${res.status}）：${errBody.slice(0, 300).replace(/\s+/g, " ")}`);

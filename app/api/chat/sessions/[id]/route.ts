@@ -1,4 +1,5 @@
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
+import { chatRunManager } from "@/lib/platform/chat-run-manager";
 import {
   deleteChatSession,
   getChatMessages,
@@ -20,7 +21,8 @@ export function GET(request: Request, { params }: Context) {
     const session = await getChatSession(db, id, visitor.ownerId, account?.id ?? null);
     if (!session) throw new ApiError(404, "未找到该对话会话。");
     const messages = await getChatMessages(db, id);
-    return reply({ session, messages }, 200, visitor.cookie);
+    const activeRun = chatRunManager.getActiveRun(id);
+    return reply({ session, messages, activeRun }, 200, visitor.cookie);
   });
 }
 
