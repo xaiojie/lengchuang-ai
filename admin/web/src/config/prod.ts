@@ -11,7 +11,8 @@ export default {
 		if (mode == 'static') {
 			return location.origin;
 		} else {
-			return '/ops/api';
+			const base = (import.meta.env.BASE_URL || '/ops/').replace(/\/+$/, '');
+			return `${base}/api`;
 		}
 	}
 };

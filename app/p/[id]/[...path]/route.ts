@@ -1,4 +1,5 @@
 import { getDb } from "@/db";
+import { withBasePath } from "@/lib/base-path";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import { proxyToContainer } from "@/lib/sandbox/proxy";
 
@@ -48,7 +49,7 @@ async function handlePublishedSubpath(request: Request, { params }: Context) {
     request,
     targetOrigin: runtime.internalUrl,
     subPath,
-    basePath: `/p/${encodeURIComponent(id)}`,
+    basePath: withBasePath(`/p/${encodeURIComponent(id)}`),
     rewriteDevAssets: false,
   });
 }

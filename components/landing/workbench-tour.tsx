@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   ArrowUpRight,
   Check,
@@ -231,9 +232,9 @@ export function WorkbenchTour() {
                     {hasStampCard ? <RotateCcw size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
                     {hasStampCard ? "试着移除集点卡" : "试着加张集点卡"}
                   </button>
-                  <a href="/workspace" className="wt-open-inline">
+                  <Link href="/workspace" prefetch={false} className="wt-open-inline">
                     进入工作台 <ArrowUpRight size={14} aria-hidden="true" />
-                  </a>
+                  </Link>
                 </div>
               </div>
 

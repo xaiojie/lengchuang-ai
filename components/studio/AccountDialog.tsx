@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { validDestination } from "@/lib/destination";
 import { useBrandTheme } from "@/lib/local-preference";
+import { withBasePath } from "@/lib/base-path";
 import { AccountForm, accountHref, type AccountMode } from "./AccountForm";
 import "./account-dialog.css";
 
@@ -70,13 +71,14 @@ function AccountDialog({ request, close }: { request: DialogRequest; close: () =
       close();
       return;
     }
-    const target = new URL(next, window.location.origin);
+    const resolvedNext = withBasePath(next);
+    const target = new URL(resolvedNext, window.location.origin);
     if (target.pathname === window.location.pathname && target.search === window.location.search) {
       // A same-page hash navigation alone would leave the guest workspace mounted.
-      if (target.hash && target.hash !== window.location.hash) window.history.replaceState(window.history.state, "", next);
+      if (target.hash && target.hash !== window.location.hash) window.history.replaceState(window.history.state, "", resolvedNext);
       window.location.reload();
     } else {
-      window.location.assign(next);
+      window.location.assign(resolvedNext);
     }
   }
 

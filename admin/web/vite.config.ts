@@ -16,6 +16,7 @@ function toPath(dir: string) {
 // https://vitejs.dev/config
 export default ({ mode }: ConfigEnv): UserConfig => {
 	const isDev = mode === 'development';
+	const adminBase = (process.env.VITE_ADMIN_BASE || '/ops/').replace(/\/?$/, '/');
 
 	return {
 		plugins: [
@@ -43,7 +44,7 @@ export default ({ mode }: ConfigEnv): UserConfig => {
 				include: [toPath('./src/{modules,plugins}/**/locales/**')]
 			})
 		],
-		base: isDev ? '/' : '/ops/',
+		base: isDev ? '/' : adminBase,
 		server: {
 			port: 9000,
 			proxy,

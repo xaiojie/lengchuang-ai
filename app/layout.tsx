@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { AccountDialogProvider } from "@/components/studio/AccountDialog";
 import { DEFAULT_KEYWORDS, SITE_NAME, SITE_URL } from "@/lib/seo";
+import { withBasePath } from "@/lib/base-path";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -9,7 +10,7 @@ export const metadata: Metadata = {
   description:
     "把想法写给棱创AI，无需配环境或部署服务器，用中文对话几分钟生成带后端接口、SQLite 持久化与双端实测的完整 Web 应用。",
   keywords: DEFAULT_KEYWORDS,
-  icons: { icon: { url: "/lingchuang-icon.png", sizes: "64x64", type: "image/png" } },
+  icons: { icon: { url: withBasePath("/lingchuang-icon.png"), sizes: "64x64", type: "image/png" } },
   openGraph: {
     type: "website",
     locale: "zh_CN",

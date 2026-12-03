@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { workspaceKeyFor } from "@/lib/agent/run-manager";
+import { withBasePath } from "@/lib/base-path";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, reply, withApi } from "@/lib/platform/http";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
@@ -120,7 +121,7 @@ export function POST(request: Request, { params }: Context) {
     });
 
     return reply({
-      url: `/p/${encodeURIComponent(id)}/`,
+      url: withBasePath(`/p/${encodeURIComponent(id)}/`),
       versionId,
       publishedAt: nowIso,
       runtime: deployed.runtime,

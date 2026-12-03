@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api, errorText, RequestError } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import type { PricingView } from "./PricingDialog";
 
 interface StudioImageModel {
@@ -176,7 +177,7 @@ export function WorkspaceImageStudio({
     if (deletingId) return;
     setDeletingId(item.id);
     try {
-      await fetch("/api/image-studio/history", {
+      await fetch(withBasePath("/api/image-studio/history"), {
         method: "DELETE",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -369,7 +370,7 @@ export function WorkspaceImageStudio({
                     aria-label="放大查看生成图片"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={item.imageUrl} alt={item.prompt.slice(0, 60)} loading="lazy" decoding="async" />
+                    <img src={withBasePath(item.imageUrl)} alt={item.prompt.slice(0, 60)} loading="lazy" decoding="async" />
                     <span className="ws-img-size-tag">{item.size}</span>
                   </button>
                   <div className="ws-img-card-body">
@@ -384,7 +385,7 @@ export function WorkspaceImageStudio({
                         >
                           {copiedId === item.id ? <Check size={13} /> : <Copy size={13} />}
                         </button>
-                        <a href={item.imageUrl} download={item.fileName} title="下载原图">
+                        <a href={withBasePath(item.imageUrl)} download={item.fileName} title="下载原图">
                           <Download size={13} />
                         </a>
                         <button
@@ -428,7 +429,7 @@ export function WorkspaceImageStudio({
             </button>
             <div className="ws-img-modal-media">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={previewItem.imageUrl} alt={previewItem.prompt} />
+              <img src={withBasePath(previewItem.imageUrl)} alt={previewItem.prompt} />
             </div>
             <div className="ws-case-modal-content">
               <span className="ws-kicker">
@@ -447,7 +448,7 @@ export function WorkspaceImageStudio({
                   <Wand2 size={14} aria-hidden="true" />
                   填入微调再生成
                 </button>
-                <a className="ws-primary" href={previewItem.imageUrl} download={previewItem.fileName}>
+                <a className="ws-primary" href={withBasePath(previewItem.imageUrl)} download={previewItem.fileName}>
                   <Download size={14} aria-hidden="true" />
                   下载高清原图
                 </a>

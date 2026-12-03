@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PlatformDatabase } from "@/db";
+import { withBasePath } from "@/lib/base-path";
 import { requireThread } from "@/lib/platform/access";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { appendVersion, checkSource, draftPublicationBase, type ProjectThread } from "@/lib/platform/threads";
@@ -59,7 +60,7 @@ async function checkPublish(tx: PlatformDatabase, thread: ProjectThread, data: R
     return reply({code: "draft_conflict", error: "对话草稿已更新。要发布历史内容，请先恢复为新的草稿版本。", draftVersionId: thread.headVersionId}, 409);
   const current = (await publication(tx, thread.projectId))?.versionId ?? null;
   // A repeated publish of the same immutable version changes no data.
-  if (current === data.version) return reply({url: "/p/" + thread.projectId});
+  if (current === data.version) return reply({url: withBasePath("/p/" + thread.projectId)});
   const seen = data.basePublishedVersionId;
   if (seen !== undefined && seen !== null && (typeof seen !== "string" || !seen || seen.length > 128))
     throw new ApiError(400, "公开版本标识无效，请重新打开发布面板。");
@@ -78,7 +79,7 @@ async function publish(tx: PlatformDatabase, thread: ProjectThread, data: Record
     ON DUPLICATE KEY UPDATE version_id=?,published_at=?`).bind(thread.projectId, version, at, version, at).run();
   await tx.prepare("UPDATE project_threads SET published_base_version_id=? WHERE id=? AND project_id=?")
     .bind(version, thread.id, thread.projectId).run();
-  return reply({url: "/p/" + thread.projectId});
+  return reply({url: withBasePath("/p/" + thread.projectId)});
 }
 
 function retainedDraft(thread: ProjectThread, retainedVersionId: string) {

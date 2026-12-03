@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { withBasePath } from "@/lib/base-path";
 import { computeDiff } from "./diff";
 import type {
   ExecCommandResult,
@@ -534,8 +535,8 @@ class DockerSandboxManager implements SandboxProvider {
 
     await this.ensureIsolatedNetwork();
 
-    // 1. Run production TypeScript check + Vite build rooted at /p/<projectId>/ inside a one-shot isolated container
-    const basePath = `/p/${encodeURIComponent(projectId)}/`;
+    // 1. Run production TypeScript check + Vite build rooted at /p/<projectId>/ (with BASE_PATH if set) inside a one-shot isolated container
+    const basePath = withBasePath(`/p/${encodeURIComponent(projectId)}/`);
     const buildCmd = [
       "set -e",
       "mkdir -p /workspace/data",

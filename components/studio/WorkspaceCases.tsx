@@ -8,6 +8,7 @@ import KimiIcon from "@lobehub/icons/es/Kimi/components/Color";
 import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
 import ZhipuIcon from "@lobehub/icons/es/Zhipu/components/Color";
 import type { ShowcaseCase } from "@/components/landing/gallery-data";
+import { withBasePath } from "@/lib/base-path";
 import type { ShowcaseModelProvider } from "@/lib/platform/showcase-cases";
 
 export interface WorkspaceCaseItem extends ShowcaseCase {
@@ -140,7 +141,7 @@ export function WorkspaceCases({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/cases?scope=workspace", { cache: "no-store" })
+    fetch(withBasePath("/api/cases?scope=workspace"), { cache: "no-store" })
       .then((res) => (res.ok ? (res.json() as Promise<{ cases?: WorkspaceCaseItem[]; fromDb?: boolean }>) : null))
       .then((data) => {
         if (!active || !data?.fromDb || !Array.isArray(data.cases)) return;
@@ -274,7 +275,7 @@ export function WorkspaceCases({
                   onClick={() => setSelected(item)}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={item.image} alt={item.title} width={1040} height={650} loading="lazy" decoding="async" />
+                  <img src={withBasePath(item.image)} alt={item.title} width={1040} height={650} loading="lazy" decoding="async" />
                   <span className="ws-case-badge">{item.category}</span>
                 </button>
                 <div className="ws-case-body">
@@ -311,7 +312,7 @@ export function WorkspaceCases({
                     {item.previewUrl && (
                       <a
                         className="ws-outlined"
-                        href={item.previewUrl}
+                        href={withBasePath(item.previewUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -373,7 +374,7 @@ export function WorkspaceCases({
               style={selected.coverBg ? { backgroundColor: selected.coverBg } : undefined}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={selected.image} alt={`${selected.title} 界面预览`} width={1040} height={650} />
+              <img src={withBasePath(selected.image)} alt={`${selected.title} 界面预览`} width={1040} height={650} />
             </div>
             <div className="ws-case-modal-content">
               <span className="ws-kicker">{selected.category} · {selected.stack}</span>
@@ -409,7 +410,7 @@ export function WorkspaceCases({
                 {selected.previewUrl && (
                   <a
                     className="ws-outlined"
-                    href={selected.previewUrl}
+                    href={withBasePath(selected.previewUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                   >

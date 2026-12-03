@@ -2,6 +2,7 @@
 
 import { ArrowDown, ArrowUp, ArrowUpRight, ExternalLink, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { withBasePath } from "@/lib/base-path";
 import { showcaseCases, type ShowcaseCase } from "./gallery-data";
 import "./gallery.css";
 
@@ -35,7 +36,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/cases?scope=home", { cache: "no-store" })
+    fetch(withBasePath("/api/cases?scope=home"), { cache: "no-store" })
       .then((res) => (res.ok ? (res.json() as Promise<{ cases?: ShowcaseCase[]; fromDb?: boolean }>) : null))
       .then((data) => {
         if (!active || !data?.fromDb || !Array.isArray(data.cases)) return;
@@ -144,7 +145,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
               <span className="mk-cases__cover">
                 {/* Each cover is a local, pre-sized WebP of an individually designed app. */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={item.image} alt="" width={1040} height={650} loading="lazy" decoding="async" />
+                <img src={withBasePath(item.image)} alt="" width={1040} height={650} loading="lazy" decoding="async" />
                 <span className="mk-cases__badge">{item.category}</span>
                 {item.isLive && <span className="mk-cases__live">在线可体验</span>}
                 <span className="mk-cases__open"><ArrowUpRight size={16} aria-hidden="true" /></span>
@@ -187,7 +188,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
             </button>
             <div className="mk-case-dialog__media">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img className="mk-case-dialog__image" src={selected.image} alt={`${selected.title}的应用界面`}
+              <img className="mk-case-dialog__image" src={withBasePath(selected.image)} alt={`${selected.title}的应用界面`}
                 width={1040} height={650} />
             </div>
             <div className="mk-case-dialog__footer">
@@ -201,7 +202,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
                 </div>
                 {selected.previewUrl && (
                   <a
-                    href={selected.previewUrl}
+                    href={withBasePath(selected.previewUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mk-case-dialog__live-link"

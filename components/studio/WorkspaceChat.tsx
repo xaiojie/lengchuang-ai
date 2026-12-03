@@ -33,6 +33,7 @@ import {
   type UploadedAttachmentInput,
 } from "@/lib/agent/attachments";
 import { api, errorText } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import type { ModelSelection } from "@/lib/models";
 import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import { readBrowserAttachmentFile } from "./attachment-reader";
@@ -260,7 +261,7 @@ export function WorkspaceChat({
     abortRef.current = controller;
 
     try {
-      const response = await fetch("/api/chat/stream", {
+      const response = await fetch(withBasePath("/api/chat/stream"), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },

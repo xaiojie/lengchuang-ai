@@ -33,6 +33,7 @@ import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from
 import type { ModelSelection, Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import { Sidebar, type Appearance, type ChatSessionItem, type ProjectSummary, type ThreadSummary } from "./Sidebar";
 import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
@@ -950,7 +951,7 @@ export function Workspace({
         onLogout={() => {
           clearThreadDataCache();
           void api("/api/auth/logout", {})
-            .then(() => location.replace("/"))
+            .then(() => location.replace(withBasePath("/")))
             .catch((ex) => setError(errorText(ex)));
         }}
       />

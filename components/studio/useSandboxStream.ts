@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isTerminalRun, type AgentRunSnapshot, type TerminalRunStatus } from "@/lib/agent/types";
+import { withBasePath } from "@/lib/base-path";
 
 export function useSandboxStream({
   projectId,
@@ -29,7 +30,7 @@ export function useSandboxStream({
   useEffect(() => {
     if (!projectId || !activeJobId) return;
     const params = new URLSearchParams({ thread: threadId, jobId: activeJobId });
-    const url = `/api/sandbox/${encodeURIComponent(projectId)}/stream?${params.toString()}`;
+    const url = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/stream?${params.toString()}`);
     const source = new EventSource(url);
 
     let attached = true;

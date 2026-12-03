@@ -1,3 +1,5 @@
+import { BASE_PATH } from "@/lib/base-path";
+
 const STRIP_REQUEST_HEADERS = new Set([
   "host",
   "connection",
@@ -16,9 +18,27 @@ const STRIP_RESPONSE_HEADERS = new Set([
   "content-encoding",
 ]);
 
+function legacyPublishedPrefix(cleanBase: string): string {
+  if (!BASE_PATH) return "";
+  if (cleanBase.startsWith(`${BASE_PATH}/p/`)) {
+    return cleanBase.slice(BASE_PATH.length);
+  }
+  return "";
+}
+
+function rewriteLegacyPublishedPrefix(text: string, cleanBase: string): string {
+  const legacy = legacyPublishedPrefix(cleanBase);
+  if (!legacy) return text;
+  const escaped = legacy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Replace `/p/<id>/` when NOT already preceded by BASE_PATH (e.g. `/ai/p/<id>/`)
+  const bpEscaped = BASE_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`(?<!${bpEscaped})${escaped}/`, "g"), `${cleanBase}/`);
+}
+
 function shouldRewriteRootUrl(urlPath: string, cleanBase: string): boolean {
   if (!urlPath.startsWith("/") || urlPath.startsWith("//")) return false;
   if (urlPath === cleanBase || urlPath.startsWith(`${cleanBase}/`)) return false;
+  if (BASE_PATH && (urlPath === BASE_PATH || urlPath.startsWith(`${BASE_PATH}/`))) return false;
   if (urlPath.startsWith("/_next/") || urlPath.startsWith("/api/sandbox/") || urlPath.startsWith("/p/")) return false;
   return true;
 }
@@ -29,7 +49,7 @@ function shouldRewriteRootUrl(urlPath: string, cleanBase: string): boolean {
  */
 export function rewriteCssUrls(css: string, basePath: string): string {
   const cleanBase = basePath.replace(/\/+$/, "");
-  return css
+  return rewriteLegacyPublishedPrefix(css, cleanBase)
     .replace(/url\(\s*(['"]?)\.\/([^)'"\s]+)\1\s*\)/gi, (_m, q: string, rest: string) => {
       return `url(${q}${cleanBase}/${rest}${q})`;
     })
@@ -48,6 +68,13 @@ export function buildApiShimScript(basePath: string, includeErrorOverlay = false
   const overlayCode = includeErrorOverlay
     ? `function showErr(m){if(!m)return;var msg=String(m).slice(0,500);try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"lc-preview-runtime-error",message:msg},"*");}}catch(e){}if(!document.body){window.addEventListener("DOMContentLoaded",function(){showErr(msg);},{once:true});return;}var b=document.getElementById("__lc_err_bar");if(!b){b=document.createElement("div");b.id="__lc_err_bar";b.style.cssText="position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;background:rgba(15,23,42,.95);color:#fecaca;border:1px solid rgba(248,113,113,.45);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 12px 30px rgba(0,0,0,.35);display:flex;align-items:flex-start;gap:10px;";b.innerHTML='<div style="flex:1;min-width:0;word-break:break-word;"><strong style="color:#f87171;display:block;margin-bottom:2px;">页面运行时异常</strong><span id="__lc_err_txt"></span></div><button id="__lc_err_cp" style="border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;flex:none;">复制报错</button><button id="__lc_err_x" style="border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;flex:none;">×</button>';document.body.appendChild(b);document.getElementById("__lc_err_x").onclick=function(){b.remove();};document.getElementById("__lc_err_cp").onclick=function(){var t=document.getElementById("__lc_err_txt");if(t&&navigator.clipboard)navigator.clipboard.writeText(t.textContent||"");};}var s=document.getElementById("__lc_err_txt");if(s)s.textContent=msg;}window.addEventListener("error",function(ev){showErr((ev&&ev.error&&ev.error.message)||ev.message||"未知脚本错误");});window.addEventListener("unhandledrejection",function(ev){var r=ev&&ev.reason;showErr((r&&r.message)||String(r||"未处理的异步异常"));});`
     : "";
+  const legacyPrefix = legacyPublishedPrefix(cleanBase);
+  const legacyAssetClause = legacyPrefix
+    ? `if(s.indexOf(${JSON.stringify(legacyPrefix + "/")})===0)return B+s.slice(${legacyPrefix.length});`
+    : "";
+  const bpSkipClause = BASE_PATH
+    ? `||s.indexOf(${JSON.stringify(BASE_PATH + "/")})===0`
+    : "";
   const assetInterceptCode =
     `function rwAsset(u){` +
     `if(typeof u!=="string")return u;` +
@@ -55,8 +82,9 @@ export function buildApiShimScript(basePath: string, includeErrorOverlay = false
     `if(!s||s===B||s.indexOf(B+"/")===0)return u;` +
     `if(s.indexOf("http://")===0||s.indexOf("https://")===0||s.indexOf("data:")===0||s.indexOf("blob:")===0||s.indexOf("//")===0||s.charAt(0)==="#"||s.indexOf("mailto:")===0||s.indexOf("tel:")===0||s.indexOf("javascript:")===0)return u;` +
     `if(s.indexOf("./")===0)return B+"/"+s.slice(2);` +
+    legacyAssetClause +
     `if(s.charAt(0)==="/"){` +
-    `if(s.indexOf("/_next/")===0||s.indexOf("/api/sandbox/")===0||s.indexOf("/p/")===0)return u;` +
+    `if(s.indexOf("/_next/")===0||s.indexOf("/api/sandbox/")===0||s.indexOf("/p/")===0${bpSkipClause})return u;` +
     `return B+s;` +
     `}` +
     `return u;` +
@@ -82,7 +110,7 @@ export function buildApiShimScript(basePath: string, includeErrorOverlay = false
 
 function rewriteHtml(html: string, basePath: string, rewriteDevAssets: boolean): string {
   const cleanBase = basePath.replace(/\/+$/, "");
-  let out = html;
+  let out = rewriteLegacyPublishedPrefix(html, cleanBase);
 
   if (rewriteDevAssets) {
     // 1. Rewrite inline <script type="module"> blocks (e.g. Vite React Refresh preamble `/@react-refresh`)
@@ -260,6 +288,17 @@ export async function proxyToContainer(params: {
   ) {
     const js = await upstream.text();
     const rewritten = rewriteDevJs(js, basePath, normalizedSub === "/@vite/client");
+    respHeaders.set("Cache-Control", "no-store");
+    return new Response(rewritten, { status: upstream.status, headers: respHeaders });
+  }
+
+  if (
+    !rewriteDevAssets &&
+    legacyPublishedPrefix(basePath.replace(/\/+$/, "")) &&
+    (contentType.includes("javascript") || contentType.includes("ecmascript") || normalizedSub.endsWith(".js"))
+  ) {
+    const js = await upstream.text();
+    const rewritten = rewriteLegacyPublishedPrefix(js, basePath.replace(/\/+$/, ""));
     respHeaders.set("Cache-Control", "no-store");
     return new Response(rewritten, { status: upstream.status, headers: respHeaders });
   }

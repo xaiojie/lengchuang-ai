@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { AccountForm, type AccountMode } from "./AccountForm";
 import { validDestination } from "@/lib/destination";
@@ -24,7 +25,7 @@ export function AccountScreen({ mode, initialNext, initialError }: { mode: Accou
   const { dark } = useBrandTheme();
   const next = useSyncExternalStore(listenNavigation, destination, () => initialNext);
   return <main className="account-page" data-theme={dark ? "dark" : "light"}>
-    <header className="studio-nav"><Brand /><a className="quiet-link" href="/">返回首页 <ExternalLink size={15} /></a></header>
+    <header className="studio-nav"><Brand /><Link className="quiet-link" href="/">返回首页 <ExternalLink size={15} /></Link></header>
     <div className="account-grid">
       <aside className="account-art" aria-hidden="true" />
       <section className="account-panel">

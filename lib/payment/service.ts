@@ -1,4 +1,5 @@
 import type { PlatformDatabase } from "@/db";
+import { BASE_PATH } from "@/lib/base-path";
 import { getCommercialConfig, normalizeTier, tierLabel, type DynamicPricingPlan, type MembershipTier } from "@/lib/platform/commercial-config";
 import { ApiError } from "@/lib/platform/http";
 import { applyBenefitGrantTx, isCommercialSchemaMissing, type WalletRecord } from "@/lib/platform/wallet";
@@ -101,7 +102,9 @@ export async function createCheckoutOrder(
   const createdAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + 30 * 60_000).toISOString();
   const orderNo = generateOrderNo("LC");
-  const notifyUrl = `${params.origin.replace(/\/$/, "")}/api/billing/notify/${params.channel}`;
+  const cleanOrigin = params.origin.replace(/\/+$/, "");
+  const siteBase = BASE_PATH && !cleanOrigin.endsWith(BASE_PATH) ? `${cleanOrigin}${BASE_PATH}` : cleanOrigin;
+  const notifyUrl = `${siteBase}/api/billing/notify/${params.channel}`;
 
   // Create provider payment first so unconfigured/upstream errors never pollute pending orders
   const payment = await provider.createPayment({
@@ -110,7 +113,7 @@ export async function createCheckoutOrder(
     plan,
     amountFen: plan.priceFen,
     notifyUrl,
-    returnUrl: `${params.origin.replace(/\/$/, "")}/workspace`,
+    returnUrl: `${siteBase}/workspace?view=billing`,
     clientIp: params.clientIp,
     expiresAt,
   });

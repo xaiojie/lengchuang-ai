@@ -379,10 +379,12 @@ function isImageIcon(icon?: string | null) {
 	return Boolean(icon && /^(https?:\/\/|\/|data:image\/)/i.test(String(icon).trim()));
 }
 
+const siteBase = (import.meta.env.BASE_URL || '/ops/').replace(/\/ops\/?$/, '').replace(/\/+$/, '');
+
 function resolveIconUrl(icon: string) {
 	const raw = String(icon || '').trim();
 	if (/^(https?:\/\/|data:image\/)/i.test(raw)) return raw;
-	return `${window.location.origin}${raw.startsWith('/') ? '' : '/'}${raw}`;
+	return `${window.location.origin}${siteBase}${raw.startsWith('/') ? '' : '/'}${raw}`;
 }
 
 function normalizeIconKey(raw?: string | null) {

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, errorText } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import type { SandboxFileEntry, SandboxInfo } from "@/lib/sandbox/types";
 import { CodeHighlight, detectLanguage } from "./CodeHighlight";
 
@@ -50,7 +51,7 @@ export function SandboxPreviewPane({
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState("");
 
-  const proxyUrl = `/api/sandbox/${encodeURIComponent(projectId)}/proxy/?__lc_thread=${encodeURIComponent(threadId)}`;
+  const proxyUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/proxy/?__lc_thread=${encodeURIComponent(threadId)}`);
   const activeUrl = previewUrl ? (useProxy ? proxyUrl : previewUrl) : null;
 
   const wakeSandbox = useCallback(async () => {
@@ -410,7 +411,7 @@ export function SandboxCodePane({
         <h2>沙箱源码（{files.length} 个文件）</h2>
         <a
           className="sbx-icon-btn"
-          href={`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`}
+          href={withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`)}
           download
           title="下载完整 React + Express + SQLite 标准源码 ZIP"
         >
@@ -628,7 +629,7 @@ export function SandboxPublishPane({
   const [buildLog, setBuildLog] = useState("");
 
   const publicPath = `/p/${encodeURIComponent(projectId)}/`;
-  const exportUrl = `/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`;
+  const exportUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`);
 
   async function handlePublish() {
     if (busy) return;

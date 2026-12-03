@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, ArrowUpRight, ChevronRight, Sparkles } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useBrandTheme } from "@/lib/local-preference";
+import { withBasePath } from "@/lib/base-path";
 import type { MembershipTier } from "@/components/MembershipBadge";
 import { ChapterAccents } from "./chapter-accents";
 import { saveDraft } from "./draft";
@@ -54,7 +55,7 @@ export function MarketingShell({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/session", { credentials: "same-origin", cache: "no-store" })
+    fetch(withBasePath("/api/session"), { credentials: "same-origin", cache: "no-store" })
       .then((res) => (res.ok ? (res.json() as Promise<{ user: SessionUser | null }>) : null))
       .then((data) => {
         if (active && data) setUser(data.user);

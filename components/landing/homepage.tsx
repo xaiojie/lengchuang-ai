@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { encodeShortUuid } from "@/lib/short-id";
+import { withBasePath } from "@/lib/base-path";
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
   type FormEvent,
@@ -230,7 +231,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
 
   const ensureSession = useCallback(() => {
     if (sessionRequest.current) return sessionRequest.current;
-    const request = fetch("/api/session", { credentials: "same-origin", cache: "no-store" }).then(
+    const request = fetch(withBasePath("/api/session"), { credentials: "same-origin", cache: "no-store" }).then(
       async (response) => {
         if (!response.ok) throw new CreationError("暂时无法连接工作台，请稍后重试。");
         return (await response.json()) as Session;
@@ -319,7 +320,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
     setCreating(true);
     try {
       await ensureSession();
-      const response = await fetch("/api/projects", {
+      const response = await fetch(withBasePath("/api/projects"), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -336,7 +337,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
       clearSubmittedDraft();
       // Enter the new workspace with its current session and server-rendered state.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`/w/${encodeURIComponent(encodeShortUuid(projectId))}`);
+      window.location.assign(withBasePath(`/w/${encodeURIComponent(encodeShortUuid(projectId))}`));
     } catch (reason) {
       setError({
         message:
@@ -469,9 +470,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                   找点灵感 <ArrowDown size={13} />
                 </a>
                 <i />
-                <a href="/workspace">
+                <Link href="/workspace" prefetch={false}>
                   打开工作台 <ArrowUpRight size={13} />
-                </a>
+                </Link>
               </div>
             </div>
           </div>

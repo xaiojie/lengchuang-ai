@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMo
 import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import { AccountLink } from "./AccountDialog";
 import { validDestination } from "@/lib/destination";
+import { withBasePath } from "@/lib/base-path";
 import { BrandMark } from "@/components/BrandMark";
 import { errorText } from "@/lib/browser-api";
 import { usePreference } from "@/lib/local-preference";
@@ -299,12 +300,12 @@ export function Sidebar({
       {open && <button className="ws-scrim" aria-label="关闭工作台导航" onClick={() => onOpen(false)} />}
       <aside id="ws-navigation" className={"ws-sidebar" + (open ? " is-open" : "")} aria-label="工作台导航">
         <div className="ws-sidebar-head">
-          <a href="/" className="ws-brand" aria-label="棱创AI 首页">
+          <Link href="/" prefetch={false} className="ws-brand" aria-label="棱创AI 首页">
             <BrandMark className="ws-brand-icon" />
             <span>
               棱创AI<small>你的 Web 应用创作工作台</small>
             </span>
-          </a>
+          </Link>
           <button
             className="ws-collapse"
             aria-label={open || !collapsed ? "收起侧栏" : "展开侧栏"}
@@ -650,10 +651,10 @@ export function Sidebar({
                 <Wallet />
                 会员方案
               </Link>
-              <a href="/">
+              <Link href="/" prefetch={false}>
                 <Globe />
                 官网首页
-              </a>
+              </Link>
               <div className="ws-preference">
                 <span>主题</span>
                 <div>
@@ -758,7 +759,7 @@ export function Sidebar({
           </button>
           <a
             role="menuitem"
-            href={workspaceLink(menuProject.id)}
+            href={withBasePath(workspaceLink(menuProject.id))}
             target="_blank"
             rel="noreferrer"
             onClick={() => setContextMenu(null)}

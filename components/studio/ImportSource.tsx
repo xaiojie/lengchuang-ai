@@ -2,6 +2,7 @@
 import { FileArchive, GitFork, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import { workspaceLink } from "./thread-state";
 
 export function ImportSource({ onClose, onImported }: { onClose: () => void; onImported?: (id: string) => void }) {
@@ -29,7 +30,7 @@ export function ImportSource({ onClose, onImported }: { onClose: () => void; onI
         name = file.name;
         data = await file.arrayBuffer();
       } else if (tab === "git") {
-        const response = await fetch("/api/import/github", {
+        const response = await fetch(withBasePath("/api/import/github"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url }),
@@ -61,7 +62,7 @@ export function ImportSource({ onClose, onImported }: { onClose: () => void; onI
         onImported(result.id);
       } else {
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.assign(workspaceLink(result.id));
+        window.location.assign(withBasePath(workspaceLink(result.id)));
       }
     } catch (ex) {
       setError(ex instanceof Error ? ex.message : "导入失败，请重试。");

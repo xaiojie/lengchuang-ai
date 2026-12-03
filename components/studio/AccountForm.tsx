@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import "./account-form.css";
 
 export type AccountMode = "login" | "register";
@@ -46,7 +47,7 @@ export function AccountForm({ mode, next, initialError = "", titleId, onSwitch, 
         { email: data.get("email"), password: data.get("password") }, request.signal);
       if (request.signal.aborted) return;
       if (onSuccess) onSuccess(result.user);
-      else window.location.replace(next);
+      else window.location.replace(withBasePath(next));
     } catch (err) {
       if (request.signal.aborted) return;
       setError(errorText(err));
@@ -58,7 +59,7 @@ export function AccountForm({ mode, next, initialError = "", titleId, onSwitch, 
   return <div className="account-form-wrap">
     <Heading id={titleId}>{registering ? "创建棱创AI账号" : "欢迎回来"}</Heading>
     <p>{registering ? "用邮箱保存你的项目，随时回来继续创作。" : "登录棱创AI，继续你的网页项目。"}</p>
-    <form method="post" action={"/auth/" + mode} onSubmit={submit} className="account-form" aria-busy={busy}>
+    <form method="post" action={withBasePath("/auth/" + mode)} onSubmit={submit} className="account-form" aria-busy={busy}>
       <input type="hidden" name="next" value={next} />
       <label htmlFor={emailId}>邮箱</label>
       <input id={emailId} name="email" type="email" placeholder="you@example.com" autoComplete="email"

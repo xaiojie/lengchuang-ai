@@ -1,4 +1,5 @@
 import { workspaceKeyFor } from "@/lib/agent/run-manager";
+import { withBasePath } from "@/lib/base-path";
 import { requireThread } from "@/lib/platform/access";
 import { withApi } from "@/lib/platform/http";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
@@ -43,7 +44,7 @@ async function handleProxy(request: Request, context: Context) {
     }
 
     const subPath = "/" + path.join("/");
-    const basePath = `/api/sandbox/${encodeURIComponent(id)}/proxy`;
+    const basePath = withBasePath(`/api/sandbox/${encodeURIComponent(id)}/proxy`);
 
     return proxyToContainer({
       request,

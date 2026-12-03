@@ -199,15 +199,17 @@ const form = reactive({
 	sortOrder: 100
 });
 
+const siteBase = (import.meta.env.BASE_URL || '/ops/').replace(/\/ops\/?$/, '').replace(/\/+$/, '');
+
 function resolvePreviewImg(url: string) {
 	if (!url) return '';
 	if (/^https?:\/\//i.test(url)) return url;
-	return `${window.location.origin}${url.startsWith('/') ? '' : '/'}${url}`;
+	return `${window.location.origin}${siteBase}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
 function resolvePreviewLink(url: string) {
 	if (/^https?:\/\//i.test(url)) return url;
-	return `${window.location.origin}${url.startsWith('/') ? '' : '/'}${url}`;
+	return `${window.location.origin}${siteBase}${url.startsWith('/') ? '' : '/'}${url}`;
 }
 
 async function load() {

@@ -1,4 +1,5 @@
 import { getDb } from "@/db";
+import { withBasePath } from "@/lib/base-path";
 import { publishedDocument, publishedPolicy } from "@/components/studio/preview";
 import { appVisitor } from "@/lib/platform/app-visitor";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
@@ -48,7 +49,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       request,
       targetOrigin: runtime.internalUrl,
       subPath: "/",
-      basePath: `/p/${encodeURIComponent(id)}`,
+      basePath: withBasePath(`/p/${encodeURIComponent(id)}`),
       rewriteDevAssets: false,
     });
   }
