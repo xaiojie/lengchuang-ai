@@ -16,6 +16,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Coins,
   Copy,
   FileText,
   LoaderCircle,
@@ -97,6 +98,7 @@ export function WorkspaceChat({
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [totalCredits, setTotalCredits] = useState(0);
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({});
   const activeSessionRef = useRef<string | undefined>(sessionId);
   const sseAbortRef = useRef<AbortController | null>(null);
@@ -148,6 +150,7 @@ export function WorkspaceChat({
             chunk?: string;
             message?: string;
             assistantMessage?: LiveMessage;
+            billedCredits?: number;
             content?: string;
             reasoning?: string;
             provider?: string;
@@ -225,6 +228,9 @@ export function WorkspaceChat({
             setMessages((prev) =>
               prev.map((m) => (m.id === opts.placeholderId ? { ...finalMsg, streaming: false } : m)),
             );
+            if (typeof payload.billedCredits === "number" && payload.billedCredits > 0) {
+              setTotalCredits((prev) => prev + payload.billedCredits!);
+            }
             setStreaming(false);
           } else if (evt === "error") {
             if (!isCurrentSession()) continue;
@@ -268,6 +274,7 @@ export function WorkspaceChat({
         if (!active) return;
         setTitle("自由对话");
         setMessages([]);
+        setTotalCredits(0);
         setStreaming(false);
         setLoading(false);
         setErrorMsg("");
@@ -283,9 +290,11 @@ export function WorkspaceChat({
           session: ChatSessionSummary;
           messages: ChatMessageRecord[];
           activeRun?: ActiveChatRunSnapshot | null;
+          totalCredits?: number;
         }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
         if (!active) return;
         setTitle(res.session.title);
+        setTotalCredits(typeof res.totalCredits === "number" ? res.totalCredits : 0);
         onSessionLoadedRef.current?.(res.session);
 
         const baseMessages: LiveMessage[] = res.messages || [];
@@ -733,6 +742,14 @@ export function WorkspaceChat({
                 <Paperclip size={15} aria-hidden="true" />
                 <span>{attachments.length > 0 ? `附件 ${attachments.length}/${MAX_ATTACHMENTS_PER_TURN}` : "图片/文件"}</span>
               </button>
+              {(sessionId || totalCredits > 0) && (
+                <span className="ws-composer-credits" title="当前对话累计消耗积分">
+                  <Coins size={13} aria-hidden="true" />
+                  <span>
+                    本对话已耗 <strong>{totalCredits.toLocaleString("zh-CN")}</strong> 积分
+                  </span>
+                </span>
+              )}
             </div>
             <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
             {streaming ? (

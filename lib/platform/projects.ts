@@ -19,7 +19,7 @@ import { ensureVisitor, requestTokenHash } from "./sessions";
 import { ensureDefaultThread, type ProjectThread } from "./threads";
 import { getCommercialConfig } from "./commercial-config";
 import { sanitizeActivity } from "@/shared/job-activity.mjs";
-import { getTurnUsage } from "./usage-cost";
+import { getProjectTotalCredits, getTurnUsage } from "./usage-cost";
 import { readThreadGoal } from "./thread-goal";
 import { assertCanStartGeneration } from "./wallet";
 
@@ -295,7 +295,7 @@ function viewTask(row: TaskRow, since: string, positions: Map<string, number>) {
 async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
   const {id, projectId} = thread;
   const since = queueStart();
-  const [messages, saved, latest, active, usage] = await Promise.all([
+  const [messages, saved, latest, active, usage, totalCredits] = await Promise.all([
     tx.prepare(`SELECT id,role,content,created_at AS createdAt FROM messages
       WHERE project_id=? AND request_thread_id=? ORDER BY seq`).bind(projectId,id).all(),
     tx.prepare(`SELECT id AS jobId,message_id AS messageId,status,activity_snapshot AS snapshot
@@ -307,6 +307,7 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
       (j.status='failed' AND j.started_at IS NULL AND j.detail LIKE '请在个人中心配置 % 密钥，或请管理员配置同一供应商后重新发送。'))
       ORDER BY j.seq`).bind(projectId,id,since).all<TaskRow>(),
     getTurnUsage(tx, projectId, id),
+    getProjectTotalCredits(tx, projectId),
   ]);
   const activities: Array<{ jobId: string; messageId: string; status: string; activity?: ReturnType<typeof sanitizeActivity>; v2Activity?: AgentRunSnapshot }> = [];
   for (const { snapshot, ...job } of saved.results) {
@@ -331,7 +332,7 @@ async function turnHistory(tx: PlatformDatabase, thread: ProjectThread) {
     }
   }
   const positions = active.results.some((job) => job.status === "queued") ? await queuePositions(tx, id) : new Map<string, number>();
-  return {messages: messages.results, activities, usage, task: latest ? viewTask(latest,since,positions) : null,
+  return {messages: messages.results, activities, usage, totalCredits, task: latest ? viewTask(latest,since,positions) : null,
     tasks: active.results.map((row) => viewTask(row,since,positions)).filter((task) => task.status !== "failed")};
 }
 

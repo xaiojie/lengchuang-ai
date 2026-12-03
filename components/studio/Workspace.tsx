@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   CircleUserRound,
+  Coins,
   FileText,
   Folder,
   FolderGit2,
@@ -878,6 +879,14 @@ export function Workspace({
             <Paperclip size={15} aria-hidden="true" />
             <span>{attachments.length > 0 ? `附件 ${attachments.length}/${MAX_ATTACHMENTS_PER_TURN}` : "图片/文件"}</span>
           </button>
+          {projectId && (
+            <span className="ws-composer-credits" title="当前项目累计消耗积分">
+              <Coins size={13} aria-hidden="true" />
+              <span>
+                本项目已耗 <strong>{(detail?.totalCredits ?? 0).toLocaleString("zh-CN")}</strong> 积分
+              </span>
+            </span>
+          )}
         </div>
         <ModelPicker disabled={sending} catalog={catalog} value={model} onChange={selectModel} label={projectId ? "下一轮模型" : "生成模型"} />
         {projectId && runningTask ? (

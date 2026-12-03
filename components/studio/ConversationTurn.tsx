@@ -5,7 +5,6 @@ import { AgentTimeline } from "./AgentTimeline";
 import { GenerationActivity, hasActivity, taskAnchor, VersionChecks } from "./GenerationActivity";
 import { MessageText } from "./MessageText";
 import { TaskStatus } from "./ThreadControls";
-import { TurnUsage } from "./TurnUsage";
 import type { TurnUsageSummary } from "@/lib/platform/usage-cost";
 import type { ChatMessage, TurnTask } from "./thread-state";
 
@@ -95,7 +94,7 @@ export function ConversationTurn({
   preview,
   onOpenSandboxPreview,
   onOpenSandboxFile,
-  usage,
+  usage: _usage,
 }: {
   projectId?: string;
   threadId?: string | null;
@@ -114,6 +113,7 @@ export function ConversationTurn({
   usage?: TurnUsageSummary;
 }) {
   const outputId = task?.id ?? message?.id;
+  void _usage;
   const recorded = task?.v2Activity;
   const snapshot = liveSnapshot && (!recorded || liveSnapshot.updatedAt > recorded.updatedAt) ? liveSnapshot : recorded;
   const v2 = snapshot && task ? reconcileSnapshot(snapshot, task.status) : snapshot;
@@ -140,7 +140,6 @@ export function ConversationTurn({
       )}
     </div>}
     {reply && <Message message={reply}/>}
-    <TurnUsage usage={usage}/>
     {outputId && versionNumber !== undefined && !v2 && <VersionChecks task={task}/>}
     {outputId && versionNumber !== undefined && (
       <button

@@ -32,7 +32,7 @@ export type ChatRunEvent =
   | { event: "reasoning"; data: { chunk: string } }
   | { event: "delta"; data: { chunk: string } }
   | { event: "title"; data: { sessionId: string; title: string } }
-  | { event: "done"; data: { sessionId: string; title: string; assistantMessage: ChatMessageRecord; stopped?: boolean } }
+  | { event: "done"; data: { sessionId: string; title: string; assistantMessage: ChatMessageRecord; billedCredits?: number; stopped?: boolean } }
   | { event: "error"; data: { message: string } };
 
 type Listener = (evt: ChatRunEvent) => void;
@@ -45,6 +45,7 @@ interface ActiveChatRun {
   listeners: Set<Listener>;
   done: boolean;
   finalMessage?: ChatMessageRecord;
+  billedCredits?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -92,6 +93,7 @@ class ChatRunManager {
             sessionId: run.snapshot.sessionId,
             title: run.title,
             assistantMessage: run.finalMessage,
+            billedCredits: run.billedCredits ?? 0,
             stopped: run.snapshot.status === "stopped",
           },
         });
@@ -245,6 +247,7 @@ class ChatRunManager {
         .bind(doneIso, params.sessionId)
         .run();
 
+      let deductedCredits = 0;
       if (params.accountId && (turn.usage.inputTokens || turn.usage.outputTokens)) {
         try {
           const rateInfo = await resolveDynamicRateCard(db, params.provider, params.model, params.effectiveTier);
@@ -259,7 +262,7 @@ class ChatRunManager {
             true,
             rateInfo.creditsPerYuan,
           );
-          await settleUsageBilling(db, {
+          const settled = await settleUsageBilling(db, {
             usageId: `chat:${run.snapshot.assistantMessageId}`,
             accountId: params.accountId,
             projectId: params.sessionId,
@@ -274,6 +277,7 @@ class ChatRunManager {
             effectiveMultiplier: rateInfo.effectiveMultiplier,
             trialFreeMode: rateInfo.trialFreeMode,
           });
+          deductedCredits = settled.creditsDeducted || 0;
         } catch {
           // Do not fail chat reply if billing ledger write encounters transient error
         }
@@ -312,6 +316,7 @@ class ChatRunManager {
       run.snapshot.content = replyContent;
       run.snapshot.reasoning = reasoningText || "";
       run.finalMessage = finalMessage;
+      run.billedCredits = deductedCredits;
       run.done = true;
 
       this.broadcast(run, {
@@ -320,6 +325,7 @@ class ChatRunManager {
           sessionId: params.sessionId,
           title: finalTitle,
           assistantMessage: finalMessage,
+          billedCredits: deductedCredits,
         },
       });
     } catch (err) {

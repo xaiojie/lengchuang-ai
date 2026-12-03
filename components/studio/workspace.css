@@ -2246,7 +2246,32 @@
 .ws-composer-left {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.ws-composer-credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--w-accent) 20%, var(--w-line));
+  background: color-mix(in srgb, var(--w-accent) 7%, var(--w-soft));
+  color: var(--w-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
+}
+.ws-composer-credits svg {
+  color: var(--w-accent);
+  flex: none;
+}
+.ws-composer-credits strong {
+  color: var(--w-ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 .ws-attach-btn {
   display: inline-flex;

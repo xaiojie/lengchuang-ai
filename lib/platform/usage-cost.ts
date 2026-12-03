@@ -240,3 +240,36 @@ export async function getTurnUsage(db: PlatformDatabase, projectId: string, thre
   }
   return result;
 }
+
+export async function getProjectTotalCredits(db: PlatformDatabase, projectId: string): Promise<number> {
+  try {
+    const row = await db
+      .prepare(
+        "SELECT COALESCE(SUM(billed_credits), 0) AS totalCredits FROM model_usage WHERE project_id = ? AND status = 'success'",
+      )
+      .bind(projectId)
+      .first<{ totalCredits: number | string | null }>();
+    const val = Number(row?.totalCredits ?? 0);
+    return Number.isFinite(val) && val > 0 ? Math.trunc(val) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getChatSessionTotalCredits(db: PlatformDatabase, assistantMessageIds: string[]): Promise<number> {
+  if (!assistantMessageIds.length) return 0;
+  try {
+    const refIds = assistantMessageIds.map((id) => `chat:${id}`);
+    const placeholders = refIds.map(() => "?").join(",");
+    const row = await db
+      .prepare(
+        `SELECT COALESCE(SUM(-delta_credits), 0) AS totalCredits FROM credit_ledger WHERE ref_type = 'usage' AND ref_id IN (${placeholders})`,
+      )
+      .bind(...refIds)
+      .first<{ totalCredits: number | string | null }>();
+    const val = Number(row?.totalCredits ?? 0);
+    return Number.isFinite(val) && val > 0 ? Math.trunc(val) : 0;
+  } catch {
+    return 0;
+  }
+}

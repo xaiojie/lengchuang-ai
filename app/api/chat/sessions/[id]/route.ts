@@ -8,6 +8,7 @@ import {
 } from "@/lib/platform/chat-sessions";
 import { accountInfo } from "@/lib/platform/model-key";
 import { ensureVisitor } from "@/lib/platform/sessions";
+import { getChatSessionTotalCredits } from "@/lib/platform/usage-cost";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +22,10 @@ export function GET(request: Request, { params }: Context) {
     const session = await getChatSession(db, id, visitor.ownerId, account?.id ?? null);
     if (!session) throw new ApiError(404, "未找到该对话会话。");
     const messages = await getChatMessages(db, id);
+    const assistantIds = messages.filter((m) => m.role === "assistant").map((m) => m.id);
+    const totalCredits = await getChatSessionTotalCredits(db, assistantIds);
     const activeRun = chatRunManager.getActiveRun(id);
-    return reply({ session, messages, activeRun }, 200, visitor.cookie);
+    return reply({ session, messages, activeRun, totalCredits }, 200, visitor.cookie);
   });
 }
 

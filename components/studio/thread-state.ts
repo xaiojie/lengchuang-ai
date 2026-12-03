@@ -22,6 +22,7 @@ export type Detail = {
   task: Task | null; tasks: Task[];
   activities?: {jobId: string; messageId: string; status: Task["status"]; activity?: JobActivity; v2Activity?: AgentRunSnapshot}[];
   usage?: Record<string, TurnUsageSummary>;
+  totalCredits?: number;
   goal?: ThreadGoal;
 };
 export type TurnTask = Task & {activity?: JobActivity; v2Activity?: AgentRunSnapshot};
