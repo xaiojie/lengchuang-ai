@@ -122,6 +122,21 @@
 .mk-announcement:hover svg {
   transform: translateX(3px);
 }
+.mk-announcement-promo {
+  background: linear-gradient(95deg, #2d268a 0%, #5b37c9 38%, #c2410c 78%, #ea580c 100%);
+  box-shadow: 0 2px 14px -4px rgb(234 88 12 / 42%);
+}
+.mk-announcement-promo span {
+  background: linear-gradient(135deg, #fde047, #fb923c);
+  color: #1e1b4b;
+  border-color: rgb(255 255 255 / 35%);
+  font-weight: 760;
+}
+.mk-announcement-promo strong {
+  font-size: 13.5px;
+  font-weight: 760;
+  letter-spacing: 0.015em;
+}
 .mk-navline {
   height: 68px;
   padding-inline: clamp(18px, 2.8vw, 34px);
@@ -289,6 +304,52 @@
     650 10px/1.35 ui-monospace,
     monospace;
   letter-spacing: 0.08em;
+}
+.mk-edition-promo {
+  max-width: 100%;
+  padding: 6px 15px 6px 7px;
+  gap: 9px;
+  border-color: light-dark(rgb(234 88 12 / 36%), rgb(251 146 60 / 42%));
+  background: light-dark(
+    linear-gradient(135deg, rgb(255 247 237 / 94%), rgb(255 255 255 / 92%)),
+    linear-gradient(135deg, rgb(67 20 7 / 72%), rgb(30 27 75 / 78%))
+  );
+  box-shadow: 0 10px 26px -12px light-dark(rgb(234 88 12 / 40%), rgb(251 146 60 / 35%));
+}
+.mk-edition-promo:hover {
+  border-color: light-dark(rgb(234 88 12 / 68%), rgb(251 146 60 / 72%));
+  box-shadow: 0 14px 30px -12px light-dark(rgb(234 88 12 / 52%), rgb(251 146 60 / 48%));
+}
+.mk-edition-promo b {
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 740;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+}
+.mk-edition-promo strong {
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  background: light-dark(
+    linear-gradient(95deg, #c2410c 0%, #ea580c 52%, #7c3aed 100%),
+    linear-gradient(95deg, #fde047 0%, #fb923c 52%, #c4b5fd 100%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.mk-edition-sub {
+  color: var(--m-muted);
+  font-size: 12.5px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--m-line) 90%, transparent);
+}
+@media (max-width: 640px) {
+  .mk-edition-sub {
+    display: none;
+  }
 }
 .mk-wordmark {
   display: flex;

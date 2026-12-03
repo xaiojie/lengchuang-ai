@@ -113,10 +113,10 @@ export function SiteHeader({
 
   return (
     <header className="mk-header" ref={header}>
-      <Link href="/workbench" className="mk-announcement">
-        <span>全栈升级</span>
-        <strong>支持 Python / Node.js 后端与云端自动实测</strong>
-        <i>体验交互工作台演示</i>
+      <Link href="/pricing" className="mk-announcement mk-announcement-promo">
+        <span>限时特惠</span>
+        <strong>3折用 Claude Code</strong>
+        <i>直连旗舰编程模型，立即省 70%</i>
         <ArrowRight size={14} />
       </Link>
       <div className="mk-navline">
@@ -363,8 +363,11 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <section className="mk-hero" aria-labelledby="lc-hero-title">
           <OrbitBackdrop />
           <div className="mk-hero-content">
-            <Link className="mk-edition" href="/workbench">
-              <b>WEB STUDIO</b> 打开浏览器就能做全栈 Web 应用 <ArrowUpRight size={13} />
+            <Link className="mk-edition mk-edition-promo" href="/pricing">
+              <b>限时特惠</b>
+              <strong>3折用 Claude Code</strong>
+              <span className="mk-edition-sub">打开浏览器即用全栈 AI 工作台</span>
+              <ArrowUpRight size={14} />
             </Link>
             <div className="mk-wordmark" aria-hidden="true">
               <BrandMark className="mk-hero-mark" />
