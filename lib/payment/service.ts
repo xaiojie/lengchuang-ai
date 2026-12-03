@@ -5,12 +5,13 @@ import { ApiError } from "@/lib/platform/http";
 import { applyBenefitGrantTx, isCommercialSchemaMissing, type WalletRecord } from "@/lib/platform/wallet";
 import { AlipayProvider } from "./providers/alipay";
 import { generateOrderNo, RedemptionCodeProvider } from "./providers/redemption";
-import { WechatPayProvider } from "./providers/wechat";
+import { WechatPayProvider, WechatPayV2Provider } from "./providers/wechat";
 import { isZpayConfigured, ZpayProvider } from "./providers/zpay";
 import type { PaymentChannel, PaymentOrderStatus, PaymentProvider } from "./types";
 
 const REDEMPTION_PROVIDER = new RedemptionCodeProvider();
-const WECHAT_OFFICIAL = new WechatPayProvider();
+const WECHAT_OFFICIAL_V3 = new WechatPayProvider();
+const WECHAT_OFFICIAL_V2 = new WechatPayV2Provider();
 const ALIPAY_OFFICIAL = new AlipayProvider();
 const ZPAY_WECHAT = new ZpayProvider("wechat");
 const ZPAY_ALIPAY = new ZpayProvider("alipay");
@@ -18,7 +19,9 @@ const ZPAY_ALIPAY = new ZpayProvider("alipay");
 export function getPaymentProvider(channel: string): PaymentProvider | null {
   if (channel === "redemption") return REDEMPTION_PROVIDER;
   if (channel === "wechat") {
-    return isZpayConfigured("wechat") ? ZPAY_WECHAT : WECHAT_OFFICIAL;
+    if (WECHAT_OFFICIAL_V3.isConfigured()) return WECHAT_OFFICIAL_V3;
+    if (WECHAT_OFFICIAL_V2.isConfigured()) return WECHAT_OFFICIAL_V2;
+    return isZpayConfigured("wechat") ? ZPAY_WECHAT : WECHAT_OFFICIAL_V2;
   }
   if (channel === "alipay") {
     return isZpayConfigured("alipay") ? ZPAY_ALIPAY : ALIPAY_OFFICIAL;

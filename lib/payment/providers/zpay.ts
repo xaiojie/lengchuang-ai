@@ -20,7 +20,7 @@ export interface ZpayConfig {
   alipayCid: string;
 }
 
-export function readZpayConfig(): ZpayConfig {
+export function readZpayConfig(channel?: "wechat" | "alipay"): ZpayConfig {
   const rawGateway = process.env.LC_ZPAY_GATEWAY?.trim() || "https://zpayz.cn";
   const rawMode = process.env.LC_ZPAY_MODE?.trim().toLowerCase();
   const rawChannels = process.env.LC_ZPAY_CHANNELS?.trim().toLowerCase();
@@ -34,9 +34,33 @@ export function readZpayConfig(): ZpayConfig {
       if (item === "alipay") channels.add("alipay");
     }
   }
+
+  const sharedPid = process.env.LC_ZPAY_PID?.trim() || "";
+  const sharedKey = process.env.LC_ZPAY_KEY?.trim() || "";
+  const alipayPid = process.env.LC_ZPAY_ALIPAY_PID?.trim() || "";
+  const alipayKey = process.env.LC_ZPAY_ALIPAY_KEY?.trim() || "";
+  const wechatPid = process.env.LC_ZPAY_WECHAT_PID?.trim() || "";
+  const wechatKey = process.env.LC_ZPAY_WECHAT_KEY?.trim() || "";
+
+  if (alipayPid && alipayKey) channels.add("alipay");
+  if (wechatPid && wechatKey) channels.add("wechat");
+
+  const pid =
+    channel === "alipay"
+      ? alipayPid || sharedPid
+      : channel === "wechat"
+        ? wechatPid || sharedPid
+        : sharedPid || alipayPid || wechatPid;
+  const key =
+    channel === "alipay"
+      ? alipayKey || sharedKey
+      : channel === "wechat"
+        ? wechatKey || sharedKey
+        : sharedKey || alipayKey || wechatKey;
+
   return {
-    pid: process.env.LC_ZPAY_PID?.trim() || "",
-    key: process.env.LC_ZPAY_KEY?.trim() || "",
+    pid,
+    key,
     gateway: rawGateway.replace(/\/+$/, ""),
     mode: rawMode === "submit" ? "submit" : "mapi",
     channels,
@@ -46,7 +70,7 @@ export function readZpayConfig(): ZpayConfig {
 }
 
 export function isZpayConfigured(channel?: "wechat" | "alipay"): boolean {
-  const cfg = readZpayConfig();
+  const cfg = readZpayConfig(channel);
   if (!cfg.pid || !cfg.key || !cfg.gateway) return false;
   if (channel) return cfg.channels.has(channel);
   return cfg.channels.size > 0;
@@ -156,7 +180,7 @@ export class ZpayProvider implements PaymentProvider {
   }
 
   async createPayment(input: CreatePaymentInput): Promise<CreatePaymentOutput> {
-    const cfg = readZpayConfig();
+    const cfg = readZpayConfig(this.channel);
     if (!this.isConfigured()) {
       throw new ApiError(503, `${this.displayName}（Z-Pay）商户参数尚未配置。`);
     }
@@ -266,7 +290,7 @@ export class ZpayProvider implements PaymentProvider {
   }
 
   async verifyNotify(request: Request): Promise<VerifiedNotifyResult> {
-    const cfg = readZpayConfig();
+    const cfg = readZpayConfig(this.channel);
     if (!this.isConfigured()) {
       throw new ApiError(503, `${this.displayName}（Z-Pay）未配置，无法验签回调。`);
     }
@@ -301,7 +325,7 @@ export class ZpayProvider implements PaymentProvider {
   }
 
   async queryOrder(orderNo: string): Promise<QueryOrderResult> {
-    const cfg = readZpayConfig();
+    const cfg = readZpayConfig(this.channel);
     if (!this.isConfigured()) {
       throw new ApiError(503, `${this.displayName}（Z-Pay）未配置。`);
     }
@@ -350,7 +374,7 @@ export class ZpayProvider implements PaymentProvider {
   }
 
   async refund(input: RefundInput): Promise<RefundResult> {
-    const cfg = readZpayConfig();
+    const cfg = readZpayConfig(this.channel);
     if (!this.isConfigured()) {
       return { success: false, message: "Z-Pay 未配置。" };
     }
