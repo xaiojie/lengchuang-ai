@@ -53,6 +53,7 @@ import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, works
 import { clearThreadDataCache, evictProjectCache, updateCachedProjectTitle, useThreadData } from "./useThreadData";
 import { DeleteProjectDialog, RenameProjectDialog } from "./ProjectDialogs";
 import { WorkspaceCases } from "./WorkspaceCases";
+import { WorkspaceBilling, type BillingTab } from "./WorkspaceBilling";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
 import type { ChatSessionSummary } from "@/lib/platform/chat-sessions";
@@ -104,12 +105,14 @@ export function Workspace({
   chatId,
   keyProvider,
   view = "new",
+  billingTab = "credits",
 }: {
   projectId?: string;
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "images" | "chat";
+  view?: "new" | "projects" | "profile" | "cases" | "images" | "chat" | "billing";
+  billingTab?: BillingTab;
 }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
@@ -932,7 +935,10 @@ export function Workspace({
         showImageStudio={imageStudioState.enabled}
         user={user}
         membershipTier={user?.membershipTier ?? null}
-        onRecharge={() => setShowPricing({ view: "credits" })}
+        onRecharge={() => {
+          setDrawer(false);
+          router.push("/workspace?view=billing&tab=credits");
+        }}
         name={name}
         appearance={appearance}
         onAppearance={manageAppearance}
@@ -940,7 +946,10 @@ export function Workspace({
         onOpen={setDrawer}
         collapsed={collapsed}
         onCollapse={() => setFold(String(!collapsed))}
-        onOpenPricing={() => setShowPricing({ view: "plans" })}
+        onOpenPricing={() => {
+          setDrawer(false);
+          router.push("/workspace?view=billing&tab=plans");
+        }}
         divider={!collapsed && <PanelDivider side="left" width={widths.left} />}
         onLogout={() => {
           clearThreadDataCache();
@@ -964,7 +973,13 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => setShowPricing({ view: "plans" })} />
+          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => router.push("/workspace?view=billing&tab=plans")} />
+        ) : !projectId && view === "billing" ? (
+          <WorkspaceBilling
+            initialTab={billingTab}
+            user={user}
+            onWalletUpdated={() => setRetry((v) => v + 1)}
+          />
         ) : !projectId && view === "cases" ? (
           <WorkspaceCases
             creating={sending}

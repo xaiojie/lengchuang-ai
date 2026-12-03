@@ -1,0 +1,1099 @@
+.ws-billing-page {
+  height: 100%;
+  overflow-y: auto;
+  padding: 28px 32px 56px;
+  background: var(--w-bg);
+}
+
+.ws-billing-container {
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ws-billing-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ws-billing-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ws-billing-head h1 {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--w-ink);
+}
+
+.ws-billing-trial-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--brand-selected-bg);
+  color: var(--brand-selected);
+}
+
+.ws-billing-sub {
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: var(--w-muted);
+}
+
+.ws-billing-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Segmented Tabs */
+.ws-billing-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ws-billing-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--w-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ws-billing-tab small {
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+
+.ws-billing-tab:hover {
+  color: var(--w-ink);
+}
+
+.ws-billing-tab.is-active {
+  background: var(--w-card);
+  color: var(--w-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgb(15 23 42 / 8%);
+}
+
+/* Two-column main layout */
+.ws-billing-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 22px;
+  align-items: start;
+}
+
+.ws-billing-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.ws-billing-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-billing-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ws-billing-sec-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-billing-sec-head > span:not(.ws-coming-pill) {
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-coming-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: light-dark(#fef3c7, rgb(245 158 11 / 18%));
+  color: light-dark(#b45309, #fbbf24);
+}
+
+/* Product Card Grid */
+.ws-billing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ws-shop-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1.5px solid var(--w-line);
+  background: var(--w-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.ws-shop-card:hover {
+  border-color: var(--w-strong);
+  box-shadow: 0 6px 20px rgb(15 23 42 / 5%);
+}
+
+.ws-shop-card.is-selected {
+  border-color: var(--w-accent);
+  box-shadow: 0 0 0 1px var(--w-accent), 0 8px 24px var(--w-glow);
+}
+
+.ws-shop-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-shop-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-shop-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ws-shop-badge.is-hot {
+  background: var(--brand-action);
+  color: var(--brand-on-action);
+}
+
+.ws-shop-badge.is-bonus {
+  background: light-dark(#dcfce7, rgb(16 185 129 / 20%));
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-shop-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-shop-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--brand-action);
+  color: var(--brand-on-action);
+  flex-shrink: 0;
+}
+
+.ws-shop-price-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-top: 12px;
+}
+
+.ws-shop-currency {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--w-ink);
+}
+
+.ws-shop-price {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--w-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-shop-price.is-md {
+  font-size: 24px;
+}
+
+.ws-shop-unit {
+  font-size: 13px;
+  color: var(--w-muted);
+  margin-left: 2px;
+}
+
+.ws-shop-orig {
+  margin-left: 8px;
+  font-size: 13px;
+  color: var(--w-muted);
+  opacity: 0.72;
+}
+
+.ws-shop-desc {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--w-muted);
+}
+
+.ws-shop-spec-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--w-soft);
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-shop-spec-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  color: var(--w-ink);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.ws-shop-perks {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--w-line);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ws-shop-perk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--w-ink);
+}
+
+.ws-shop-perk > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-shop-perk svg {
+  color: var(--w-accent);
+  flex-shrink: 0;
+}
+
+.ws-shop-perk small {
+  font-size: 11.5px;
+  color: var(--w-muted);
+  white-space: nowrap;
+}
+
+/* Deploy 2-step configurator */
+.ws-deploy-panel {
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  border-radius: 18px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ws-deploy-step {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ws-deploy-step-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.ws-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--w-ink);
+}
+
+.ws-deploy-step-head strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-deploy-step-head small {
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-deploy-spec-grid,
+.ws-deploy-dur-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ws-spec-card,
+.ws-dur-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1.5px solid var(--w-line);
+  background: var(--w-bg);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ws-spec-card:hover,
+.ws-dur-card:hover {
+  border-color: var(--w-strong);
+}
+
+.ws-spec-card.is-selected,
+.ws-dur-card.is-selected {
+  border-color: var(--w-accent);
+  background: var(--w-card);
+  box-shadow: 0 0 0 1px var(--w-accent), 0 8px 20px var(--w-glow);
+}
+
+.ws-spec-hw {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--w-ink);
+}
+
+.ws-spec-hw li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-spec-hw svg {
+  color: var(--w-muted);
+}
+
+.ws-spec-tagline {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-dur-unit {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-dur-save {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: light-dark(#dcfce7, rgb(16 185 129 / 18%));
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-deploy-divider {
+  height: 1px;
+  background: var(--w-line);
+}
+
+/* Inline Redemption Card */
+.ws-redeem-card {
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1.5px dashed var(--w-strong);
+  background: var(--w-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-redeem-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ws-redeem-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--brand-selected-bg);
+  color: var(--brand-selected);
+  flex-shrink: 0;
+}
+
+.ws-redeem-card-head strong {
+  font-size: 14px;
+  color: var(--w-ink);
+}
+
+.ws-redeem-card-head p {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-redeem-input-row {
+  display: flex;
+  gap: 10px;
+}
+
+.ws-redeem-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--w-line);
+  background: var(--w-bg);
+  color: var(--w-ink);
+  font-size: 13.5px;
+}
+
+.ws-redeem-input-row input:focus {
+  outline: none;
+  border-color: var(--w-accent);
+}
+
+/* Explainer Card */
+.ws-billing-explainer {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+
+.ws-explainer-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--w-card);
+  color: var(--w-muted);
+  flex-shrink: 0;
+}
+
+.ws-billing-explainer strong {
+  font-size: 13.5px;
+  color: var(--w-ink);
+}
+
+.ws-billing-explainer p {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--w-muted);
+}
+
+/* Right Sticky Summary Sidebar */
+.ws-billing-summary {
+  position: sticky;
+  top: 20px;
+}
+
+.ws-summary-card {
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  border-radius: 18px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 8px 28px rgb(15 23 42 / 5%);
+}
+
+.ws-summary-wallet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ws-summary-wallet-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-summary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-summary-login {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--w-accent);
+  text-decoration: none;
+}
+
+.ws-summary-balance {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--w-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-summary-sub {
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-summary-divider {
+  height: 1px;
+  background: var(--w-line);
+}
+
+.ws-summary-details h3 {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--w-ink);
+  margin-bottom: 12px;
+}
+
+.ws-summary-dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-summary-dl > div {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.ws-summary-dl dt {
+  color: var(--w-muted);
+  flex-shrink: 0;
+}
+
+.ws-summary-dl dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-summary-dl dd.is-highlight {
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-summary-arrival {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ws-summary-arrival span {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-summary-arrival strong {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--w-ink);
+  text-align: right;
+}
+
+.ws-summary-pay {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-summary-pay-title {
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-pay-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-pay-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--w-line);
+  background: var(--w-bg);
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ws-pay-option.is-selected {
+  border-color: var(--w-accent);
+  background: var(--w-card);
+}
+
+.ws-pay-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.ws-pay-brand.is-wechat {
+  background: #07c160;
+}
+
+.ws-pay-brand.is-alipay {
+  background: #1677ff;
+}
+
+.ws-pay-name {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--w-ink);
+}
+
+.ws-pay-name small {
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+.ws-summary-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.ws-summary-total span {
+  font-size: 13px;
+  color: var(--w-muted);
+}
+
+.ws-summary-total strong {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--w-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-checkout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 44px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--brand-action);
+  color: var(--brand-on-action);
+  font-size: 14.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.ws-checkout-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.ws-checkout-btn.is-disabled {
+  background: var(--w-soft);
+  color: var(--w-muted);
+  border: 1px solid var(--w-line);
+}
+
+.ws-coming-box p,
+.ws-summary-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--w-muted);
+}
+
+.ws-inline-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--w-accent);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.ws-summary-safe {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+.ws-billing-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ws-billing-alert.is-error {
+  background: light-dark(#fef2f2, rgb(239 68 68 / 16%));
+  color: light-dark(#b91c1c, #fca5a5);
+}
+
+.ws-billing-alert.is-success {
+  background: light-dark(#ecfdf5, rgb(16 185 129 / 16%));
+  color: light-dark(#047857, #6ee7b7);
+}
+
+/* Modals (Payment QR & History) */
+.ws-billing-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgb(15 23 42 / 55%);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.ws-billing-modal {
+  width: min(440px, 100%);
+  max-height: 85vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgb(15 23 42 / 28%);
+}
+
+.ws-billing-modal.is-wide {
+  width: min(620px, 100%);
+}
+
+.ws-billing-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--w-line);
+}
+
+.ws-billing-modal-head h2 {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--w-ink);
+}
+
+.ws-billing-modal-head button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--w-muted);
+}
+
+.ws-billing-modal-head button:hover {
+  background: var(--w-soft);
+  color: var(--w-ink);
+}
+
+.ws-billing-qr-body,
+.ws-billing-paid {
+  padding: 24px 20px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.ws-qr-frame {
+  background: #ffffff;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgb(15 23 42 / 10%);
+}
+
+.ws-qr-frame img {
+  display: block;
+  width: 210px;
+  height: 210px;
+  object-fit: contain;
+}
+
+.ws-billing-qr-body p,
+.ws-billing-paid p {
+  font-size: 13px;
+  color: var(--w-muted);
+}
+
+.ws-billing-qr-body small {
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-paid-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: light-dark(#dcfce7, rgb(16 185 129 / 20%));
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-history-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 12px 20px 0;
+  border-bottom: 1px solid var(--w-line);
+}
+
+.ws-history-tabs button {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--w-muted);
+}
+
+.ws-history-tabs button.is-active {
+  color: var(--w-accent);
+  border-bottom-color: var(--w-accent);
+  font-weight: 600;
+}
+
+.ws-history-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  max-height: 58vh;
+}
+
+.ws-history-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--w-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.ws-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--w-bg);
+  border: 1px solid var(--w-line);
+}
+
+.ws-history-row strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--w-ink);
+}
+
+.ws-history-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-history-right {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.ws-history-right b {
+  display: block;
+  font-size: 14.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-history-right b.is-plus {
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-history-right b.is-minus {
+  color: var(--w-ink);
+}
+
+.ws-order-status {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ws-order-status.is-paid {
+  background: light-dark(#dcfce7, rgb(16 185 129 / 18%));
+  color: light-dark(#15803d, #6ee7b7);
+}
+
+.ws-order-status.is-pending {
+  background: light-dark(#fef3c7, rgb(245 158 11 / 18%));
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.ws-order-status.is-closed,
+.ws-order-status.is-refunded {
+  background: var(--w-soft);
+  color: var(--w-muted);
+}
+
+@media (max-width: 1040px) {
+  .ws-billing-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-billing-summary {
+    position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .ws-billing-page {
+    padding: 18px 16px 40px;
+  }
+  .ws-billing-grid,
+  .ws-deploy-spec-grid,
+  .ws-deploy-dur-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-redeem-input-row {
+    flex-direction: column;
+  }
+}

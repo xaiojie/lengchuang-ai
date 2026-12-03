@@ -212,7 +212,7 @@ export function TutorialsPageView() {
       primaryCta={{ label: "立即去试写需求", href: "/#create" }}
       secondaryCta={{ label: "查看真实案例", href: "/cases" }}
       relatedLinks={[
-        { label: "真实案例库", desc: "参考 5 个已上线公网案例的完整提示词与成品效果。", href: "/cases" },
+        { label: "真实案例库", desc: "参考 6 个已上线公网案例的完整提示词与成品效果。", href: "/cases" },
         { label: "工作台演示", desc: "了解如何在工作台中多轮迭代、切换视口与一键发布。", href: "/workbench" },
         { label: "会员与价格", desc: "查看免费体验额度、积分计费与兑换码说明。", href: "/pricing" },
       ]}

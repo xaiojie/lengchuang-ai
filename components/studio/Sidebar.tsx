@@ -87,7 +87,7 @@ export function Sidebar({
   chatSessions?: ChatSessionItem[];
   id?: string;
   activeChatId?: string;
-  activeView?: "new" | "projects" | "profile" | "cases" | "images" | "chat";
+  activeView?: "new" | "projects" | "profile" | "cases" | "images" | "chat" | "billing";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -616,18 +616,39 @@ export function Sidebar({
           </div>
         </div>
         <div className="ws-side-foot" ref={foot}>
-          <button className="ws-price-link" title="价格方案" aria-label="价格方案" aria-haspopup="dialog"
-            onClick={event => { event.currentTarget.focus({preventScroll: true}); setAccountReturn(null); onOpenPricing(); }}>
+          <button
+            className="ws-price-link"
+            title="升级会员"
+            aria-label="升级会员与套餐方案"
+            aria-current={activeView === "billing" ? "page" : undefined}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              setAccountReturn(null);
+              onOpenPricing();
+            }}
+          >
             <span className="ws-tile">
               <Wallet size={17} />
             </span>
             <span>
-              价格方案<small>查看购买方案</small>
+              升级会员<small>会员折扣 · 积分赠额</small>
             </span>
             <ChevronRight size={14} />
           </button>
-          <button className="ws-price-link" title="积分充值" aria-label="积分充值" aria-haspopup="dialog" onClick={onRecharge}>
-            <span className="ws-tile"><Coins size={17} /></span><span>积分充值</span><ChevronRight size={14} />
+          <button
+            className="ws-price-link"
+            title="积分与算力商城"
+            aria-label="积分充值与算力商城"
+            onClick={() => {
+              setAccountReturn(null);
+              onRecharge();
+            }}
+          >
+            <span className="ws-tile"><Coins size={17} /></span>
+            <span>
+              算力商城<small>积分包 · 部署位</small>
+            </span>
+            <ChevronRight size={14} />
           </button>
           {accountReturn && (
             <div className="ws-account-menu">
@@ -637,14 +658,14 @@ export function Sidebar({
                 <CircleUserRound />
                 个人中心
               </Link>
-              <button className="ws-account-item" aria-haspopup="dialog" onClick={() => {
-                accountButton.current?.focus({preventScroll: true});
-                setAccountReturn(null);
-                onOpenPricing();
-              }}>
+              <Link href="/workspace?view=billing&tab=credits" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
+                <Coins />
+                充值与算力商城
+              </Link>
+              <Link href="/workspace?view=billing&tab=plans" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
                 <Wallet />
-                价格方案
-              </button>
+                会员方案
+              </Link>
               <a href="/">
                 <Globe />
                 官网首页

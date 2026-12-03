@@ -4,6 +4,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { isProvider } from "@/lib/models";
 import { decodeShortUuid } from "@/lib/short-id";
 import { Workspace } from "./Workspace";
+import type { BillingTab } from "./WorkspaceBilling";
 
 export function WorkspaceShell() {
   const params = useParams<{ id?: string | string[] }>();
@@ -26,11 +27,26 @@ export function WorkspaceShell() {
     rawView === "projects" ||
     rawView === "cases" ||
     rawView === "images" ||
-    rawView === "chat"
+    rawView === "chat" ||
+    rawView === "billing"
       ? rawView
       : "new";
+  const rawTab = search.get("tab");
+  const billingTab: BillingTab =
+    rawTab === "all" || rawTab === "credits" || rawTab === "plans" || rawTab === "deploy" || rawTab === "storage"
+      ? rawTab
+      : "credits";
   const chatId = search.get("chatId") ?? undefined;
   const rawProvider = search.get("provider") ?? undefined;
   const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
-  return <Workspace projectId={projectId} threadId={threadId} view={view} chatId={chatId} keyProvider={keyProvider} />;
+  return (
+    <Workspace
+      projectId={projectId}
+      threadId={threadId}
+      view={view}
+      billingTab={billingTab}
+      chatId={chatId}
+      keyProvider={keyProvider}
+    />
+  );
 }
