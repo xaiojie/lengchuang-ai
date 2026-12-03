@@ -594,17 +594,6 @@ export function Sidebar({
                             );
                           })
                         )}
-                        <button
-                          type="button"
-                          className="ws-thread-new"
-                          onClick={() => {
-                            onOpen(false);
-                            onCreateThread(project.id);
-                          }}
-                        >
-                          <Plus size={13} />
-                          <span>新建对话</span>
-                        </button>
                       </div>
                     )}
                   </div>
