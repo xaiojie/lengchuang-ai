@@ -52,12 +52,22 @@
 						¥{{ (row.totalRechargedFen / 100).toFixed(2) }} / {{ fmt(row.totalSpentCredits) }} 积分
 					</template>
 				</el-table-column>
-				<el-table-column label="外部 SSH" width="95" align="center">
+				<el-table-column label="外部 SSH" width="90" align="center">
 					<template #default="{ row }">
 						<el-switch
 							:model-value="Boolean(row.sshEnabled)"
 							size="small"
 							@change="(val: any) => toggleSsh(row, Boolean(val))"
+						/>
+					</template>
+				</el-table-column>
+				<el-table-column label="本机 SSH" width="90" align="center">
+					<template #default="{ row }">
+						<el-switch
+							:model-value="Boolean(row.sshAllowSelfHost)"
+							size="small"
+							style="--el-switch-on-color: #e6a23c"
+							@change="(val: any) => toggleSelfHostSsh(row, Boolean(val))"
 						/>
 					</template>
 				</el-table-column>
@@ -308,9 +318,40 @@ async function toggleSsh(row: any, nextVal: boolean) {
 			sshEnabled: nextVal
 		});
 		row.sshEnabled = nextVal;
-		ElMessage.success(nextVal ? `已为 ${row.email} 开通外部 SSH 运维权限` : `已关闭 ${row.email} 的外部 SSH 权限`);
+		if (!nextVal) row.sshAllowSelfHost = false;
+		ElMessage.success(nextVal ? `已为 ${row.email} 开通外部 SSH 运维权限` : `已关闭 ${row.email} 的 SSH 权限（含本机）`);
 	} catch (err: any) {
 		ElMessage.error(err?.message || '更新 SSH 权限失败');
+		await load();
+	}
+}
+
+async function toggleSelfHostSsh(row: any, nextVal: boolean) {
+	if (nextVal) {
+		try {
+			await ElMessageBox.confirm(
+				`确认给 ${row.email} 开启「本机 SSH」权限？开启后该账号可配置并连接当前平台服务器本机（8.140.223.30），仅建议对管理员及核心负责人开启。`,
+				'高权限授权确认',
+				{ type: 'warning', confirmButtonText: '确认开启', cancelButtonText: '取消' }
+			);
+		} catch {
+			return;
+		}
+	}
+	try {
+		await lcApi.post('/accounts/updateCommercial', {
+			accountId: row.id,
+			sshAllowSelfHost: nextVal
+		});
+		row.sshAllowSelfHost = nextVal;
+		if (nextVal) row.sshEnabled = true;
+		ElMessage.success(
+			nextVal
+				? `已为 ${row.email} 开启「本机 SSH」权限（同时保持外部 SSH 开启）`
+				: `已关闭 ${row.email} 的「本机 SSH」权限`
+		);
+	} catch (err: any) {
+		ElMessage.error(err?.message || '更新本机 SSH 权限失败');
 		await load();
 	}
 }

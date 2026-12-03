@@ -6,7 +6,7 @@ import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
 import {
   execUserSshCommand,
-  isAccountSshEnabled,
+  getAccountSshPermissions,
   listUserSshHosts,
   uploadWorkspaceFileOverSsh,
 } from "@/lib/platform/ssh-hosts";
@@ -185,7 +185,7 @@ const SSH_AGENT_TOOLS: ChatToolDefinition[] = [
     function: {
       name: "ssh_exec",
       description:
-        "在指定的外部托管 SSH 主机上执行一条 shell 命令并返回退出码与输出（由平台后端使用加密凭据安全执行，严禁连接平台本机与内网，每次执行均有审计日志）。",
+        "在指定的托管 SSH 主机上执行一条 shell 命令并返回退出码与输出（由平台后端使用加密凭据安全执行，按账号后台权限策略校验目标地址，每次执行均有审计日志）。",
       parameters: {
         type: "object",
         properties: {
@@ -728,14 +728,18 @@ class AgentRunManager {
         accountId: null,
         effectiveTier: "free" as const,
       }));
-      const sshEnabled = await isAccountSshEnabled(db, runAccountCtx.accountId);
+      const { sshEnabled, allowSelfHost } = await getAccountSshPermissions(db, runAccountCtx.accountId);
       const userSshHosts = sshEnabled && runAccountCtx.accountId ? await listUserSshHosts(db, runAccountCtx.accountId) : [];
       const activeTools = sshEnabled ? [...AGENT_TOOLS, ...SSH_AGENT_TOOLS] : AGENT_TOOLS;
 
+      const sshScopeNote = allowSelfHost
+        ? "当前账号已获管理员特别授权，允许通过受控 SSH 工具连接已配置的外部主机及平台本机（每次操作均留存审计日志）。"
+        : "出于安全策略，严禁连接平台本机与内网地址。";
+
       const sshPromptNote = sshEnabled
         ? userSshHosts.length > 0
-          ? `\n\n[已开通受控外部 SSH 运维能力]\n当前账号已在「个人中心 → 外部 SSH 主机」加密托管以下外部服务器：\n${userSshHosts.map((h) => `- host_id="${h.id}" ｜ ${h.name} (${h.username}@${h.host}:${h.port})`).join("\n")}\n当用户要求部署、运维或查看外部服务器时，直接使用 ssh_list_hosts / ssh_exec / ssh_upload_file 工具，切勿向用户索要明文密码。出于安全策略，严禁连接平台本机与内网地址。`
-          : "\n\n[已开通受控外部 SSH 运维能力]\n当前账号已开通外部 SSH 权限，但尚未添加外部主机。若用户需要连接外部服务器，请引导用户前往「个人中心 → 外部 SSH 主机」加密添加主机后再使用 ssh_exec / ssh_upload_file，切勿让用户在对话中发送明文密码。"
+          ? `\n\n[已开通受控 SSH 运维能力]\n当前账号已在「个人中心 → 外部 SSH 主机」加密托管以下服务器：\n${userSshHosts.map((h) => `- host_id="${h.id}" ｜ ${h.name} (${h.username}@${h.host}:${h.port})`).join("\n")}\n当用户要求部署、运维或查看目标服务器时，直接使用 ssh_list_hosts / ssh_exec / ssh_upload_file 工具，切勿向用户索要明文密码。${sshScopeNote}`
+          : `\n\n[已开通受控 SSH 运维能力]\n当前账号已开通 SSH 运维权限，但尚未添加主机。若用户需要连接服务器，请引导用户前往「个人中心 → 外部 SSH 主机」加密添加主机后再使用 ssh_exec / ssh_upload_file，切勿让用户在对话中发送明文密码。${sshScopeNote}`
         : "";
 
       const messages: ChatMessageParam[] = [

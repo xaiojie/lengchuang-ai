@@ -3,7 +3,7 @@
 import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import Link from "next/link";
 import {
-  ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, CircleAlert,
+  ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, ChevronUp, CircleAlert,
   CircleUserRound, Coins, Gift, HardDrive, KeyRound, Pencil, ReceiptText, Wallet,
 } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -136,6 +136,7 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const [busy, setBusy] = useState<"identity" | "verify" | "remove" | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
   const [walletData, setWalletData] = useState<WalletResponse | null>(null);
+  const [ledgerExpanded, setLedgerExpanded] = useState(false);
   const [ledgerMoreBusy, setLedgerMoreBusy] = useState(false);
   const [localPricing, setLocalPricing] = useState<PricingView | null>(null);
   const [walletTick, setWalletTick] = useState(0);
@@ -351,44 +352,105 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
               </dl>
 
               <div className="profile-ledger" id="wallet-ledger">
-                <h3><ReceiptText size={15} aria-hidden="true" /> 积分变动流水</h3>
+                <div className="profile-ledger-head">
+                  <h3><ReceiptText size={15} aria-hidden="true" /> 积分变动流水</h3>
+                  {walletData.ledger.length > 0 && (
+                    <button
+                      type="button"
+                      className="profile-ledger-toggle"
+                      aria-expanded={ledgerExpanded}
+                      onClick={() => setLedgerExpanded((prev) => !prev)}
+                    >
+                      {ledgerExpanded ? (
+                        <>收起表格 <ChevronUp size={14} aria-hidden="true" /></>
+                      ) : (
+                        <>展开表格（{walletData.ledger.length}{walletData.nextCursor ? "+" : ""}） <ChevronDown size={14} aria-hidden="true" /></>
+                      )}
+                    </button>
+                  )}
+                </div>
+
                 {walletData.ledger.length === 0 ? (
                   <p className="profile-description">暂无积分变动记录。</p>
-                ) : (
-                  <>
-                    <ul className="profile-ledger-list">
-                      {walletData.ledger.map((item) => {
-                        const positive = item.deltaCredits >= 0;
-                        const ts = Date.parse(item.createdAt);
-                        return (
-                          <li key={item.id}>
-                            <div className="profile-ledger-main">
-                              <span className="profile-ledger-kind" data-kind={item.kind}>
-                                {LEDGER_LABELS[item.kind] ?? item.kind}
-                              </span>
-                              <span className="profile-ledger-remark">{item.remark || "系统记录"}</span>
-                            </div>
-                            <div className="profile-ledger-right">
-                              <strong data-sign={positive ? "plus" : "minus"}>
-                                {positive ? `+${countFormat.format(item.deltaCredits)}` : countFormat.format(item.deltaCredits)} 积分
-                              </strong>
-                              <small>
-                                余额 {countFormat.format(item.balanceAfter)} · {Number.isFinite(ts) ? dateTimeFormat.format(ts) : item.createdAt}
-                              </small>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {walletData.nextCursor && (
+                ) : !ledgerExpanded ? (
+                  (() => {
+                    const latest = walletData.ledger[0];
+                    const latestPositive = latest.deltaCredits >= 0;
+                    return (
                       <button
                         type="button"
-                        className="profile-text-action"
-                        disabled={ledgerMoreBusy}
-                        onClick={loadMoreLedger}
+                        className="profile-ledger-collapsed"
+                        aria-expanded={false}
+                        onClick={() => setLedgerExpanded(true)}
                       >
-                        {ledgerMoreBusy ? "加载中…" : "加载更多流水"}
+                        <span>
+                          已加载 <b>{walletData.ledger.length}{walletData.nextCursor ? "+" : ""}</b> 条变动记录 · 最近一笔：
+                          {LEDGER_LABELS[latest.kind] ?? latest.kind}{" "}
+                          <strong data-sign={latestPositive ? "plus" : "minus"}>
+                            {latestPositive ? `+${countFormat.format(latest.deltaCredits)}` : countFormat.format(latest.deltaCredits)} 积分
+                          </strong>
+                        </span>
+                        <span className="profile-ledger-cta">
+                          展开查看明细表格 <ChevronDown size={14} aria-hidden="true" />
+                        </span>
                       </button>
+                    );
+                  })()
+                ) : (
+                  <>
+                    <div className="profile-ledger-table-wrap">
+                      <table className="profile-ledger-table">
+                        <thead>
+                          <tr>
+                            <th>时间</th>
+                            <th>类型</th>
+                            <th>明细说明</th>
+                            <th className="num">积分变动</th>
+                            <th className="num">变动后余额</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {walletData.ledger.map((item) => {
+                            const positive = item.deltaCredits >= 0;
+                            const ts = Date.parse(item.createdAt);
+                            return (
+                              <tr key={item.id}>
+                                <td className="profile-ledger-time">
+                                  <time dateTime={item.createdAt}>
+                                    {Number.isFinite(ts) ? dateTimeFormat.format(ts) : item.createdAt}
+                                  </time>
+                                </td>
+                                <td>
+                                  <span className="profile-ledger-kind" data-kind={item.kind}>
+                                    {LEDGER_LABELS[item.kind] ?? item.kind}
+                                  </span>
+                                </td>
+                                <td className="profile-ledger-remark">{item.remark || "系统记录"}</td>
+                                <td className="num">
+                                  <strong className="profile-ledger-delta" data-sign={positive ? "plus" : "minus"}>
+                                    {positive ? `+${countFormat.format(item.deltaCredits)}` : countFormat.format(item.deltaCredits)}
+                                  </strong>
+                                </td>
+                                <td className="num profile-ledger-balance">
+                                  {countFormat.format(item.balanceAfter)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {walletData.nextCursor && (
+                      <div className="profile-ledger-footer">
+                        <button
+                          type="button"
+                          className="ws-outlined"
+                          disabled={ledgerMoreBusy}
+                          onClick={loadMoreLedger}
+                        >
+                          {ledgerMoreBusy ? "加载中…" : "加载更多流水"}
+                        </button>
+                      </div>
                     )}
                   </>
                 )}

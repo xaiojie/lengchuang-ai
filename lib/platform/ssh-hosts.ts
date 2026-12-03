@@ -114,37 +114,43 @@ function collectBlockedHostsAndIps(): { hostnames: Set<string>; ips: Set<string>
   return { hostnames, ips };
 }
 
-function isForbiddenIpv4(ip: string, blockedIps: Set<string>): string | null {
+function isForbiddenIpv4(ip: string, blockedIps: Set<string>, allowSelfHost = false): string | null {
   const parts = ip.split(".").map((n) => Number(n));
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return "非法的 IPv4 地址";
   }
   const [a, b] = parts;
-  if (blockedIps.has(ip)) return "禁止连接当前平台服务器本机 IP";
   if (a === 0) return "禁止连接 0.0.0.0/8 地址";
-  if (a === 127) return "禁止连接本机环回地址（127.0.0.0/8）";
-  if (a === 10) return "禁止连接内网地址（10.0.0.0/8）";
-  if (a === 172 && b >= 16 && b <= 31) return "禁止连接内网地址（172.16.0.0/12）";
-  if (a === 192 && b === 168) return "禁止连接内网地址（192.168.0.0/16）";
   if (a === 169 && b === 254) return "禁止连接链路本地/云元数据地址（169.254.0.0/16）";
-  if (a === 100 && b >= 64 && b <= 127) return "禁止连接运营商内网地址（100.64.0.0/10）";
   if (a >= 224) return "禁止连接保留/组播地址";
+  if (!allowSelfHost) {
+    if (blockedIps.has(ip)) return "禁止连接当前平台服务器本机 IP";
+    if (a === 127) return "禁止连接本机环回地址（127.0.0.0/8）";
+    if (a === 10) return "禁止连接内网地址（10.0.0.0/8）";
+    if (a === 172 && b >= 16 && b <= 31) return "禁止连接内网地址（172.16.0.0/12）";
+    if (a === 192 && b === 168) return "禁止连接内网地址（192.168.0.0/16）";
+    if (a === 100 && b >= 64 && b <= 127) return "禁止连接运营商内网地址（100.64.0.0/10）";
+  }
   return null;
 }
 
-function isForbiddenIp(rawIp: string, blockedIps: Set<string>): string | null {
+function isForbiddenIp(rawIp: string, blockedIps: Set<string>, allowSelfHost = false): string | null {
   const ip = rawIp.trim().toLowerCase();
-  if (blockedIps.has(ip)) return "禁止连接当前平台服务器本机 IP";
+  if (!allowSelfHost && blockedIps.has(ip)) return "禁止连接当前平台服务器本机 IP";
   const v = isIP(ip);
-  if (v === 4) return isForbiddenIpv4(ip, blockedIps);
+  if (v === 4) return isForbiddenIpv4(ip, blockedIps, allowSelfHost);
   if (v === 6) {
-    if (ip === "::1" || ip === "::") return "禁止连接本机 IPv6 环回地址";
+    if (ip === "::") return "禁止连接未指定 IPv6 地址";
+    if (ip === "::1") return allowSelfHost ? null : "禁止连接本机 IPv6 环回地址";
     if (ip.startsWith("::ffff:")) {
       const mapped = ip.slice(7);
-      if (isIP(mapped) === 4) return isForbiddenIpv4(mapped, blockedIps);
+      if (isIP(mapped) === 4) return isForbiddenIpv4(mapped, blockedIps, allowSelfHost);
     }
-    if (ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("ff")) {
-      return "禁止连接内网或链路本地 IPv6 地址";
+    if (ip.startsWith("fe80:") || ip.startsWith("ff")) {
+      return "禁止连接链路本地或组播 IPv6 地址";
+    }
+    if (!allowSelfHost && (ip.startsWith("fc") || ip.startsWith("fd"))) {
+      return "禁止连接内网 IPv6 地址";
     }
     return null;
   }
@@ -153,14 +159,17 @@ function isForbiddenIp(rawIp: string, blockedIps: Set<string>): string | null {
 
 /**
  * Strictly validates an SSH target host & port, resolving DNS and rejecting
- * localhost, RFC1918/private/cloud-metadata IPs, and this platform server itself.
+ * localhost, RFC1918/private/cloud-metadata IPs, and this platform server itself
+ * unless the account has explicitly been granted `allowSelfHost` by an admin.
  */
 export async function assertAllowedSshTarget(
   rawHost: string,
   rawPort: number,
+  opts?: { allowSelfHost?: boolean },
 ): Promise<{ host: string; resolvedIp: string; port: number }> {
   const host = rawHost.trim().toLowerCase();
   const port = Math.trunc(Number(rawPort) || 22);
+  const allowSelfHost = Boolean(opts?.allowSelfHost);
   if (!host || host.length > 253 || !/^[a-z0-9.:-]+$/.test(host)) {
     throw new ApiError(400, "请输入合法的主机 IP 或域名。");
   }
@@ -170,17 +179,18 @@ export async function assertAllowedSshTarget(
 
   const { hostnames, ips } = collectBlockedHostsAndIps();
   if (
-    hostnames.has(host) ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".prism-ai.cn")
+    !allowSelfHost &&
+    (hostnames.has(host) ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.endsWith(".prism-ai.cn"))
   ) {
     throw new ApiError(403, `安全策略拦截：禁止通过 SSH 连接当前平台本机或保留域名（${host}）。`);
   }
 
   if (isIP(host)) {
-    const reason = isForbiddenIp(host, ips);
+    const reason = isForbiddenIp(host, ips, allowSelfHost);
     if (reason) throw new ApiError(403, `安全策略拦截：${reason}（${host}）。`);
     return { host, resolvedIp: host, port };
   }
@@ -196,7 +206,7 @@ export async function assertAllowedSshTarget(
   }
 
   for (const item of resolved) {
-    const reason = isForbiddenIp(item.address, ips);
+    const reason = isForbiddenIp(item.address, ips, allowSelfHost);
     if (reason) {
       throw new ApiError(403, `安全策略拦截：域名 ${host} 解析到受禁地址 ${item.address}（${reason}）。`);
     }
@@ -226,26 +236,55 @@ export function assertSafeSshCommand(command: string): void {
   }
 }
 
-export async function isAccountSshEnabled(db: PlatformDatabase, accountId: string | null | undefined): Promise<boolean> {
-  if (!accountId) return false;
+export interface AccountSshPermissions {
+  sshEnabled: boolean;
+  allowSelfHost: boolean;
+}
+
+export async function getAccountSshPermissions(
+  db: PlatformDatabase,
+  accountId: string | null | undefined,
+): Promise<AccountSshPermissions> {
+  if (!accountId) return { sshEnabled: false, allowSelfHost: false };
   try {
     const row = await db
-      .prepare("SELECT ssh_enabled AS sshEnabled FROM accounts WHERE id = ? LIMIT 1")
+      .prepare("SELECT ssh_enabled AS sshEnabled, ssh_allow_self_host AS allowSelfHost FROM accounts WHERE id = ? LIMIT 1")
       .bind(accountId)
-      .first<{ sshEnabled: number | boolean | null }>();
-    return Boolean(row?.sshEnabled);
+      .first<{ sshEnabled: number | boolean | null; allowSelfHost: number | boolean | null }>();
+    const sshEnabled = Boolean(row?.sshEnabled);
+    return { sshEnabled, allowSelfHost: sshEnabled && Boolean(row?.allowSelfHost) };
   } catch {
-    return false;
+    try {
+      const row = await db
+        .prepare("SELECT ssh_enabled AS sshEnabled FROM accounts WHERE id = ? LIMIT 1")
+        .bind(accountId)
+        .first<{ sshEnabled: number | boolean | null }>();
+      return { sshEnabled: Boolean(row?.sshEnabled), allowSelfHost: false };
+    } catch {
+      return { sshEnabled: false, allowSelfHost: false };
+    }
   }
 }
 
-export async function requireAccountSshEnabled(db: PlatformDatabase, accountId: string | null | undefined): Promise<string> {
+export async function isAccountSshEnabled(db: PlatformDatabase, accountId: string | null | undefined): Promise<boolean> {
+  return (await getAccountSshPermissions(db, accountId)).sshEnabled;
+}
+
+export async function requireAccountSshPermissions(
+  db: PlatformDatabase,
+  accountId: string | null | undefined,
+): Promise<{ accountId: string; allowSelfHost: boolean }> {
   if (!accountId) throw new ApiError(401, "请先登录账号。");
-  const enabled = await isAccountSshEnabled(db, accountId);
-  if (!enabled) {
+  const perms = await getAccountSshPermissions(db, accountId);
+  if (!perms.sshEnabled) {
     throw new ApiError(403, "当前账号未开通外部 SSH 运维权限，请联系管理员在后台开启。");
   }
-  return accountId;
+  return { accountId, allowSelfHost: perms.allowSelfHost };
+}
+
+export async function requireAccountSshEnabled(db: PlatformDatabase, accountId: string | null | undefined): Promise<string> {
+  const { accountId: id } = await requireAccountSshPermissions(db, accountId);
+  return id;
 }
 
 export async function listUserSshHosts(db: PlatformDatabase, accountId: string): Promise<SshHostSummary[]> {
@@ -300,6 +339,7 @@ export async function saveUserSshHost(
     secret?: string;
     passphrase?: string;
   },
+  opts?: { allowSelfHost?: boolean },
 ): Promise<SshHostSummary> {
   const name = input.name.trim();
   const username = input.username.trim();
@@ -309,8 +349,8 @@ export async function saveUserSshHost(
     throw new ApiError(400, "请输入合法的 SSH 用户名。");
   }
 
-  // Strictly block localhost / private / platform self IP before saving
-  const target = await assertAllowedSshTarget(input.host, input.port ?? 22);
+  // Strictly block localhost / private / platform self IP unless admin granted allowSelfHost
+  const target = await assertAllowedSshTarget(input.host, input.port ?? 22, { allowSelfHost: opts?.allowSelfHost });
 
   const existing = input.id ? await loadSshHostRow(db, accountId, input.id) : null;
   if (input.id && !existing) throw new ApiError(404, "未找到该 SSH 主机配置。");
@@ -474,7 +514,7 @@ export async function execUserSshCommand(
     onChunk?: (chunk: string) => void;
   },
 ): Promise<{ exitCode: number; output: string; durationMs: number; hostName: string; targetHost: string }> {
-  await requireAccountSshEnabled(db, params.accountId);
+  const { allowSelfHost } = await requireAccountSshPermissions(db, params.accountId);
   const row = await loadSshHostRow(db, params.accountId, params.hostId);
   if (!row) throw new ApiError(404, `未找到 ID 为 ${params.hostId} 的 SSH 主机，请先调用 ssh_list_hosts 核对。`);
 
@@ -495,7 +535,7 @@ export async function execUserSshCommand(
 
   let target: { host: string; resolvedIp: string; port: number };
   try {
-    target = await assertAllowedSshTarget(row.host, Number(row.port) || 22);
+    target = await assertAllowedSshTarget(row.host, Number(row.port) || 22, { allowSelfHost });
   } catch (err) {
     const reason = err instanceof Error ? err.message : "受禁主机地址";
     await recordSshAudit(db, {
@@ -623,7 +663,7 @@ export async function uploadWorkspaceFileOverSsh(
     remotePath: string;
   },
 ): Promise<{ bytes: number; remotePath: string; durationMs: number; hostName: string }> {
-  await requireAccountSshEnabled(db, params.accountId);
+  const { allowSelfHost } = await requireAccountSshPermissions(db, params.accountId);
   const row = await loadSshHostRow(db, params.accountId, params.hostId);
   if (!row) throw new ApiError(404, `未找到 ID 为 ${params.hostId} 的 SSH 主机。`);
 
@@ -636,7 +676,7 @@ export async function uploadWorkspaceFileOverSsh(
   if (!st.isFile()) throw new ApiError(400, "只能上传单个普通文件。");
   if (st.size > 20 * 1024 * 1024) throw new ApiError(400, "单次上传文件不能超过 20 MB。");
 
-  const target = await assertAllowedSshTarget(row.host, Number(row.port) || 22);
+  const target = await assertAllowedSshTarget(row.host, Number(row.port) || 22, { allowSelfHost });
   const startedAt = Date.now();
   const conn = await openSshClient(row, target.resolvedIp, 15_000);
 

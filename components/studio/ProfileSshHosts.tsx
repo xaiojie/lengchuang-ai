@@ -9,6 +9,7 @@ import type { SshAuthType, SshHostSummary } from "@/lib/platform/ssh-hosts";
 export function ProfileSshHosts() {
   const [loading, setLoading] = useState(true);
   const [enabled, setEnabled] = useState(false);
+  const [allowSelfHost, setAllowSelfHost] = useState(false);
   const [hosts, setHosts] = useState<SshHostSummary[]>([]);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -26,8 +27,9 @@ export function ProfileSshHosts() {
 
   const loadHosts = useCallback(async () => {
     try {
-      const res = await api<{ enabled: boolean; hosts: SshHostSummary[] }>("/api/account/ssh-hosts");
+      const res = await api<{ enabled: boolean; allowSelfHost?: boolean; hosts: SshHostSummary[] }>("/api/account/ssh-hosts");
       setEnabled(Boolean(res.enabled));
+      setAllowSelfHost(Boolean(res.allowSelfHost));
       setHosts(res.hosts || []);
     } catch (err) {
       setFeedback({ kind: "error", text: errorText(err) });
@@ -147,7 +149,9 @@ export function ProfileSshHosts() {
       ) : (
         <>
           <p className="profile-description">
-            凭据采用 AES-256-GCM 加密存储，大模型不可见明文密码或私钥，仅可通过受控工具执行外部服务器部署与运维（全站强制拦截本机与内网地址，每次命令留存审计日志）。
+            {allowSelfHost
+              ? "凭据采用 AES-256-GCM 加密存储，大模型不可见明文密码或私钥；当前账号已获管理员特别授权，允许托管外部主机及平台本机（每次命令留存审计日志）。"
+              : "凭据采用 AES-256-GCM 加密存储，大模型不可见明文密码或私钥，仅可通过受控工具执行外部服务器部署与运维（默认拦截本机与内网地址，每次命令留存审计日志）。"}
           </p>
 
           {feedback && (
@@ -171,11 +175,11 @@ export function ProfileSshHosts() {
                   />
                 </label>
                 <label>
-                  <span>公网 IP 或域名</span>
+                  <span>{allowSelfHost ? "主机 IP 或域名（已授权含本机）" : "公网 IP 或域名"}</span>
                   <input
                     required
                     maxLength={255}
-                    placeholder="严禁填写本机或内网 IP"
+                    placeholder={allowSelfHost ? "支持公网 IP / 域名或本机 IP" : "严禁填写本机或内网 IP"}
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
                   />
