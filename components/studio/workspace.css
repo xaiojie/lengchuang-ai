@@ -3726,3 +3726,277 @@
   .ws-plaza { padding: 18px 14px 44px; }
   .ws-plaza-search { margin-left: 0; width: 100%; }
 }
+
+/* === Prominent "Publish to App Plaza & Earn" CTA & Pricing Hero === */
+.ws-earn-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent);
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 4px 12px -4px rgba(234, 88, 12, 0.55);
+  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+}
+.ws-earn-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 6px 16px -4px rgba(234, 88, 12, 0.65);
+}
+.ws-earn-cta-panel {
+  margin-left: auto;
+  height: 29px;
+  padding: 0 12px;
+}
+.ws-plaza-earn-hero {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 18px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, #f59e0b 50%, var(--w-line));
+  background:
+    linear-gradient(
+      155deg,
+      color-mix(in srgb, #f59e0b 12%, var(--w-card)) 0%,
+      color-mix(in srgb, #ea580c 5%, var(--w-card)) 52%,
+      var(--w-card) 100%
+    );
+  box-shadow: 0 12px 28px -20px rgba(234, 88, 12, 0.35);
+}
+.ws-plaza-earn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ws-plaza-earn-title {
+  display: grid;
+  gap: 5px;
+}
+.ws-plaza-earn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 650;
+}
+.ws-plaza-earn-title h3 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--w-ink);
+}
+.ws-plaza-earn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #d97706;
+  text-decoration: none;
+}
+.ws-plaza-earn-link:hover {
+  text-decoration: underline;
+}
+.ws-plaza-earn-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--w-muted);
+}
+.ws-plaza-earn-desc strong {
+  color: var(--w-ink);
+}
+.ws-plaza-pricing-section {
+  display: grid;
+  gap: 9px;
+}
+.ws-plaza-section-label {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--w-ink);
+}
+.ws-plaza-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ws-plaza-mode-card {
+  display: grid;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+.ws-plaza-mode-card:hover {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--w-line));
+}
+.ws-plaza-mode-card.is-paid.is-active {
+  border-color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 12%, var(--w-card));
+  box-shadow: 0 0 0 2px color-mix(in srgb, #f59e0b 22%, transparent);
+}
+.ws-plaza-mode-card.is-free.is-active {
+  border-color: #10b981;
+  background: color-mix(in srgb, #10b981 10%, var(--w-card));
+  box-shadow: 0 0 0 2px color-mix(in srgb, #10b981 20%, transparent);
+}
+.ws-plaza-mode-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ws-plaza-mode-top strong {
+  font-size: 13.5px;
+}
+.ws-plaza-mode-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  background: color-mix(in srgb, #f59e0b 18%, transparent);
+  color: #d97706;
+}
+.ws-plaza-mode-card.is-free .ws-plaza-mode-tag {
+  background: color-mix(in srgb, #10b981 16%, transparent);
+  color: #059669;
+}
+.ws-plaza-mode-card small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--w-muted);
+}
+.ws-plaza-price-hero {
+  display: grid;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, #f59e0b 48%, var(--w-line));
+  background: var(--w-card);
+}
+.ws-plaza-price-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ws-plaza-price-input-row label {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--w-ink);
+}
+.ws-plaza-price-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  border: 1.5px solid #f59e0b;
+  background: color-mix(in srgb, #f59e0b 8%, var(--w-card));
+}
+.ws-plaza-price-symbol {
+  font-size: 18px;
+  font-weight: 700;
+  color: #d97706;
+}
+.ws-plaza-price-box input {
+  width: 82px !important;
+  padding: 2px 4px !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: 20px !important;
+  font-weight: 750;
+  color: #d97706 !important;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.ws-plaza-price-unit {
+  font-size: 12px;
+  color: var(--w-muted);
+  white-space: nowrap;
+}
+.ws-plaza-price-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-plaza-price-presets button {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.ws-plaza-price-presets button:hover {
+  border-color: #f59e0b;
+  color: #d97706;
+}
+.ws-plaza-price-presets button.is-active {
+  border-color: #f59e0b;
+  background: #f59e0b;
+  color: #ffffff;
+}
+.ws-plaza-revenue-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--w-muted);
+}
+.ws-plaza-revenue-hint b {
+  color: #16854d;
+  font-variant-numeric: tabular-nums;
+}
+.ws-plaza-earn-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 11px;
+  border: 0;
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 20px -8px rgba(234, 88, 12, 0.65);
+  transition: transform 140ms ease, filter 140ms ease;
+}
+.ws-plaza-earn-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+.ws-plaza-earn-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@media (max-width: 520px) {
+  .ws-plaza-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}

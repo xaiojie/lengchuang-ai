@@ -1519,6 +1519,7 @@ export function Workspace({
                   threadId={detail.thread.id}
                   settingsOpen={toolsOpen && tool === "settings"}
                   onOpenSettings={() => selectTool("settings")}
+                  onOpenPublish={() => selectTool("publish")}
                 />
               </div>
               <div className="ws-mobile-tools">

@@ -653,12 +653,13 @@ export function SandboxPublishPane({
   const [plazaTitle, setPlazaTitle] = useState(projectTitle);
   const [plazaSummary, setPlazaSummary] = useState("");
   const [plazaCategory, setPlazaCategory] = useState(appKind === "miniprogram" ? "微信小程序" : "效率工具");
-  const [plazaPriceMode, setPlazaPriceMode] = useState<"free" | "paid">("free");
-  const [plazaPriceYuan, setPlazaPriceYuan] = useState("9.90");
+  const [plazaPriceMode, setPlazaPriceMode] = useState<"free" | "paid">("paid");
+  const [plazaPriceYuan, setPlazaPriceYuan] = useState("9.9");
   const [plazaSaving, setPlazaSaving] = useState(false);
   const [plazaMsg, setPlazaMsg] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
   const publicPath = withBasePath(`/p/${encodeURIComponent(projectId)}/`);
+  const plazaUrl = withBasePath("/workspace?view=plaza");
   const exportUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}`);
   const exportMpUrl = withBasePath(`/api/sandbox/${encodeURIComponent(projectId)}/export?thread=${encodeURIComponent(threadId)}&format=miniprogram`);
 
@@ -675,12 +676,14 @@ export function SandboxPublishPane({
           setPlazaCategory(res.listing.category || (appKind === "miniprogram" ? "微信小程序" : "效率工具"));
           if (res.listing.priceFen > 0) {
             setPlazaPriceMode("paid");
-            setPlazaPriceYuan((res.listing.priceFen / 100).toFixed(2));
+            setPlazaPriceYuan((res.listing.priceFen / 100).toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1"));
           } else {
             setPlazaPriceMode("free");
           }
-        } else if (projectTitle) {
-          setPlazaTitle(projectTitle);
+        } else {
+          if (projectTitle) setPlazaTitle(projectTitle);
+          setPlazaPriceMode("paid");
+          setPlazaPriceYuan("9.9");
         }
       })
       .catch(() => {});
@@ -689,8 +692,8 @@ export function SandboxPublishPane({
     };
   }, [projectId, projectTitle, appKind]);
 
-  async function handlePublish() {
-    if (busy) return;
+  async function handlePublish(): Promise<boolean> {
+    if (busy) return false;
     setBusy(true);
     setErr("");
     setOkMsg("");
@@ -702,20 +705,35 @@ export function SandboxPublishPane({
       );
       if (res.buildOutput) setBuildLog(res.buildOutput);
       await onPublished();
-      setOkMsg("全栈生产构建完成，应用已发布上线！现在可以继续配置上架到「应用广场」。");
+      setOkMsg("全栈生产构建完成，应用已发布上线！");
+      return true;
     } catch (e) {
       setErr(errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
   async function handlePlazaSave(listed: boolean) {
-    if (plazaSaving) return;
+    if (plazaSaving || busy) return;
     setPlazaSaving(true);
     setPlazaMsg(null);
+    setErr("");
     try {
+      // One-click flow: if publishing to plaza before first deploy, build & deploy automatically first
+      if (listed && !publication) {
+        const deployed = await handlePublish();
+        if (!deployed) {
+          setPlazaMsg({ kind: "error", text: "生产构建失败，请先查看上方报错并修复后再上架。" });
+          return;
+        }
+      }
       const priceYuan = plazaPriceMode === "paid" ? Number(plazaPriceYuan) : 0;
+      if (plazaPriceMode === "paid" && (!Number.isFinite(priceYuan) || priceYuan < 0.1)) {
+        setPlazaMsg({ kind: "error", text: "付费解锁最低定价为 ¥0.10，或切换为「免费开放」。" });
+        return;
+      }
       const res = await api<{ listing: PlazaAppItem }>(`/api/plaza/${encodeURIComponent(projectId)}`, {
         listed,
         title: plazaTitle.trim() || projectTitle || "未命名应用",
@@ -728,7 +746,7 @@ export function SandboxPublishPane({
       setPlazaMsg({
         kind: "success",
         text: listed
-          ? `已上架到应用广场（${res.listing.priceFen > 0 ? `定价 ¥${(res.listing.priceFen / 100).toFixed(2)}` : "免费体验"}）！`
+          ? `已成功上架到应用广场（${res.listing.priceFen > 0 ? `付费解锁 ¥${(res.listing.priceFen / 100).toFixed(2)}` : "免费体验"}）！`
           : "已从应用广场下架，线上链接仍可正常访问。",
       });
     } catch (e) {
@@ -748,116 +766,137 @@ export function SandboxPublishPane({
     }
   }
 
+  const parsedPrice = plazaPriceMode === "paid" ? Math.max(0, Number(plazaPriceYuan) || 0) : 0;
+  const displayPriceLabel = parsedPrice > 0 ? `¥${parsedPrice.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")}` : "免费";
+
   return (
     <div className="ws-pane">
-      <h2>{appKind === "miniprogram" ? "微信小程序发布与导出" : "全栈一键发布"}</h2>
-      <p>
-        {appKind === "miniprogram"
-          ? "支持下载原生微信小程序源码包（解压后可直接导入微信开发者工具调试与上传提审），同时支持一键发布在线仿真体验版并上架到应用广场。"
-          : <>标准 React + Express + SQLite 全栈托管。发布时自动执行 <code>tsc + vite build</code> 生产构建并启动独立轻量生产容器，重新发布会自动保留线上 SQLite 业务数据。</>}
-      </p>
+      <h2>{appKind === "miniprogram" ? "发布上架与微信小程序导出" : "发布到应用广场赚钱"}</h2>
 
       {err && <p className="ws-error" role="alert">{err}</p>}
       {okMsg && <p className="ws-success" role="status">{okMsg}</p>}
 
-      {appKind === "miniprogram" && (
-        <>
-          <h4>微信小程序源码包（微信开发者工具直导）</h4>
-          <div className="ws-inset">
-            <p style={{ marginBottom: 10 }}>
-              下载的压缩包根目录即包含 <code>project.config.json</code>、<code>app.json</code> 与 <code>pages/</code>，解压后在微信开发者工具中点击「导入项目」选择该文件夹即可真机预览与提审。
-            </p>
-            <div className="ws-buttons">
-              <a className="ws-primary" href={exportMpUrl} download>
-                <Smartphone size={14} />
-                下载微信小程序源码包 (.zip)
-              </a>
-            </div>
+      {/* Primary Hero Card: Publish to App Plaza & Monetize */}
+      <div className="ws-plaza-earn-hero">
+        <div className="ws-plaza-earn-head">
+          <div className="ws-plaza-earn-title">
+            <span className="ws-plaza-earn-badge">
+              <Store size={13} aria-hidden="true" /> 创作者变现 · 满 ¥100 可提现
+            </span>
+            <h3>发布到应用广场赚钱</h3>
           </div>
-        </>
-      )}
-
-      <h4>线上状态</h4>
-      <div className="ws-inset">
-        <h3>{publication ? "全栈应用已上线" : "尚未发布"}</h3>
-        {publication ? (
-          <>
-            <p>最近发布：{new Date(publication.publishedAt).toLocaleString("zh-CN")}</p>
-            <p style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
-              {publicPath}
-            </p>
-            <div className="ws-buttons">
-              <a className="ws-primary" href={publicPath} target="_blank" rel="noreferrer">
-                <ExternalLink size={13} />
-                打开线上作品
-              </a>
-              <button type="button" className="ws-outlined" onClick={() => void copyLink()}>
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? "已复制链接" : "复制链接"}
-              </button>
-            </div>
-          </>
-        ) : (
-          <p>点击下方按钮构建并发布，将获得一个固定可访问的全栈公网地址。</p>
-        )}
-      </div>
-
-      <h4>发布与导出</h4>
-      <div className="ws-inset">
-        <div className="ws-buttons">
-          <button type="button" className="ws-primary" disabled={busy} onClick={() => void handlePublish()}>
-            <Rocket size={14} />
-            {busy ? "正在构建并部署生产容器…" : publication ? "重新构建并更新线上版" : "一键构建并发布上线"}
-          </button>
-          <a className="ws-outlined" href={exportUrl} download>
-            <Download size={14} />
-            下载完整源码 (.zip)
+          <a className="ws-plaza-earn-link" href={plazaUrl} target="_blank" rel="noreferrer">
+            逛应用广场 <ExternalLink size={12} />
           </a>
         </div>
-        {buildLog && (
-          <details style={{ marginTop: 10 }}>
-            <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--w-muted)" }}>查看本次构建日志</summary>
-            <pre className="sbx-terminal-pre" style={{ marginTop: 6 }}>{buildLog}</pre>
-          </details>
-        )}
-      </div>
-
-      <h4>
-        <Store size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-        发布到应用广场（支持免费 / 付费变现）
-      </h4>
-      <div className="ws-inset ws-plaza-publish-box">
-        <p style={{ marginBottom: 10 }}>
-          将已发布的应用展示在平台「应用广场」，支持自由定价。买家付款实时全额记入您的创作者资金账户，累计满 ¥100 可申请提现（提现收取 20% 平台服务费，人工打款）。
+        <p className="ws-plaza-earn-desc">
+          设定使用价格后上架到应用广场，买家付款将<strong>100% 实时记入您的资金账户</strong>；累计满 ¥100 即可在个人中心申请提现（扣除 20% 平台服务费，人工转账至个人账户）。
         </p>
+
         {plazaListing && (
           <div className="ws-plaza-status-line">
             <span>
-              当前广场状态：
+              当前状态：
               <strong>
                 {plazaListing.status === "listed"
-                  ? "已上架展示"
+                  ? "已在应用广场上架"
                   : plazaListing.status === "removed"
                     ? "管理员已下架"
-                    : "未上架"}
+                    : "已下架"}
               </strong>
               {plazaListing.status === "listed" &&
-                ` · ${plazaListing.priceFen > 0 ? `定价 ¥${(plazaListing.priceFen / 100).toFixed(2)}` : "免费"} · 已售 ${plazaListing.purchaseCount} 单`}
+                ` · ${plazaListing.priceFen > 0 ? `定价 ¥${(plazaListing.priceFen / 100).toFixed(2)}` : "免费"} · 已售 ${plazaListing.purchaseCount} 单 · 收益 ¥${(plazaListing.totalRevenueFen / 100).toFixed(2)}`}
             </span>
           </div>
         )}
+
         <div className="ws-plaza-form">
-          <label>
-            <span>应用名称</span>
-            <input
-              type="text"
-              maxLength={120}
-              value={plazaTitle}
-              onChange={(e) => setPlazaTitle(e.target.value)}
-              placeholder="输入展示在应用广场的名称"
-            />
-          </label>
+          {/* Prominent Pricing Mode Selector */}
+          <div className="ws-plaza-pricing-section">
+            <span className="ws-plaza-section-label">选择收费模式（可随时调整）</span>
+            <div className="ws-plaza-mode-grid" role="radiogroup" aria-label="收费模式">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={plazaPriceMode === "paid"}
+                className={"ws-plaza-mode-card is-paid" + (plazaPriceMode === "paid" ? " is-active" : "")}
+                onClick={() => {
+                  setPlazaPriceMode("paid");
+                  if (!plazaPriceYuan || Number(plazaPriceYuan) <= 0) setPlazaPriceYuan("9.9");
+                }}
+              >
+                <div className="ws-plaza-mode-top">
+                  <strong>付费解锁赚钱</strong>
+                  <span className="ws-plaza-mode-tag">推荐</span>
+                </div>
+                <small>缺省 ¥9.9，可自定义价格，每单全额记入资金账户</small>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={plazaPriceMode === "free"}
+                className={"ws-plaza-mode-card is-free" + (plazaPriceMode === "free" ? " is-active" : "")}
+                onClick={() => setPlazaPriceMode("free")}
+              >
+                <div className="ws-plaza-mode-top">
+                  <strong>免费开放体验</strong>
+                  <span className="ws-plaza-mode-tag">¥0</span>
+                </div>
+                <small>所有人可免费打开使用，快速获取曝光与口碑</small>
+              </button>
+            </div>
+
+            {plazaPriceMode === "paid" && (
+              <div className="ws-plaza-price-hero">
+                <div className="ws-plaza-price-input-row">
+                  <label htmlFor="ws-plaza-price-input">使用定价（元）</label>
+                  <div className="ws-plaza-price-box">
+                    <span className="ws-plaza-price-symbol">¥</span>
+                    <input
+                      id="ws-plaza-price-input"
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      max="99999"
+                      value={plazaPriceYuan}
+                      onChange={(e) => setPlazaPriceYuan(e.target.value)}
+                      placeholder="9.9"
+                    />
+                    <span className="ws-plaza-price-unit">元 / 次</span>
+                  </div>
+                </div>
+                <div className="ws-plaza-price-presets" role="group" aria-label="快捷价格">
+                  {["4.9", "9.9", "19.9", "29.9", "49.9"].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={Number(plazaPriceYuan) === Number(preset) ? "is-active" : ""}
+                      onClick={() => setPlazaPriceYuan(preset)}
+                    >
+                      ¥{preset}
+                    </button>
+                  ))}
+                </div>
+                {parsedPrice >= 0.1 && (
+                  <p className="ws-plaza-revenue-hint">
+                    买家支付 <b>¥{parsedPrice.toFixed(2)}</b> → 您的资金账户入账 <b>+¥{parsedPrice.toFixed(2)}</b>（满 ¥100 提现扣除 20% 平台费，折合实到 <b>¥{(parsedPrice * 0.8).toFixed(2)}</b>/单）
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="ws-plaza-form-row">
+            <label>
+              <span>应用名称</span>
+              <input
+                type="text"
+                maxLength={120}
+                value={plazaTitle}
+                onChange={(e) => setPlazaTitle(e.target.value)}
+                placeholder="输入展示在应用广场的名称"
+              />
+            </label>
             <label>
               <span>应用分类</span>
               <select value={plazaCategory} onChange={(e) => setPlazaCategory(e.target.value)}>
@@ -866,27 +905,6 @@ export function SandboxPublishPane({
                 ))}
               </select>
             </label>
-            <label>
-              <span>收费模式</span>
-              <select value={plazaPriceMode} onChange={(e) => setPlazaPriceMode(e.target.value as "free" | "paid")}>
-                <option value="free">免费开放</option>
-                <option value="paid">付费解锁</option>
-              </select>
-            </label>
-            {plazaPriceMode === "paid" && (
-              <label>
-                <span>使用价格（元）</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.10"
-                  max="99999"
-                  value={plazaPriceYuan}
-                  onChange={(e) => setPlazaPriceYuan(e.target.value)}
-                  placeholder="如 9.90"
-                />
-              </label>
-            )}
           </div>
           <label>
             <span>应用简介（展示在应用广场卡片中）</span>
@@ -906,19 +924,30 @@ export function SandboxPublishPane({
           <div className="ws-buttons">
             <button
               type="button"
-              className="ws-primary"
-              disabled={plazaSaving || !publication}
-              title={!publication ? "请先点击上方「一键构建并发布上线」" : undefined}
+              className="ws-plaza-earn-submit"
+              disabled={plazaSaving || busy}
               onClick={() => void handlePlazaSave(true)}
             >
-              <Store size={14} />
-              {plazaSaving ? "保存中…" : plazaListing?.status === "listed" ? "更新应用广场信息" : "上架到应用广场"}
+              <Store size={15} />
+              {busy
+                ? "正在构建发布并上架…"
+                : plazaSaving
+                  ? "正在上架到应用广场…"
+                  : !publication
+                    ? plazaPriceMode === "paid"
+                      ? `一键发布并上架赚钱（${displayPriceLabel}）`
+                      : "一键发布并免费上架应用广场"
+                    : plazaListing?.status === "listed"
+                      ? `更新广场定价与信息（${displayPriceLabel}）`
+                      : plazaPriceMode === "paid"
+                        ? `立即上架应用广场赚钱（${displayPriceLabel}）`
+                        : "立即免费上架应用广场"}
             </button>
             {plazaListing?.status === "listed" && (
               <button
                 type="button"
                 className="ws-outlined"
-                disabled={plazaSaving}
+                disabled={plazaSaving || busy}
                 onClick={() => void handlePlazaSave(false)}
               >
                 从广场下架
@@ -926,6 +955,64 @@ export function SandboxPublishPane({
             )}
           </div>
         </div>
+      </div>
+
+      {appKind === "miniprogram" && (
+        <>
+          <h4>微信小程序源码包（微信开发者工具直导）</h4>
+          <div className="ws-inset">
+            <p style={{ marginBottom: 10 }}>
+              下载的压缩包根目录即包含 <code>project.config.json</code>、<code>app.json</code> 与 <code>pages/</code>，解压后在微信开发者工具中点击「导入项目」选择该文件夹即可真机预览与提审。
+            </p>
+            <div className="ws-buttons">
+              <a className="ws-primary" href={exportMpUrl} download>
+                <Smartphone size={14} />
+                下载微信小程序源码包 (.zip)
+              </a>
+            </div>
+          </div>
+        </>
+      )}
+
+      <h4>线上独立链接与源码导出</h4>
+      <div className="ws-inset">
+        <h3>{publication ? "全栈应用已上线" : "尚未独立发布"}</h3>
+        {publication ? (
+          <>
+            <p>最近发布：{new Date(publication.publishedAt).toLocaleString("zh-CN")}</p>
+            <p style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
+              {publicPath}
+            </p>
+            <div className="ws-buttons" style={{ marginBottom: 10 }}>
+              <a className="ws-primary" href={publicPath} target="_blank" rel="noreferrer">
+                <ExternalLink size={13} />
+                打开线上作品
+              </a>
+              <button type="button" className="ws-outlined" onClick={() => void copyLink()}>
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                {copied ? "已复制链接" : "复制链接"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <p>也可以先仅构建独立访问链接，暂不上架到应用广场。</p>
+        )}
+        <div className="ws-buttons">
+          <button type="button" className="ws-outlined" disabled={busy || plazaSaving} onClick={() => void handlePublish()}>
+            <Rocket size={14} />
+            {busy ? "正在构建生产容器…" : publication ? "重新构建并更新线上版" : "仅构建独立访问链接"}
+          </button>
+          <a className="ws-outlined" href={exportUrl} download>
+            <Download size={14} />
+            下载完整源码 (.zip)
+          </a>
+        </div>
+        {buildLog && (
+          <details style={{ marginTop: 10 }}>
+            <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--w-muted)" }}>查看本次构建日志</summary>
+            <pre className="sbx-terminal-pre" style={{ marginTop: 6 }}>{buildLog}</pre>
+          </details>
+        )}
       </div>
     </div>
   );

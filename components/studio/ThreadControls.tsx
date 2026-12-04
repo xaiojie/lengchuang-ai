@@ -2,14 +2,14 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Check, ExternalLink, GitBranch, Link2, SlidersHorizontal, X } from "lucide-react";
+import { Check, ExternalLink, GitBranch, Link2, SlidersHorizontal, Store, X } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
 import { modelGroups } from "@/lib/models";
 import { keySettingsLink } from "@/lib/destination";
 import { taskLabel, useTabDraft, workspaceLink, type Task, type Thread, type Versions } from "./thread-state";
 
-export function ChatHeadActions({ project, threadId, settingsOpen, onOpenSettings }: {
-  project: string; threadId: string; settingsOpen: boolean; onOpenSettings: () => void;
+export function ChatHeadActions({ project, threadId, settingsOpen, onOpenSettings, onOpenPublish }: {
+  project: string; threadId: string; settingsOpen: boolean; onOpenSettings: () => void; onOpenPublish?: () => void;
 }) {
   const [copyState, setCopyState] = useState("");
   useEffect(() => {
@@ -27,6 +27,17 @@ export function ChatHeadActions({ project, threadId, settingsOpen, onOpenSetting
   }
   return <div className="ws-chat-actions">
     {copyState && <small className="ws-copy-badge" role="status">{copyState}</small>}
+    {onOpenPublish && (
+      <button
+        type="button"
+        className="ws-earn-cta"
+        onClick={onOpenPublish}
+        title="发布到应用广场定价赚钱（默认 ¥9.9 可修改）"
+      >
+        <Store size={13} aria-hidden="true" />
+        <span>发布赚钱</span>
+      </button>
+    )}
     <a className="ws-head-action" href={workspaceLink(project, threadId)} target="_blank" rel="noreferrer"
       title="在新标签页打开此对话" aria-label="在新标签页打开此对话"><ExternalLink size={15}/></a>
     <button type="button" className="ws-head-action" aria-label="复制对话链接" title="复制对话链接" onClick={() => void copy()}>

@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Save,
   SlidersHorizontal,
+  Store,
   Terminal,
 } from "lucide-react";
 import { api, errorText, RequestError } from "@/lib/browser-api";
@@ -35,7 +36,7 @@ const tools = [
   ["preview", "应用预览", Monitor],
   ["code", "源码", Code2],
   ["terminal", "终端日志", Terminal],
-  ["publish", "发布", Rocket],
+  ["publish", "发布赚钱", Rocket],
   ["history", "版本历史", History],
   ["activity", "运行状态", Activity],
   ["settings", "会话设置", SlidersHorizontal],
@@ -348,6 +349,17 @@ export function ProjectTools({
               {previewVersion && (
                 <button className="ws-link" onClick={() => setPreviewVersion(null)}>
                   退出历史预览
+                </button>
+              )}
+              {!previewVersion && (
+                <button
+                  type="button"
+                  className="ws-earn-cta ws-earn-cta-panel"
+                  onClick={() => onSelect("publish")}
+                  title="将当前应用发布到应用广场，自定义价格赚钱（默认 ¥9.9）"
+                >
+                  <Store size={13} aria-hidden="true" />
+                  <span>发布到应用广场赚钱</span>
                 </button>
               )}
             </div>
