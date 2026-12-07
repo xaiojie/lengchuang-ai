@@ -49,16 +49,18 @@ function parseNumberArray(raw: unknown, fallback: number[]): number[] {
   return fallback;
 }
 
-function deriveMiniMaxVideoEndpoint(baseUrl: string): string {
+function deriveMiniMaxVideoEndpoint(baseUrl: string, modelId = ''): string {
+  const isV2 = /^minimax-h3/i.test(modelId.trim());
+  const path = isV2 ? '/v2/video_generation' : '/v1/video_generation';
   const clean = (baseUrl || '').trim().replace(/\/+$/, '');
-  if (!clean) return 'https://api.minimaxi.com/v1/video_generation';
-  if (clean.endsWith('/v1/video_generation')) return clean;
-  for (const suffix of ['/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/models', '/v1']) {
+  if (!clean) return `https://api.minimaxi.com${path}`;
+  if (clean.endsWith('/v2/video_generation') || clean.endsWith('/v1/video_generation')) return clean;
+  for (const suffix of ['/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/models', '/v2', '/v1']) {
     if (clean.endsWith(suffix)) {
-      return `${clean.slice(0, -suffix.length)}/v1/video_generation`;
+      return `${clean.slice(0, -suffix.length)}${path}`;
     }
   }
-  return `${clean}/v1/video_generation`;
+  return `${clean}${path}`;
 }
 
 @CoolController('/admin/lengchuang/videoModels')
@@ -126,7 +128,7 @@ export class AdminLengchuangVideoModelsController extends BaseController {
         const resolutions = parseStringArray(row.resolutionsJson, ['768P', '1080P']);
         const durations = parseNumberArray(row.durationsJson, [6, 10]);
         const customBaseUrl = String(row.customBaseUrl || '').trim();
-        const resolvedBaseUrl = deriveMiniMaxVideoEndpoint(customBaseUrl || row.providerBaseUrl || '');
+        const resolvedBaseUrl = deriveMiniMaxVideoEndpoint(customBaseUrl || row.providerBaseUrl || '', row.modelId);
 
         return {
           id: row.id,

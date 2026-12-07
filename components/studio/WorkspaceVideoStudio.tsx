@@ -97,6 +97,17 @@ const CAMERA_DIRECTIVES = [
   { label: "固定镜头", token: "[固定镜头]" },
 ];
 
+const RATIO_OPTIONS = [
+  { value: "16:9", label: "16:9 横屏" },
+  { value: "9:16", label: "9:16 竖屏" },
+  { value: "1:1", label: "1:1 方形" },
+  { value: "adaptive", label: "自适应" },
+] as const;
+
+function isH3Model(modelId?: string | null): boolean {
+  return Boolean(modelId && /^minimax-h3/i.test(modelId.trim()));
+}
+
 function isPendingStatus(status: VideoStatus): boolean {
   return status === "preparing" || status === "queueing" || status === "processing";
 }
@@ -126,6 +137,7 @@ export function WorkspaceVideoStudio({
   const [mode, setMode] = useState<VideoMode>("t2v");
   const [resolution, setResolution] = useState("768P");
   const [duration, setDuration] = useState(6);
+  const [ratio, setRatio] = useState("16:9");
   const [promptOptimizer, setPromptOptimizer] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [firstFrameDataUrl, setFirstFrameDataUrl] = useState<string | null>(null);
@@ -220,6 +232,7 @@ export function WorkspaceVideoStudio({
   }, [previewItem]);
 
   const currentModel = models.find((m) => m.id === selectedModelId) ?? models[0] ?? null;
+  const currentIsH3 = isH3Model(currentModel?.modelId);
 
   function pickModel(m: StudioVideoModel) {
     setSelectedModelId(m.id);
@@ -227,14 +240,14 @@ export function WorkspaceVideoStudio({
     const nextRes = m.resolutions.includes(resolution) ? resolution : m.defaultResolution || m.resolutions[0] || "768P";
     setResolution(nextRes);
     let nextDur = m.durations.includes(duration) ? duration : m.defaultDuration || m.durations[0] || 6;
-    if (nextRes === "1080P" && nextDur > 6) nextDur = 6;
+    if (!isH3Model(m.modelId) && nextRes === "1080P" && nextDur > 6) nextDur = 6;
     setDuration(nextDur);
     setErrorMsg("");
   }
 
   function pickResolution(resVal: string) {
     setResolution(resVal);
-    if (resVal === "1080P" && duration > 6) {
+    if (!currentIsH3 && resVal === "1080P" && duration > 6) {
       setDuration(6);
     }
   }
@@ -285,7 +298,8 @@ export function WorkspaceVideoStudio({
         mode,
         prompt: prompt.trim(),
         resolution,
-        duration: resolution === "1080P" ? Math.min(6, duration) : duration,
+        duration: !currentIsH3 && resolution === "1080P" ? Math.min(6, duration) : duration,
+        ...(currentIsH3 ? { ratio } : {}),
         promptOptimizer,
         ...(mode === "i2v" ? { firstFrameImage: firstFrameDataUrl } : {}),
       });
@@ -479,7 +493,7 @@ export function WorkspaceVideoStudio({
                   </div>
                   <div className="ws-img-pills">
                     {currentModel.durations.map((durVal) => {
-                      const disabledDur = resolution === "1080P" && durVal > 6;
+                      const disabledDur = !currentIsH3 && resolution === "1080P" && durVal > 6;
                       return (
                         <button
                           key={durVal}
@@ -495,10 +509,28 @@ export function WorkspaceVideoStudio({
                     })}
                   </div>
                 </div>
-                {resolution === "1080P" && currentModel.durations.some((d) => d > 6) && (
-                  <p className="ws-img-hint">注：MiniMax 海螺 1080P 超清模式固定支持 6 秒，如需 10 秒请切换 768P。</p>
+                {!currentIsH3 && resolution === "1080P" && currentModel.durations.some((d) => d > 6) && (
+                  <p className="ws-img-hint">注：Hailuo 2.3/02 的 1080P 模式固定支持 6 秒，如需更长时长请选 768P 或切 MiniMax H3。</p>
                 )}
               </div>
+
+              {currentIsH3 && (
+                <div className="ws-img-field">
+                  <label className="ws-img-label">画面比例（H3 专属 · 含原生立体声）</label>
+                  <div className="ws-img-pills">
+                    {RATIO_OPTIONS.map((r) => (
+                      <button
+                        key={r.value}
+                        type="button"
+                        className={`ws-img-pill${ratio === r.value ? " is-active" : ""}`}
+                        onClick={() => setRatio(r.value)}
+                      >
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
 

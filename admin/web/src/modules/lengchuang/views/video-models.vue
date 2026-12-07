@@ -152,16 +152,21 @@
 					<el-col :span="12">
 						<el-form-item label="支持清晰度">
 							<el-checkbox-group v-model="form.resolutions">
+								<el-checkbox value="480P">480P</el-checkbox>
 								<el-checkbox value="768P">768P</el-checkbox>
 								<el-checkbox value="1080P">1080P</el-checkbox>
+								<el-checkbox value="2K">2K</el-checkbox>
 							</el-checkbox-group>
 						</el-form-item>
 					</el-col>
 					<el-col :span="12">
 						<el-form-item label="支持时长(秒)">
 							<el-checkbox-group v-model="form.durations">
+								<el-checkbox :value="5">5 秒</el-checkbox>
 								<el-checkbox :value="6">6 秒</el-checkbox>
+								<el-checkbox :value="8">8 秒</el-checkbox>
 								<el-checkbox :value="10">10 秒</el-checkbox>
+								<el-checkbox :value="15">15 秒</el-checkbox>
 							</el-checkbox-group>
 						</el-form-item>
 					</el-col>
@@ -224,6 +229,33 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { lcApi } from '../service';
 
 const MINIMAX_PRESETS = [
+	{
+		modelId: 'MiniMax-H3',
+		displayName: 'MiniMax H3 旗舰版',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['768P', '2K'],
+		durations: [5, 8, 10, 15],
+		creditsPerVideo: 100,
+		description: '最新一代全模态视频旗舰，支持原生 32kHz 立体声音画同步、最高 2K 超清与 5~15 秒长镜头。'
+	},
+	{
+		modelId: 'MiniMax-H3-Highspeed',
+		displayName: 'MiniMax H3 高速版',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['480P', '768P'],
+		durations: [5, 8, 10, 15],
+		creditsPerVideo: 65,
+		description: 'MiniMax H3 高速版本，兼顾原生音画质量与极速出片。'
+	},
+	{
+		modelId: 'MiniMax-H3-Lite',
+		displayName: 'MiniMax H3 轻量版',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['480P', '768P'],
+		durations: [5, 8, 10],
+		creditsPerVideo: 45,
+		description: 'MiniMax H3 轻量高性价比版本，适合日常短视频创意试片。'
+	},
 	{
 		modelId: 'MiniMax-Hailuo-2.3',
 		displayName: '海螺 Hailuo 2.3',

@@ -18,6 +18,7 @@ export function POST(request: Request) {
     const mode: VideoGenMode = body.mode === "i2v" ? "i2v" : "t2v";
     const resolution = typeof body.resolution === "string" ? body.resolution.trim() : undefined;
     const duration = body.duration != null ? Math.trunc(Number(body.duration)) : undefined;
+    const ratio = typeof body.ratio === "string" ? body.ratio.trim() : undefined;
     const promptOptimizer = body.promptOptimizer !== false;
     const firstFrameImage = typeof body.firstFrameImage === "string" ? body.firstFrameImage.trim() : null;
 
@@ -33,6 +34,7 @@ export function POST(request: Request) {
       prompt,
       resolution,
       duration,
+      ratio,
       promptOptimizer,
       firstFrameImage,
     });

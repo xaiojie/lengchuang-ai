@@ -94,11 +94,13 @@ export function deriveMiniMaxApiRoot(baseUrl: string | null | undefined): string
   const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
   if (!clean) return "https://api.minimaxi.com";
   for (const suffix of [
+    "/v2/video_generation",
     "/v1/video_generation",
     "/v1/chat/completions",
     "/v1/responses",
     "/v1/messages",
     "/v1/models",
+    "/v2",
     "/v1",
   ]) {
     if (clean.endsWith(suffix)) {
@@ -106,6 +108,10 @@ export function deriveMiniMaxApiRoot(baseUrl: string | null | undefined): string
     }
   }
   return clean;
+}
+
+export function isMiniMaxV2Model(modelId: string): boolean {
+  return /^minimax-h3/i.test(modelId.trim());
 }
 
 function parseStringList(raw: string | null | undefined, fallback: string[]): string[] {
@@ -358,6 +364,10 @@ function parseMiniMaxBaseRespError(data: Record<string, unknown>): string | null
   if (baseResp && typeof baseResp.status_code === "number" && baseResp.status_code !== 0) {
     return `${baseResp.status_msg || "上游返回错误"} (code ${baseResp.status_code})`;
   }
+  const errObj = data.error as { message?: string; type?: string; code?: string | number } | undefined;
+  if (errObj && typeof errObj === "object" && errObj.message) {
+    return String(errObj.message);
+  }
   return null;
 }
 
@@ -372,6 +382,7 @@ export async function generateStudioVideo(
     prompt: string;
     resolution?: string;
     duration?: number;
+    ratio?: string;
     promptOptimizer?: boolean;
     firstFrameImage?: string | null;
   },
@@ -479,23 +490,50 @@ export async function generateStudioVideo(
       ? params.duration
       : target.defaultDuration;
 
-  // MiniMax Hailuo constraint: 1080P only supports 6s duration
-  if (chosenResolution === "1080P" && chosenDuration > 6) {
+  const useV2 = isMiniMaxV2Model(target.modelId);
+
+  // MiniMax V1 Hailuo constraint: 1080P only supports 6s duration
+  if (!useV2 && chosenResolution === "1080P" && chosenDuration > 6) {
     chosenDuration = 6;
   }
 
   const promptOptimizer = params.promptOptimizer !== false;
-  const endpoint = `${target.baseUrl}/v1/video_generation`;
+  const endpoint = useV2
+    ? `${target.baseUrl}/v2/video_generation`
+    : `${target.baseUrl}/v1/video_generation`;
 
-  const reqPayload: Record<string, unknown> = {
-    model: target.modelId,
-    prompt: params.prompt,
-    duration: chosenDuration,
-    resolution: chosenResolution,
-    prompt_optimizer: promptOptimizer,
-  };
-  if (mode === "i2v" && firstFrame) {
-    reqPayload.first_frame_image = firstFrame;
+  let reqPayload: Record<string, unknown>;
+  if (useV2) {
+    const contentItems: Array<Record<string, unknown>> = [
+      { type: "text", text: params.prompt },
+    ];
+    if (mode === "i2v" && firstFrame) {
+      contentItems.push({
+        type: "image_url",
+        image_url: { url: firstFrame },
+        role: "first_frame",
+      });
+    }
+    const validRatios = new Set(["16:9", "9:16", "1:1", "4:3", "3:4", "adaptive"]);
+    const chosenRatio = params.ratio && validRatios.has(params.ratio) ? params.ratio : "16:9";
+    reqPayload = {
+      model: target.modelId,
+      content: contentItems,
+      resolution: chosenResolution,
+      duration: Math.max(4, Math.min(15, chosenDuration)),
+      ratio: chosenRatio,
+    };
+  } else {
+    reqPayload = {
+      model: target.modelId,
+      prompt: params.prompt,
+      duration: chosenDuration,
+      resolution: chosenResolution,
+      prompt_optimizer: promptOptimizer,
+    };
+    if (mode === "i2v" && firstFrame) {
+      reqPayload.first_frame_image = firstFrame;
+    }
   }
 
   let upstreamRes: Response;
@@ -531,7 +569,8 @@ export async function generateStudioVideo(
     throw new ApiError(502, `MiniMax 视频任务被拒绝：${respErr}`);
   }
 
-  const taskId = typeof parsed.task_id === "string" ? parsed.task_id.trim() : "";
+  const taskObj = (parsed.task && typeof parsed.task === "object" ? parsed.task : null) as Record<string, unknown> | null;
+  const taskId = String(parsed.task_id ?? parsed.id ?? taskObj?.id ?? taskObj?.task_id ?? "").trim();
   if (!taskId) {
     throw new ApiError(502, "MiniMax 视频接口未返回有效的 task_id，请检查所选模型或 API Key 权限。");
   }
@@ -754,7 +793,7 @@ export async function pollStudioVideoStatus(
   // Load model credentials (including disabled models so already-started tasks can still finish)
   const modelRow = await db
     .prepare(
-      `SELECT m.id, m.provider_id AS providerId, m.base_url AS customBaseUrl,
+      `SELECT m.id, m.model_id AS modelId, m.provider_id AS providerId, m.base_url AS customBaseUrl,
               p.base_url AS providerBaseUrl,
               m.encrypted_api_key AS encryptedApiKey, p.encrypted_api_key AS providerEncryptedApiKey
          FROM ai_video_models m
@@ -765,6 +804,7 @@ export async function pollStudioVideoStatus(
     .bind(row.videoModelId)
     .first<{
       id: string;
+      modelId: string;
       providerId: string | null;
       customBaseUrl: string | null;
       providerBaseUrl: string | null;
@@ -779,16 +819,17 @@ export async function pollStudioVideoStatus(
     return hydrateVideoRecord(row);
   }
   const apiRoot = deriveMiniMaxApiRoot(modelRow?.customBaseUrl || modelRow?.providerBaseUrl);
+  const useV2 = isMiniMaxV2Model(modelRow?.modelId || row.videoModelId.split("/").pop() || "");
+  const queryUrl = useV2
+    ? `${apiRoot}/v2/query/video_generation/${encodeURIComponent(row.upstreamTaskId)}`
+    : `${apiRoot}/v1/query/video_generation?task_id=${encodeURIComponent(row.upstreamTaskId)}`;
 
   let queryRes: Response;
   try {
-    queryRes = await fetch(
-      `${apiRoot}/v1/query/video_generation?task_id=${encodeURIComponent(row.upstreamTaskId)}`,
-      {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(20_000),
-      },
-    );
+    queryRes = await fetch(queryUrl, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(20_000),
+    });
   } catch {
     // Transient network error: keep current status so next poll retries cleanly
     return hydrateVideoRecord(row);
@@ -806,12 +847,18 @@ export async function pollStudioVideoStatus(
     return hydrateVideoRecord(row);
   }
 
-  const baseErr = parseMiniMaxBaseRespError(queryData);
-  const nextStatus = baseErr ? "failed" : normalizeMiniMaxStatus(queryData.status);
+  const taskPayload =
+    queryData.task && typeof queryData.task === "object"
+      ? (queryData.task as Record<string, unknown>)
+      : queryData;
+  const baseErr = parseMiniMaxBaseRespError(queryData) || parseMiniMaxBaseRespError(taskPayload);
+  const nextStatus = baseErr ? "failed" : normalizeMiniMaxStatus(taskPayload.status);
   const nowIso = new Date().toISOString();
 
   if (nextStatus === "failed") {
-    const errMsg = baseErr || String(queryData.error_message || "MiniMax 视频生成失败，请调整提示词后重试。");
+    const errMsg =
+      baseErr ||
+      String(taskPayload.error_message || taskPayload.fail_reason || "MiniMax 视频生成失败，请调整提示词后重试。");
     const refunded = await refundFailedVideoTx(db, row, errMsg);
     return hydrateVideoRecord({
       ...row,
@@ -833,17 +880,25 @@ export async function pollStudioVideoStatus(
     return hydrateVideoRecord({ ...row, status: nextStatus, updatedAt: nowIso });
   }
 
-  // Status === ready: retrieve download_url via file_id (or direct video_url) and persist .mp4 locally
-  const fileId = typeof queryData.file_id === "string" ? queryData.file_id.trim() : "";
-  const videoWidth = typeof queryData.video_width === "number" ? queryData.video_width : null;
-  const videoHeight = typeof queryData.video_height === "number" ? queryData.video_height : null;
+  // Status === ready: extract download_url from V2 task.content.url or V1 file_id -> /v1/files/retrieve
+  const fileId = typeof taskPayload.file_id === "string" ? taskPayload.file_id.trim() : "";
+  const videoWidth = typeof taskPayload.video_width === "number" ? taskPayload.video_width : null;
+  const videoHeight = typeof taskPayload.video_height === "number" ? taskPayload.video_height : null;
+  const contentObj =
+    taskPayload.content && typeof taskPayload.content === "object"
+      ? (taskPayload.content as Record<string, unknown>)
+      : null;
 
   let downloadUrl =
-    typeof queryData.download_url === "string"
-      ? queryData.download_url.trim()
-      : typeof queryData.video_url === "string"
-        ? queryData.video_url.trim()
-        : "";
+    typeof contentObj?.url === "string"
+      ? contentObj.url.trim()
+      : typeof contentObj?.video_url === "string"
+        ? contentObj.video_url.trim()
+        : typeof taskPayload.download_url === "string"
+          ? taskPayload.download_url.trim()
+          : typeof taskPayload.video_url === "string"
+            ? taskPayload.video_url.trim()
+            : "";
 
   if (!downloadUrl && fileId) {
     try {

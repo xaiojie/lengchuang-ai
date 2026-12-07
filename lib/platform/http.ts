@@ -24,6 +24,25 @@ function loopbackHost(host: string): boolean {
   return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?$/.test(host) && URL.canParse("http://" + host);
 }
 
+function parseSiteOrigin(raw: string): URL {
+  const url = URL.canParse(raw) ? new URL(raw) : null;
+  const cleanPath = url ? url.pathname.replace(/\/+$/, "") : "";
+  const validPath = cleanPath === "" || (Boolean(BASE_PATH) && cleanPath === BASE_PATH);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      !validPath || url.search || url.hash) throw new Error("请正确配置 LC_SITE_ORIGIN。");
+  return url;
+}
+
+function wwwSiblingOrigin(url: URL): { host: string; origin: string } | null {
+  const hostname = url.hostname.toLowerCase();
+  if (!hostname.includes(".") || /^\d+(?:\.\d+){3}$/.test(hostname) || hostname.includes(":")) return null;
+  const siblingHostname = hostname.startsWith("www.") ? hostname.slice(4) : `www.${hostname}`;
+  if (!siblingHostname.includes(".")) return null;
+  const sibling = new URL(url.origin);
+  sibling.hostname = siblingHostname;
+  return { host: sibling.host.toLowerCase(), origin: sibling.origin };
+}
+
 // Next.js can reconstruct request.url using the private listener address. Only a configured public
 // host or a validated loopback endpoint can change that origin through reverse-proxy headers.
 export function browserOrigin(request: Request): string | null {
@@ -33,12 +52,25 @@ export function browserOrigin(request: Request): string | null {
   const localListener = loopbackHost(internal.host);
   const site = process.env.LC_SITE_ORIGIN;
   if (site) {
-    const url = URL.canParse(site) ? new URL(site) : null;
-    const cleanPath = url ? url.pathname.replace(/\/+$/, "") : "";
-    const validPath = cleanPath === "" || (Boolean(BASE_PATH) && cleanPath === BASE_PATH);
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-        !validPath || url.search || url.hash) throw new Error("请正确配置 LC_SITE_ORIGIN。");
-    if (host === url.host || (localListener && loopbackHost(host) && forwarded === url.host)) return url.origin;
+    const primary = parseSiteOrigin(site);
+    const allowed: Array<{ host: string; origin: string }> = [
+      { host: primary.host.toLowerCase(), origin: primary.origin },
+    ];
+    const sibling = wwwSiblingOrigin(primary);
+    if (sibling) allowed.push(sibling);
+    const aliases = (process.env.LC_SITE_ORIGIN_ALIASES ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    for (const alias of aliases) {
+      const parsed = parseSiteOrigin(alias);
+      allowed.push({ host: parsed.host.toLowerCase(), origin: parsed.origin });
+    }
+    for (const candidate of allowed) {
+      if (host === candidate.host || (localListener && loopbackHost(host) && forwarded === candidate.host)) {
+        return candidate.origin;
+      }
+    }
   }
   if (localListener && loopbackHost(host)) {
     const external = loopbackHost(forwarded) ? forwarded : host;
