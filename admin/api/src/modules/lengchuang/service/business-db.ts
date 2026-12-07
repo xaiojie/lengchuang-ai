@@ -168,6 +168,10 @@ export class LengchuangBusinessDbService {
 
   async getCommercialSettings() {
     const map = await this.readSettingsMap();
+    const smtpPassDecrypted = decryptProviderApiKey('mail:smtp', map.mail_smtp_pass_encrypted);
+    const resendKeyDecrypted = decryptProviderApiKey('mail:resend', map.mail_resend_api_key_encrypted);
+    const smtpPassConfigured = Boolean(map.mail_smtp_pass_encrypted?.trim() || process.env.LC_SMTP_PASS?.trim());
+    const resendKeyConfigured = Boolean(map.mail_resend_api_key_encrypted?.trim() || process.env.LC_RESEND_API_KEY?.trim());
     return {
       creditsPerYuan: Math.max(1, Number(map.credits_per_yuan || 100) || 100),
       globalBillingMultiplier: map.global_billing_multiplier || '1.5',
@@ -181,7 +185,53 @@ export class LengchuangBusinessDbService {
       alipayAppId: map.alipay_app_id || '',
       paymentNotifyBaseUrl: map.payment_notify_base_url || '',
       imageStudioEnabled: String(map.image_studio_enabled ?? 'true').toLowerCase() === 'true',
+      // Registration anti-abuse & email verification policy
+      authRequireEmailVerify: String(map.auth_require_email_verify ?? 'true').toLowerCase() === 'true',
+      authRequireCaptcha: String(map.auth_require_captcha ?? 'true').toLowerCase() === 'true',
+      authBlockDisposableEmail: String(map.auth_block_disposable_email ?? 'true').toLowerCase() === 'true',
+      authOnlyMainstreamEmail: String(map.auth_only_mainstream_email ?? 'false').toLowerCase() === 'true',
+      authEmailDomainWhitelist: map.auth_email_domain_whitelist || '',
+      authEmailDomainBlacklist: map.auth_email_domain_blacklist || '',
+      authIpDailyRegisterLimit: Math.max(0, Math.trunc(Number(map.auth_ip_daily_register_limit ?? 2) || 0)),
+      authIpBonusLimit: Math.max(0, Math.trunc(Number(map.auth_ip_bonus_limit ?? 1) || 0)),
+      // Mail delivery settings (never return plaintext secrets)
+      mailProvider: (map.mail_provider || 'smtp').toLowerCase() === 'resend' ? 'resend' : 'smtp',
+      mailFromName: map.mail_from_name || '棱创AI',
+      mailFromEmail: map.mail_from_email || '',
+      mailSmtpHost: map.mail_smtp_host || '',
+      mailSmtpPort: Math.max(1, Math.trunc(Number(map.mail_smtp_port || 465) || 465)),
+      mailSmtpSecure: String(map.mail_smtp_secure ?? 'true').toLowerCase() === 'true',
+      mailSmtpUser: map.mail_smtp_user || '',
+      mailSmtpPassConfigured: smtpPassConfigured,
+      mailSmtpPassMasked: smtpPassDecrypted ? maskApiKey(smtpPassDecrypted) : smtpPassConfigured ? '****（来自环境变量）' : null,
+      mailResendKeyConfigured: resendKeyConfigured,
+      mailResendKeyMasked: resendKeyDecrypted ? maskApiKey(resendKeyDecrypted) : resendKeyConfigured ? '****（来自环境变量）' : null,
     };
+  }
+
+  /**
+   * Calls Next.js internal mail test endpoint using the same internal secret as config refresh.
+   */
+  async triggerWebMailTest(to: string): Promise<{ ok: boolean; provider?: string; from?: string; to?: string }> {
+    const origin = process.env.LC_WEB_INTERNAL_ORIGIN?.trim() || process.env.LC_SITE_ORIGIN?.trim() || '';
+    const secret = process.env.LC_INTERNAL_REFRESH_SECRET?.trim() || process.env.DSH_PROJECT_SECRET?.trim() || '';
+    if (!origin || secret.length < 32) {
+      throw new CoolCommException('未配置 LC_WEB_INTERNAL_ORIGIN 或 DSH_PROJECT_SECRET，无法调用主站测试发信');
+    }
+    const res = await fetch(`${origin.replace(/\/$/, '')}/api/internal/mail-test`, {
+      method: 'POST',
+      headers: {
+        'X-LC-Internal-Secret': secret,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ to }),
+      signal: AbortSignal.timeout(18_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; provider?: string; from?: string; to?: string };
+    if (!res.ok || !data.ok) {
+      throw new CoolCommException(data.error || `主站测试发信失败（HTTP ${res.status}）`);
+    }
+    return { ok: true, provider: data.provider, from: data.from, to: data.to };
   }
 
   /**

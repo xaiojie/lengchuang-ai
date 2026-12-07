@@ -1081,7 +1081,7 @@ class AgentRunManager {
           }
         }
 
-        await settleUsageBilling(db, {
+        const settled = await settleUsageBilling(db, {
           usageId,
           accountId: accountCtx.accountId,
           projectId: params.projectId,
@@ -1096,6 +1096,14 @@ class AgentRunManager {
           effectiveMultiplier: pricing.effectiveMultiplier,
           trialFreeMode: pricing.trialFreeMode,
         });
+
+        const creditsExhausted =
+          !pricing.trialFreeMode && settled.balanceAfter !== null && settled.balanceAfter <= 0;
+        if (creditsExhausted && turnResult.toolCalls.length > 0) {
+          throw new Error(
+            `积分余额已用尽（当前余额 ${settled.balanceAfter} 积分），已停止后续工具调用并保留当前工作区文件，请充值后继续生成。`,
+          );
+        }
 
         if (turnResult.content.trim()) {
           finalAssistantText = turnResult.content.trim();
@@ -1112,6 +1120,10 @@ class AgentRunManager {
 
         // If no tool calls, nudge once/twice if the model stopped after only reading files or outputting an opener without writing any code
         if (turnResult.toolCalls.length === 0) {
+          if (creditsExhausted) {
+            completedNaturally = true;
+            break;
+          }
           if (!wroteAnyFile && !usedSshTool && emptyWriteNudgeRounds < 2) {
             emptyWriteNudgeRounds++;
             run.snapshot.phase = "检测到尚未写入代码，正在自动继续生成…";

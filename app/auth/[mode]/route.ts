@@ -10,7 +10,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ mod
     const form = await nativeForm(request, 8192);
     const next = validDestination(form.get("next")) || "/workspace";
     try {
-      const result = await authenticate(db, jsonRequest(request, {email: form.get("email"), password: form.get("password")}), mode);
+      const result = await authenticate(
+        db,
+        jsonRequest(request, {
+          email: form.get("email"),
+          password: form.get("password"),
+          emailCode: form.get("emailCode"),
+          captchaToken: form.get("captchaToken"),
+          captchaCode: form.get("captchaCode"),
+        }),
+        mode,
+      );
       return afterForm(next, result);
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;

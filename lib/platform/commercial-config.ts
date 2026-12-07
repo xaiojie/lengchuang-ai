@@ -73,6 +73,25 @@ export interface CommercialSettings {
   registerBonusCredits: number;
   minCreditsToStart: number;
   imageStudioEnabled: boolean;
+  // Registration anti-abuse & email verification policy
+  authRequireEmailVerify: boolean;
+  authRequireCaptcha: boolean;
+  authBlockDisposableEmail: boolean;
+  authOnlyMainstreamEmail: boolean;
+  authEmailDomainWhitelist: string;
+  authEmailDomainBlacklist: string;
+  authIpDailyRegisterLimit: number;
+  authIpBonusLimit: number;
+  // Mail delivery configuration (SMTP or Resend)
+  mailProvider: "smtp" | "resend";
+  mailFromName: string;
+  mailFromEmail: string;
+  mailSmtpHost: string;
+  mailSmtpPort: number;
+  mailSmtpSecure: boolean;
+  mailSmtpUser: string;
+  mailSmtpPassEncrypted: string;
+  mailResendApiKeyEncrypted: string;
 }
 
 export interface CommercialConfigSnapshot {
@@ -411,6 +430,23 @@ export function buildFallbackConfig(): CommercialConfigSnapshot {
       registerBonusCredits: parsePositiveInt(process.env.LC_REGISTER_BONUS_CREDITS, 300, true),
       minCreditsToStart: parsePositiveInt(process.env.LC_MIN_CREDITS_TO_START, 5, true),
       imageStudioEnabled: parseBool(process.env.LC_IMAGE_STUDIO_ENABLED, true),
+      authRequireEmailVerify: parseBool(process.env.LC_AUTH_REQUIRE_EMAIL_VERIFY, false),
+      authRequireCaptcha: parseBool(process.env.LC_AUTH_REQUIRE_CAPTCHA, false),
+      authBlockDisposableEmail: parseBool(process.env.LC_AUTH_BLOCK_DISPOSABLE_EMAIL, true),
+      authOnlyMainstreamEmail: parseBool(process.env.LC_AUTH_ONLY_MAINSTREAM_EMAIL, false),
+      authEmailDomainWhitelist: process.env.LC_AUTH_EMAIL_DOMAIN_WHITELIST?.trim() || "",
+      authEmailDomainBlacklist: process.env.LC_AUTH_EMAIL_DOMAIN_BLACKLIST?.trim() || "",
+      authIpDailyRegisterLimit: parsePositiveInt(process.env.LC_AUTH_IP_DAILY_REGISTER_LIMIT, 2, true),
+      authIpBonusLimit: parsePositiveInt(process.env.LC_AUTH_IP_BONUS_LIMIT, 1, true),
+      mailProvider: (process.env.LC_MAIL_PROVIDER || "smtp").toLowerCase() === "resend" ? "resend" : "smtp",
+      mailFromName: process.env.LC_MAIL_FROM_NAME?.trim() || "棱创AI",
+      mailFromEmail: process.env.LC_MAIL_FROM_EMAIL?.trim() || "",
+      mailSmtpHost: process.env.LC_SMTP_HOST?.trim() || "",
+      mailSmtpPort: parsePositiveInt(process.env.LC_SMTP_PORT, 465),
+      mailSmtpSecure: parseBool(process.env.LC_SMTP_SECURE, true),
+      mailSmtpUser: process.env.LC_SMTP_USER?.trim() || "",
+      mailSmtpPassEncrypted: "",
+      mailResendApiKeyEncrypted: "",
     },
   };
 }
@@ -613,6 +649,46 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
         settingsMap.get("image_studio_enabled"),
         fallback.settings.imageStudioEnabled,
       ),
+      authRequireEmailVerify: parseBool(
+        settingsMap.get("auth_require_email_verify"),
+        fallback.settings.authRequireEmailVerify,
+      ),
+      authRequireCaptcha: parseBool(
+        settingsMap.get("auth_require_captcha"),
+        fallback.settings.authRequireCaptcha,
+      ),
+      authBlockDisposableEmail: parseBool(
+        settingsMap.get("auth_block_disposable_email"),
+        fallback.settings.authBlockDisposableEmail,
+      ),
+      authOnlyMainstreamEmail: parseBool(
+        settingsMap.get("auth_only_mainstream_email"),
+        fallback.settings.authOnlyMainstreamEmail,
+      ),
+      authEmailDomainWhitelist: (settingsMap.get("auth_email_domain_whitelist") ?? fallback.settings.authEmailDomainWhitelist).trim(),
+      authEmailDomainBlacklist: (settingsMap.get("auth_email_domain_blacklist") ?? fallback.settings.authEmailDomainBlacklist).trim(),
+      authIpDailyRegisterLimit: parsePositiveInt(
+        settingsMap.get("auth_ip_daily_register_limit"),
+        fallback.settings.authIpDailyRegisterLimit,
+        true,
+      ),
+      authIpBonusLimit: parsePositiveInt(
+        settingsMap.get("auth_ip_bonus_limit"),
+        fallback.settings.authIpBonusLimit,
+        true,
+      ),
+      mailProvider:
+        (settingsMap.get("mail_provider") || fallback.settings.mailProvider).toLowerCase() === "resend"
+          ? "resend"
+          : "smtp",
+      mailFromName: (settingsMap.get("mail_from_name") ?? fallback.settings.mailFromName).trim() || "棱创AI",
+      mailFromEmail: (settingsMap.get("mail_from_email") ?? fallback.settings.mailFromEmail).trim(),
+      mailSmtpHost: (settingsMap.get("mail_smtp_host") ?? fallback.settings.mailSmtpHost).trim(),
+      mailSmtpPort: parsePositiveInt(settingsMap.get("mail_smtp_port"), fallback.settings.mailSmtpPort),
+      mailSmtpSecure: parseBool(settingsMap.get("mail_smtp_secure"), fallback.settings.mailSmtpSecure),
+      mailSmtpUser: (settingsMap.get("mail_smtp_user") ?? fallback.settings.mailSmtpUser).trim(),
+      mailSmtpPassEncrypted: (settingsMap.get("mail_smtp_pass_encrypted") ?? "").trim(),
+      mailResendApiKeyEncrypted: (settingsMap.get("mail_resend_api_key_encrypted") ?? "").trim(),
     };
 
     return {
