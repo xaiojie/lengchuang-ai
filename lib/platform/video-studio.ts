@@ -560,13 +560,20 @@ export async function generateStudioVideo(
   }
 
   if (!upstreamRes.ok) {
-    const errMsg = parseMiniMaxBaseRespError(parsed) || rawText.slice(0, 220) || upstreamRes.statusText;
-    throw new ApiError(502, `MiniMax 视频任务提交失败（HTTP ${upstreamRes.status}）：${errMsg}`);
+    const rawErr = parseMiniMaxBaseRespError(parsed) || rawText.slice(0, 220) || upstreamRes.statusText;
+    const hint =
+      upstreamRes.status === 503 && /task request failed/i.test(rawErr)
+        ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「模型供应商」检查 MiniMax 的接口地址或更换支持视频生成的密钥）"
+        : "";
+    throw new ApiError(502, `MiniMax 视频任务提交失败（HTTP ${upstreamRes.status}）：${rawErr}${hint}`);
   }
 
   const respErr = parseMiniMaxBaseRespError(parsed);
   if (respErr) {
-    throw new ApiError(502, `MiniMax 视频任务被拒绝：${respErr}`);
+    const hint = /1013|task request failed/i.test(respErr)
+      ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「模型供应商」核对 MiniMax 接口地址与视频模型权限）"
+      : "";
+    throw new ApiError(502, `MiniMax 视频任务被拒绝：${respErr}${hint}`);
   }
 
   const taskObj = (parsed.task && typeof parsed.task === "object" ? parsed.task : null) as Record<string, unknown> | null;
