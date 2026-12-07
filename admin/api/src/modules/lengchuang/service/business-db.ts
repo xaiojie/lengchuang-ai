@@ -185,6 +185,7 @@ export class LengchuangBusinessDbService {
       alipayAppId: map.alipay_app_id || '',
       paymentNotifyBaseUrl: map.payment_notify_base_url || '',
       imageStudioEnabled: String(map.image_studio_enabled ?? 'true').toLowerCase() === 'true',
+      videoStudioEnabled: String(map.video_studio_enabled ?? 'true').toLowerCase() === 'true',
       // Registration anti-abuse & email verification policy
       authRequireEmailVerify: String(map.auth_require_email_verify ?? 'true').toLowerCase() === 'true',
       authRequireCaptcha: String(map.auth_require_captcha ?? 'true').toLowerCase() === 'true',

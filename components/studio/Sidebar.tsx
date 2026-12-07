@@ -17,6 +17,7 @@ import {
   ChevronsUpDown,
   CircleUserRound,
   ExternalLink,
+  Film,
   Folder,
   FolderOpen,
   Folders,
@@ -73,6 +74,7 @@ export function Sidebar({
   onRenameChat,
   onDeleteChat,
   showImageStudio = false,
+  showVideoStudio = false,
   user,
   name,
   appearance,
@@ -89,7 +91,7 @@ export function Sidebar({
   chatSessions?: ChatSessionItem[];
   id?: string;
   activeChatId?: string;
-  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "chat" | "billing";
+  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "chat" | "billing";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -100,6 +102,7 @@ export function Sidebar({
   onRenameChat?: (chatId: string, title: string) => Promise<void>;
   onDeleteChat?: (chatId: string) => Promise<void>;
   showImageStudio?: boolean;
+  showVideoStudio?: boolean;
   user: { email: string } | null;
   name: string;
   appearance: Appearance;
@@ -335,6 +338,11 @@ export function Sidebar({
           {showImageStudio && (
             <Link href="/workspace?view=images" prefetch={false} title="AI 生图" aria-current={activeView === "images" ? "page" : undefined} onClick={() => onOpen(false)}>
               <ImageIcon /> <span>AI 生图</span>
+            </Link>
+          )}
+          {showVideoStudio && (
+            <Link href="/workspace?view=videos" prefetch={false} title="AI 视频" aria-current={activeView === "videos" ? "page" : undefined} onClick={() => onOpen(false)}>
+              <Film /> <span>AI 视频</span>
             </Link>
           )}
           <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>

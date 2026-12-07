@@ -51,6 +51,7 @@ export class AdminLengchuangSettingsController extends BaseController {
       ['alipay_app_id', String(body.alipayAppId ?? '').trim().slice(0, 64), '支付宝 AppID'],
       ['payment_notify_base_url', String(body.paymentNotifyBaseUrl ?? '').trim().slice(0, 255), '支付回调公网域名基准地址'],
       ['image_studio_enabled', body.imageStudioEnabled === false ? 'false' : 'true', '是否在工作台显示并启用「AI 生图」栏目'],
+      ['video_studio_enabled', body.videoStudioEnabled === false ? 'false' : 'true', '是否在工作台显示并启用「AI 视频」栏目'],
       // Registration anti-abuse & email verification settings
       ['auth_require_email_verify', body.authRequireEmailVerify === false ? 'false' : 'true', '新用户注册是否强制校验邮箱 6 位验证码'],
       ['auth_require_captcha', body.authRequireCaptcha === false ? 'false' : 'true', '发送邮箱验证码及注册前是否强制通过内置 SVG 图形验证码'],

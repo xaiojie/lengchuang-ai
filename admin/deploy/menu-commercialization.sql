@@ -33,6 +33,9 @@ CREATE TEMPORARY TABLE lc_menu_items AS
   UNION ALL SELECT '模型与计费中心', '生图模型管理', '/lengchuang/image-models',
          'lengchuang:imageModels:list,lengchuang:imageModels:save,lengchuang:imageModels:delete,lengchuang:imageModels:test',
          'icon-picture', 25, 'modules/lengchuang/views/image-models.vue'
+  UNION ALL SELECT '模型与计费中心', '视频模型管理', '/lengchuang/video-models',
+         'lengchuang:videoModels:feature,lengchuang:videoModels:toggleFeature,lengchuang:videoModels:list,lengchuang:videoModels:save,lengchuang:videoModels:toggle,lengchuang:videoModels:delete',
+         'icon-video-camera', 26, 'modules/lengchuang/views/video-models.vue'
   UNION ALL SELECT '模型与计费中心', '全局计费参数', '/lengchuang/settings',
          'lengchuang:settings:get,lengchuang:settings:save',
          'icon-setting', 30, 'modules/lengchuang/views/settings.vue'

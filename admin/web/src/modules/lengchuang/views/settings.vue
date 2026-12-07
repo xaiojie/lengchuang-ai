@@ -41,6 +41,17 @@
 					</div>
 				</el-form-item>
 
+				<el-form-item label="工作台 AI 视频栏目">
+					<el-switch
+						v-model="form.videoStudioEnabled"
+						active-text="开启展示"
+						inactive-text="隐藏关闭"
+					/>
+					<div class="text-xs text-gray-400 w-full mt-1">
+						控制用户工作台左侧菜单是否展示「AI 视频（MiniMax 海螺）」栏目；关闭后将同时隐藏入口并拒绝视频生成请求，也可在「视频模型管理」页一键切换。
+					</div>
+				</el-form-item>
+
 				<el-divider content-position="left">注册门槛与防薅羊毛风控</el-divider>
 
 				<el-form-item label="强制邮箱 6 位验证码">
@@ -241,6 +252,7 @@ const form = reactive({
 	alipayAppId: '',
 	paymentNotifyBaseUrl: '',
 	imageStudioEnabled: true,
+	videoStudioEnabled: true,
 	// Registration anti-abuse & email verification
 	authRequireEmailVerify: true,
 	authRequireCaptcha: true,

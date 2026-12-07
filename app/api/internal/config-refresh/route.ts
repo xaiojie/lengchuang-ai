@@ -4,6 +4,7 @@ import { getCommercialConfig, invalidateCommercialConfigCache } from "@/lib/plat
 import { invalidateImageModelsCache } from "@/lib/platform/image-studio";
 import { reply } from "@/lib/platform/http";
 import { invalidateShowcaseCasesCache } from "@/lib/platform/showcase-cases";
+import { invalidateVideoModelsCache } from "@/lib/platform/video-studio";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
   invalidateCommercialConfigCache();
   invalidateShowcaseCasesCache();
   invalidateImageModelsCache();
+  invalidateVideoModelsCache();
   const snapshot = await getCommercialConfig(getDb(), true);
   return reply({
     refreshed: true,

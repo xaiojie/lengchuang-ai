@@ -150,6 +150,7 @@ const PROVIDER_PRESETS = [
 	{ id: 'moonshotai', name: 'Kimi / Moonshot', protocol: 'openai_chat', baseUrl: 'https://api.moonshot.cn/v1/chat/completions', isDomestic: true, sortOrder: 20 },
 	{ id: 'zhipu', name: '智谱 GLM', protocol: 'openai_chat', baseUrl: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', isDomestic: true, sortOrder: 30 },
 	{ id: 'qwen', name: '通义千问 (DashScope)', protocol: 'openai_chat', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', isDomestic: true, sortOrder: 40 },
+	{ id: 'minimax', name: 'MiniMax 海螺', protocol: 'openai_chat', baseUrl: 'https://api.minimaxi.com/v1', isDomestic: true, sortOrder: 45 },
 	{ id: 'doubao', name: '字节豆包 (火山方舟)', protocol: 'openai_chat', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', isDomestic: true, sortOrder: 50 },
 	{ id: 'siliconflow', name: '硅基流动 (SiliconFlow)', protocol: 'openai_chat', baseUrl: 'https://api.siliconflow.cn/v1/chat/completions', isDomestic: true, sortOrder: 60 },
 	{ id: 'openai', name: 'OpenAI', protocol: 'openai_chat', baseUrl: 'https://api.openai.com/v1/chat/completions', isDomestic: false, sortOrder: 70 },

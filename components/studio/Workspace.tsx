@@ -63,6 +63,7 @@ import { WorkspacePlaza } from "./WorkspacePlaza";
 import { WorkspaceBilling, type BillingTab } from "./WorkspaceBilling";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
+import { WorkspaceVideoStudio } from "./WorkspaceVideoStudio";
 import type { ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import type { ShowcaseCase } from "@/components/landing/gallery-data";
 import { ProfilePage } from "./Profile";
@@ -140,7 +141,7 @@ export function Workspace({
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "chat" | "billing";
+  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "chat" | "billing";
   billingTab?: BillingTab;
   plazaBuyProjectId?: string;
   plazaPurchasedProjectId?: string;
@@ -152,6 +153,10 @@ export function Workspace({
     [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]),
     [chatModelsById, setChatModelsById] = useState<Record<string, { provider: string; model: string; reasoningEffort: string | null }>>({}),
     [imageStudioState, setImageStudioState] = useState<{ loaded: boolean; enabled: boolean }>({
+      loaded: false,
+      enabled: false,
+    }),
+    [videoStudioState, setVideoStudioState] = useState<{ loaded: boolean; enabled: boolean }>({
       loaded: false,
       enabled: false,
     });
@@ -560,6 +565,15 @@ export function Workspace({
           })
           .catch(() => {
             if (!cancelled) setImageStudioState({ loaded: true, enabled: false });
+          });
+        void api<{ enabled?: boolean }>("/api/video-studio/models")
+          .then((res) => {
+            if (!cancelled) {
+              setVideoStudioState({ loaded: true, enabled: Boolean(res.enabled) });
+            }
+          })
+          .catch(() => {
+            if (!cancelled) setVideoStudioState({ loaded: true, enabled: false });
           });
         if (session.user) {
           void api<{ account: { displayName: string | null } | null }>("/api/account/model")
@@ -1237,6 +1251,7 @@ export function Workspace({
         onRenameChat={handleRenameChat}
         onDeleteChat={handleDeleteChat}
         showImageStudio={imageStudioState.enabled}
+        showVideoStudio={videoStudioState.enabled}
         user={user}
         membershipTier={user?.membershipTier ?? null}
         name={name}
@@ -1321,6 +1336,25 @@ export function Workspace({
             </section>
           ) : (
             <WorkspaceImageStudio
+              onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
+            />
+          )
+        ) : !projectId && view === "videos" ? (
+          videoStudioState.loaded && !videoStudioState.enabled ? (
+            <section className="ws-empty">
+              <h1>AI 视频暂未开放</h1>
+              <p>管理员当前已在后台关闭工作台「AI 视频」栏目，如需使用可在后台管理系统的「视频模型管理」或「全局计费参数」中重新开启。</p>
+              <div className="ws-buttons">
+                <Link href="/workspace" prefetch={false} className="ws-primary">
+                  返回新建应用
+                </Link>
+                <Link href="/workspace?view=chat" prefetch={false} className="ws-outlined">
+                  前往自由对话
+                </Link>
+              </div>
+            </section>
+          ) : (
+            <WorkspaceVideoStudio
               onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
             />
           )

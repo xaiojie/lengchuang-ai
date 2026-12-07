@@ -73,6 +73,7 @@ export interface CommercialSettings {
   registerBonusCredits: number;
   minCreditsToStart: number;
   imageStudioEnabled: boolean;
+  videoStudioEnabled: boolean;
   // Registration anti-abuse & email verification policy
   authRequireEmailVerify: boolean;
   authRequireCaptcha: boolean;
@@ -430,6 +431,7 @@ export function buildFallbackConfig(): CommercialConfigSnapshot {
       registerBonusCredits: parsePositiveInt(process.env.LC_REGISTER_BONUS_CREDITS, 300, true),
       minCreditsToStart: parsePositiveInt(process.env.LC_MIN_CREDITS_TO_START, 5, true),
       imageStudioEnabled: parseBool(process.env.LC_IMAGE_STUDIO_ENABLED, true),
+      videoStudioEnabled: parseBool(process.env.LC_VIDEO_STUDIO_ENABLED, true),
       authRequireEmailVerify: parseBool(process.env.LC_AUTH_REQUIRE_EMAIL_VERIFY, false),
       authRequireCaptcha: parseBool(process.env.LC_AUTH_REQUIRE_CAPTCHA, false),
       authBlockDisposableEmail: parseBool(process.env.LC_AUTH_BLOCK_DISPOSABLE_EMAIL, true),
@@ -648,6 +650,10 @@ async function fetchConfigFromDb(db: PlatformDatabase): Promise<CommercialConfig
       imageStudioEnabled: parseBool(
         settingsMap.get("image_studio_enabled"),
         fallback.settings.imageStudioEnabled,
+      ),
+      videoStudioEnabled: parseBool(
+        settingsMap.get("video_studio_enabled"),
+        fallback.settings.videoStudioEnabled,
       ),
       authRequireEmailVerify: parseBool(
         settingsMap.get("auth_require_email_verify"),
