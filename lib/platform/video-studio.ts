@@ -90,6 +90,32 @@ export function resolveGeneratedVideoFile(fileName: string): { fullPath: string;
   return { fullPath, size: stat.size };
 }
 
+export type VideoProtocol = "seedance_qianfan" | "minimax_v2" | "minimax_v1";
+
+export function detectVideoProtocol(modelId: string, baseUrl?: string | null): VideoProtocol {
+  const url = String(baseUrl || "").trim().toLowerCase();
+  const mid = modelId.trim().toLowerCase();
+  if (url.includes("/qianfan/") || url.includes("fireseries") || mid.includes("seedance")) {
+    return "seedance_qianfan";
+  }
+  if (/^minimax-h3/i.test(mid)) {
+    return "minimax_v2";
+  }
+  return "minimax_v1";
+}
+
+export function deriveSeedanceEndpoint(baseUrl: string | null | undefined): string {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) {
+    return "https://aigateway.ruielife.com/qianfan/beta/video/generations/qianfan-video/fireseries";
+  }
+  if (clean.includes("/video/generations")) {
+    return clean;
+  }
+  const root = clean.replace(/\/v1$/i, "");
+  return `${root}/qianfan/beta/video/generations/qianfan-video/fireseries`;
+}
+
 export function deriveMiniMaxApiRoot(baseUrl: string | null | undefined): string {
   const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
   if (!clean) return "https://api.minimaxi.com";
@@ -157,6 +183,9 @@ async function resolveVideoModelKey(item: {
   encryptedApiKey: string | null;
   providerEncryptedApiKey: string | null;
 }): Promise<string | null> {
+  // Per-model key takes precedence (needed by Seedance where each model has an independent billing group key)
+  const modelKey = await decryptProviderApiKey(`video-model:${item.id}`, item.encryptedApiKey);
+  if (modelKey) return modelKey;
   if (item.providerId) {
     const provKey =
       (await decryptProviderApiKey(item.providerId, item.providerEncryptedApiKey)) ||
@@ -164,8 +193,6 @@ async function resolveVideoModelKey(item: {
       null;
     if (provKey) return provKey;
   }
-  const modelKey = await decryptProviderApiKey(`video-model:${item.id}`, item.encryptedApiKey);
-  if (modelKey) return modelKey;
   if (!item.providerId || item.providerId === "minimax") {
     return process.env.MINIMAX_API_KEY?.trim() || null;
   }
@@ -226,17 +253,22 @@ async function loadInternalVideoModels(db: PlatformDatabase, forceRefresh = fals
         encryptedApiKey: row.encryptedApiKey,
         providerEncryptedApiKey: row.providerEncryptedApiKey,
       });
-      const apiRoot = deriveMiniMaxApiRoot(row.customBaseUrl?.trim() || row.providerBaseUrl?.trim());
+      const rawBase = row.customBaseUrl?.trim() || row.providerBaseUrl?.trim();
+      const protocol = detectVideoProtocol(row.modelId, rawBase);
+      const effectiveBaseUrl =
+        protocol === "seedance_qianfan"
+          ? deriveSeedanceEndpoint(rawBase)
+          : deriveMiniMaxApiRoot(rawBase);
       const resolutions = parseStringList(row.resolutionsJson, ["768P", "1080P"]);
       const durations = parseNumberList(row.durationsJson, [6, 10]);
       items.push({
         id: row.id,
         providerId: row.providerId,
-        providerName: row.providerName || "MiniMax 海螺",
+        providerName: row.providerName || (protocol === "seedance_qianfan" ? "Seedance 视频引擎" : "MiniMax 海螺"),
         modelId: row.modelId,
         displayName: row.displayName,
         description: row.description || "",
-        baseUrl: apiRoot,
+        baseUrl: effectiveBaseUrl,
         modes: parseModes(row.modesJson),
         resolutions,
         durations,
@@ -350,13 +382,39 @@ function hydrateVideoRecord(row: RawVideoGenRow): VideoGenerationRecord {
   };
 }
 
-function normalizeMiniMaxStatus(raw: unknown): VideoGenStatus {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function normalizeUpstreamVideoStatus(raw: unknown): VideoGenStatus {
   const s = String(raw || "").trim().toLowerCase();
-  if (s === "success" || s === "succeeded" || s === "completed") return "ready";
-  if (s === "fail" || s === "failed" || s === "error") return "failed";
-  if (s === "processing" || s === "running") return "processing";
-  if (s === "queueing" || s === "queued" || s === "pending") return "queueing";
+  if (s === "success" || s === "succeeded" || s === "completed" || s === "finished" || s === "done") return "ready";
+  if (s === "fail" || s === "failed" || s === "failure" || s === "error" || s === "cancelled" || s === "canceled" || s === "expired") {
+    return "failed";
+  }
+  if (s === "processing" || s === "running" || s === "in_progress" || s === "generating") return "processing";
+  if (s === "queueing" || s === "queued" || s === "pending" || s === "submitted" || s === "not_start") return "queueing";
   return "preparing";
+}
+
+function unwrapReadableMessage(msg: string): string {
+  const trimmed = msg.trim();
+  const jsonStart = trimmed.indexOf("{");
+  const jsonEnd = trimmed.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const inner = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>;
+      if (isRecord(inner.error) && typeof inner.error.message === "string" && inner.error.message.trim()) {
+        return inner.error.message.trim();
+      }
+      if (typeof inner.message === "string" && inner.message.trim()) {
+        return inner.message.trim();
+      }
+    } catch {
+      // keep original
+    }
+  }
+  return trimmed;
 }
 
 function parseMiniMaxBaseRespError(data: Record<string, unknown>): string | null {
@@ -366,9 +424,62 @@ function parseMiniMaxBaseRespError(data: Record<string, unknown>): string | null
   }
   const errObj = data.error as { message?: string; type?: string; code?: string | number } | undefined;
   if (errObj && typeof errObj === "object" && errObj.message) {
-    return String(errObj.message);
+    return unwrapReadableMessage(String(errObj.message));
+  }
+  if (typeof data.code === "string") {
+    const lcCode = data.code.trim().toLowerCase();
+    if (lcCode && lcCode !== "success" && lcCode !== "ok" && lcCode !== "0" && typeof data.message === "string" && data.message.trim()) {
+      return unwrapReadableMessage(data.message);
+    }
   }
   return null;
+}
+
+function extractTaskId(parsed: Record<string, unknown>): string {
+  const direct = parsed.task_id ?? parsed.id;
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  if (typeof parsed.data === "string" && parsed.data.trim()) return parsed.data.trim();
+  if (isRecord(parsed.task)) {
+    const t = parsed.task.task_id ?? parsed.task.id;
+    if (typeof t === "string" && t.trim()) return t.trim();
+  }
+  if (isRecord(parsed.data)) {
+    const d = parsed.data.task_id ?? parsed.data.id;
+    if (typeof d === "string" && d.trim()) return d.trim();
+    if (isRecord(parsed.data.data)) {
+      const dd = parsed.data.data.task_id ?? parsed.data.data.id;
+      if (typeof dd === "string" && dd.trim()) return dd.trim();
+    }
+  }
+  return "";
+}
+
+function extractVideoDownloadUrl(obj: Record<string, unknown>): string {
+  const candidates: unknown[] = [
+    isRecord(obj.content) ? obj.content.video_url : undefined,
+    isRecord(obj.content) ? obj.content.url : undefined,
+    obj.video_url,
+    obj.download_url,
+    obj.url,
+    isRecord(obj.video) ? obj.video.url : undefined,
+    isRecord(obj.output) ? obj.output.video_url : undefined,
+    isRecord(obj.output) ? obj.output.url : undefined,
+    isRecord(obj.result) ? obj.result.video_url : undefined,
+    isRecord(obj.result) ? obj.result.url : undefined,
+  ];
+  if (Array.isArray(obj.content)) {
+    for (const item of obj.content) {
+      if (isRecord(item)) {
+        candidates.push(item.video_url, item.url);
+      }
+    }
+  }
+  for (const cand of candidates) {
+    if (typeof cand === "string" && /^https?:\/\//i.test(cand.trim())) {
+      return cand.trim();
+    }
+  }
+  return "";
 }
 
 export async function generateStudioVideo(
@@ -490,20 +601,45 @@ export async function generateStudioVideo(
       ? params.duration
       : target.defaultDuration;
 
-  const useV2 = isMiniMaxV2Model(target.modelId);
+  const protocol = detectVideoProtocol(target.modelId, target.baseUrl);
+  const useV2 = protocol === "minimax_v2";
 
   // MiniMax V1 Hailuo constraint: 1080P only supports 6s duration
-  if (!useV2 && chosenResolution === "1080P" && chosenDuration > 6) {
+  if (protocol === "minimax_v1" && chosenResolution === "1080P" && chosenDuration > 6) {
     chosenDuration = 6;
   }
 
   const promptOptimizer = params.promptOptimizer !== false;
-  const endpoint = useV2
-    ? `${target.baseUrl}/v2/video_generation`
-    : `${target.baseUrl}/v1/video_generation`;
+  const endpoint =
+    protocol === "seedance_qianfan"
+      ? deriveSeedanceEndpoint(target.baseUrl)
+      : useV2
+        ? `${target.baseUrl}/v2/video_generation`
+        : `${target.baseUrl}/v1/video_generation`;
 
   let reqPayload: Record<string, unknown>;
-  if (useV2) {
+  if (protocol === "seedance_qianfan") {
+    const contentItems: Array<Record<string, unknown>> = [
+      { type: "text", text: params.prompt },
+    ];
+    if (mode === "i2v" && firstFrame) {
+      contentItems.push({
+        type: "image_url",
+        image_url: { url: firstFrame },
+        role: "first_frame",
+      });
+    }
+    const validRatios = new Set(["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"]);
+    const chosenRatio = params.ratio && validRatios.has(params.ratio) ? params.ratio : "16:9";
+    reqPayload = {
+      model: target.modelId,
+      content: contentItems,
+      resolution: chosenResolution.toLowerCase(),
+      duration: Math.max(4, Math.min(15, chosenDuration)),
+      ratio: chosenRatio,
+      generate_audio: true,
+    };
+  } else if (useV2) {
     const contentItems: Array<Record<string, unknown>> = [
       { type: "text", text: params.prompt },
     ];
@@ -548,7 +684,7 @@ export async function generateStudioVideo(
       signal: AbortSignal.timeout(30_000),
     });
   } catch (err) {
-    throw new ApiError(502, `连接 MiniMax 视频接口失败：${err instanceof Error ? err.message : "网络超时"}`);
+    throw new ApiError(502, `连接视频生成接口失败：${err instanceof Error ? err.message : "网络超时"}`);
   }
 
   const rawText = await upstreamRes.text().catch(() => "");
@@ -559,27 +695,28 @@ export async function generateStudioVideo(
     // ignore non-json
   }
 
+  const engineLabel = protocol === "seedance_qianfan" ? "Seedance" : "MiniMax";
+
   if (!upstreamRes.ok) {
     const rawErr = parseMiniMaxBaseRespError(parsed) || rawText.slice(0, 220) || upstreamRes.statusText;
     const hint =
       upstreamRes.status === 503 && /task request failed/i.test(rawErr)
-        ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「模型供应商」检查 MiniMax 的接口地址或更换支持视频生成的密钥）"
+        ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「视频模型管理」核对接口地址与密钥权限）"
         : "";
-    throw new ApiError(502, `MiniMax 视频任务提交失败（HTTP ${upstreamRes.status}）：${rawErr}${hint}`);
+    throw new ApiError(502, `${engineLabel} 视频任务提交失败（HTTP ${upstreamRes.status}）：${rawErr}${hint}`);
   }
 
   const respErr = parseMiniMaxBaseRespError(parsed);
   if (respErr) {
     const hint = /1013|task request failed/i.test(respErr)
-      ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「模型供应商」核对 MiniMax 接口地址与视频模型权限）"
+      ? "（上游中转站/当前密钥分组暂未开通该视频模型渠道，请在后台「视频模型管理」核对接口地址与视频模型权限）"
       : "";
-    throw new ApiError(502, `MiniMax 视频任务被拒绝：${respErr}${hint}`);
+    throw new ApiError(502, `${engineLabel} 视频任务被拒绝：${respErr}${hint}`);
   }
 
-  const taskObj = (parsed.task && typeof parsed.task === "object" ? parsed.task : null) as Record<string, unknown> | null;
-  const taskId = String(parsed.task_id ?? parsed.id ?? taskObj?.id ?? taskObj?.task_id ?? "").trim();
+  const taskId = extractTaskId(parsed);
   if (!taskId) {
-    throw new ApiError(502, "MiniMax 视频接口未返回有效的 task_id，请检查所选模型或 API Key 权限。");
+    throw new ApiError(502, `${engineLabel} 视频接口未返回有效的 task_id，请检查所选模型或 API Key 权限。`);
   }
 
   const genId = crypto.randomUUID();
@@ -825,11 +962,16 @@ export async function pollStudioVideoStatus(
   if (!apiKey) {
     return hydrateVideoRecord(row);
   }
-  const apiRoot = deriveMiniMaxApiRoot(modelRow?.customBaseUrl || modelRow?.providerBaseUrl);
-  const useV2 = isMiniMaxV2Model(modelRow?.modelId || row.videoModelId.split("/").pop() || "");
-  const queryUrl = useV2
-    ? `${apiRoot}/v2/query/video_generation/${encodeURIComponent(row.upstreamTaskId)}`
-    : `${apiRoot}/v1/query/video_generation?task_id=${encodeURIComponent(row.upstreamTaskId)}`;
+  const rawBaseUrl = modelRow?.customBaseUrl || modelRow?.providerBaseUrl;
+  const resolvedModelId = modelRow?.modelId || row.videoModelId.split("/").pop() || "";
+  const protocol = detectVideoProtocol(resolvedModelId, rawBaseUrl);
+  const apiRoot = deriveMiniMaxApiRoot(rawBaseUrl);
+  const queryUrl =
+    protocol === "seedance_qianfan"
+      ? `${deriveSeedanceEndpoint(rawBaseUrl)}/${encodeURIComponent(row.upstreamTaskId)}`
+      : protocol === "minimax_v2"
+        ? `${apiRoot}/v2/query/video_generation/${encodeURIComponent(row.upstreamTaskId)}`
+        : `${apiRoot}/v1/query/video_generation?task_id=${encodeURIComponent(row.upstreamTaskId)}`;
 
   let queryRes: Response;
   try {
@@ -854,18 +996,36 @@ export async function pollStudioVideoStatus(
     return hydrateVideoRecord(row);
   }
 
-  const taskPayload =
-    queryData.task && typeof queryData.task === "object"
-      ? (queryData.task as Record<string, unknown>)
+  // Unwrap New-API / Qianfan / MiniMax nested response wrappers: { data: { data: {...} } } or { task: {...} }
+  const outerPayload = isRecord(queryData.data)
+    ? queryData.data
+    : isRecord(queryData.task)
+      ? queryData.task
       : queryData;
-  const baseErr = parseMiniMaxBaseRespError(queryData) || parseMiniMaxBaseRespError(taskPayload);
-  const nextStatus = baseErr ? "failed" : normalizeMiniMaxStatus(taskPayload.status);
+  const taskPayload = isRecord(outerPayload.data)
+    ? outerPayload.data
+    : isRecord(outerPayload.task)
+      ? outerPayload.task
+      : outerPayload;
+
+  const baseErr =
+    parseMiniMaxBaseRespError(queryData) ||
+    parseMiniMaxBaseRespError(outerPayload) ||
+    parseMiniMaxBaseRespError(taskPayload);
+  const rawStatus = taskPayload.status ?? outerPayload.status ?? queryData.status;
+  const nextStatus = baseErr ? "failed" : normalizeUpstreamVideoStatus(rawStatus);
   const nowIso = new Date().toISOString();
 
   if (nextStatus === "failed") {
     const errMsg =
       baseErr ||
-      String(taskPayload.error_message || taskPayload.fail_reason || "MiniMax 视频生成失败，请调整提示词后重试。");
+      String(
+        taskPayload.error_message ||
+          taskPayload.fail_reason ||
+          outerPayload.fail_reason ||
+          outerPayload.error_message ||
+          "视频生成失败，请调整提示词后重试。",
+      );
     const refunded = await refundFailedVideoTx(db, row, errMsg);
     return hydrateVideoRecord({
       ...row,
@@ -887,25 +1047,15 @@ export async function pollStudioVideoStatus(
     return hydrateVideoRecord({ ...row, status: nextStatus, updatedAt: nowIso });
   }
 
-  // Status === ready: extract download_url from V2 task.content.url or V1 file_id -> /v1/files/retrieve
+  // Status === ready: extract download_url from Seedance / MiniMax V2 / V1 file_id
   const fileId = typeof taskPayload.file_id === "string" ? taskPayload.file_id.trim() : "";
   const videoWidth = typeof taskPayload.video_width === "number" ? taskPayload.video_width : null;
   const videoHeight = typeof taskPayload.video_height === "number" ? taskPayload.video_height : null;
-  const contentObj =
-    taskPayload.content && typeof taskPayload.content === "object"
-      ? (taskPayload.content as Record<string, unknown>)
-      : null;
 
   let downloadUrl =
-    typeof contentObj?.url === "string"
-      ? contentObj.url.trim()
-      : typeof contentObj?.video_url === "string"
-        ? contentObj.video_url.trim()
-        : typeof taskPayload.download_url === "string"
-          ? taskPayload.download_url.trim()
-          : typeof taskPayload.video_url === "string"
-            ? taskPayload.video_url.trim()
-            : "";
+    extractVideoDownloadUrl(taskPayload) ||
+    extractVideoDownloadUrl(outerPayload) ||
+    extractVideoDownloadUrl(queryData);
 
   if (!downloadUrl && fileId) {
     try {

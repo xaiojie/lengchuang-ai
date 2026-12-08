@@ -3,6 +3,7 @@ import { BaseController, CoolCommException, CoolController } from '@cool-midway/
 import { Context } from '@midwayjs/koa';
 import {
   decryptProviderApiKey,
+  encryptProviderApiKey,
   envKeyForProvider,
   LengchuangBusinessDbService,
   maskApiKey,
@@ -49,10 +50,16 @@ function parseNumberArray(raw: unknown, fallback: number[]): number[] {
   return fallback;
 }
 
-function deriveMiniMaxVideoEndpoint(baseUrl: string, modelId = ''): string {
-  const isV2 = /^minimax-h3/i.test(modelId.trim());
-  const path = isV2 ? '/v2/video_generation' : '/v1/video_generation';
+function deriveVideoEndpoint(baseUrl: string, modelId = ''): string {
   const clean = (baseUrl || '').trim().replace(/\/+$/, '');
+  const mid = modelId.trim().toLowerCase();
+  if (clean.toLowerCase().includes('/qianfan/') || clean.toLowerCase().includes('fireseries') || mid.includes('seedance')) {
+    if (!clean) return 'https://aigateway.ruielife.com/qianfan/beta/video/generations/qianfan-video/fireseries';
+    if (clean.includes('/video/generations')) return clean;
+    return `${clean.replace(/\/v1$/i, '')}/qianfan/beta/video/generations/qianfan-video/fireseries`;
+  }
+  const isV2 = /^minimax-h3/i.test(mid);
+  const path = isV2 ? '/v2/video_generation' : '/v1/video_generation';
   if (!clean) return `https://api.minimaxi.com${path}`;
   if (clean.endsWith('/v2/video_generation') || clean.endsWith('/v1/video_generation')) return clean;
   for (const suffix of ['/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/models', '/v2', '/v1']) {
@@ -119,21 +126,21 @@ export class AdminLengchuangVideoModelsController extends BaseController {
           ? decryptProviderApiKey(row.linkedProviderId, row.providerEncryptedApiKey)
           : null;
         const providerEnvKey = providerId ? envKeyForProvider(providerId) : null;
-        const legacyKey = decryptProviderApiKey(`video-model:${row.id}`, row.legacyEncryptedApiKey);
+        const modelKey = decryptProviderApiKey(`video-model:${row.id}`, row.legacyEncryptedApiKey);
         const fallbackMiniMaxEnv =
           !providerId || providerId === 'minimax' ? process.env.MINIMAX_API_KEY?.trim() || null : null;
-        const effectiveKey = providerDbKey || providerEnvKey || legacyKey || fallbackMiniMaxEnv;
+        const effectiveKey = modelKey || providerDbKey || providerEnvKey || fallbackMiniMaxEnv;
 
         const modes = parseStringArray(row.modesJson, ['t2v', 'i2v']);
         const resolutions = parseStringArray(row.resolutionsJson, ['768P', '1080P']);
         const durations = parseNumberArray(row.durationsJson, [6, 10]);
         const customBaseUrl = String(row.customBaseUrl || '').trim();
-        const resolvedBaseUrl = deriveMiniMaxVideoEndpoint(customBaseUrl || row.providerBaseUrl || '', row.modelId);
+        const resolvedBaseUrl = deriveVideoEndpoint(customBaseUrl || row.providerBaseUrl || '', row.modelId);
 
         return {
           id: row.id,
           providerId,
-          providerName: row.providerName || 'MiniMax 海螺',
+          providerName: row.providerName || (providerId === 'seedance' ? 'Seedance 视频引擎' : 'MiniMax 海螺'),
           providerLinked,
           providerEnabled: providerLinked ? Boolean(row.providerEnabled) : true,
           modelId: row.modelId,
@@ -154,6 +161,7 @@ export class AdminLengchuangVideoModelsController extends BaseController {
           updatedAt: row.updatedAt,
           totalGenerated: Number(row.totalGenerated) || 0,
           hasKey: Boolean(effectiveKey),
+          hasModelKey: Boolean(modelKey),
           maskedKey: maskApiKey(effectiveKey),
         };
       })
@@ -195,6 +203,9 @@ export class AdminLengchuangVideoModelsController extends BaseController {
     const isDefault = Boolean(body.isDefault);
     const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
     const sortOrder = Number.isFinite(Number(body.sortOrder)) ? Math.trunc(Number(body.sortOrder)) : 100;
+    const rawApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const clearApiKey = Boolean(body.clearApiKey);
+    const encryptedModelKey = rawApiKey ? encryptProviderApiKey(`video-model:${id}`, rawApiKey) : null;
     const nowIso = new Date().toISOString();
 
     await this.bizDb.transaction(async conn => {
@@ -203,10 +214,10 @@ export class AdminLengchuangVideoModelsController extends BaseController {
       }
       await conn.execute(
         `INSERT INTO ai_video_models
-          (id, provider_id, provider_name, model_id, display_name, description, base_url,
+          (id, provider_id, provider_name, model_id, display_name, description, base_url, encrypted_api_key,
            modes_json, resolutions_json, durations_json, default_resolution, default_duration,
            credits_per_video, min_tier, is_default, enabled, sort_order, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON DUPLICATE KEY UPDATE
            provider_id=VALUES(provider_id),
            provider_name=VALUES(provider_name),
@@ -214,6 +225,7 @@ export class AdminLengchuangVideoModelsController extends BaseController {
            display_name=VALUES(display_name),
            description=VALUES(description),
            base_url=VALUES(base_url),
+           encrypted_api_key=CASE WHEN ? = 1 THEN NULL WHEN ? IS NOT NULL THEN ? ELSE encrypted_api_key END,
            modes_json=VALUES(modes_json),
            resolutions_json=VALUES(resolutions_json),
            durations_json=VALUES(durations_json),
@@ -233,6 +245,7 @@ export class AdminLengchuangVideoModelsController extends BaseController {
           displayName,
           description,
           customBaseUrl,
+          encryptedModelKey,
           JSON.stringify(safeModes),
           JSON.stringify(resolutions),
           JSON.stringify(durations),
@@ -244,6 +257,9 @@ export class AdminLengchuangVideoModelsController extends BaseController {
           enabled ? 1 : 0,
           sortOrder,
           nowIso,
+          clearApiKey ? 1 : 0,
+          encryptedModelKey,
+          encryptedModelKey,
         ]
       );
     });

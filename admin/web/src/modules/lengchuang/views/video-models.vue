@@ -4,9 +4,9 @@
 			<template #header>
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div>
-						<strong>AI 视频模型管理（MiniMax 海螺引擎 · 复用统一供应商密钥）</strong>
+						<strong>AI 视频模型管理（Seedance / MiniMax 多引擎 · 支持独立或复用密钥）</strong>
 						<div class="text-xs text-gray-400 mt-1">
-							直接复用「供应商与密钥」中 MiniMax 海螺的加密 API Key（无需重复配置密钥），仅用于工作台「AI 视频」板块，与对话/生图模型完全独立。
+							支持 Seedance（单模型独立密钥）与 MiniMax 海螺（复用统一供应商密钥），仅用于工作台「AI 视频」板块，与对话/生图模型完全独立。
 						</div>
 					</div>
 					<div class="flex flex-wrap items-center gap-3">
@@ -49,9 +49,9 @@
 						</div>
 						<div class="text-xs text-gray-400 mt-0.5">
 							<template v-if="row.maskedKey">
-								复用密钥 <code>{{ row.maskedKey }}</code>
+								{{ row.hasModelKey ? '独立密钥' : '复用密钥' }} <code>{{ row.maskedKey }}</code>
 							</template>
-							<el-tag v-else type="danger" size="small">请到「供应商与密钥」配 MiniMax Key</el-tag>
+							<el-tag v-else type="danger" size="small">请配置模型独立密钥或供应商 Key</el-tag>
 						</div>
 					</template>
 				</el-table-column>
@@ -106,7 +106,7 @@
 			</el-table>
 		</el-card>
 
-		<el-dialog v-model="dialogVisible" :title="isCreate ? '新增 MiniMax 视频模型' : `编辑视频模型：${form.displayName}`" width="600px">
+		<el-dialog v-model="dialogVisible" :title="isCreate ? '新增视频模型' : `编辑视频模型：${form.displayName}`" width="620px">
 			<el-form :model="form" label-width="115px">
 				<el-form-item v-if="isCreate" label="快捷预设">
 					<div class="flex flex-wrap gap-1.5">
@@ -152,6 +152,9 @@
 					<el-col :span="12">
 						<el-form-item label="支持清晰度">
 							<el-checkbox-group v-model="form.resolutions">
+								<el-checkbox value="480p">480p</el-checkbox>
+								<el-checkbox value="720p">720p</el-checkbox>
+								<el-checkbox value="1080p">1080p</el-checkbox>
 								<el-checkbox value="480P">480P</el-checkbox>
 								<el-checkbox value="768P">768P</el-checkbox>
 								<el-checkbox value="1080P">1080P</el-checkbox>
@@ -166,6 +169,7 @@
 								<el-checkbox :value="6">6 秒</el-checkbox>
 								<el-checkbox :value="8">8 秒</el-checkbox>
 								<el-checkbox :value="10">10 秒</el-checkbox>
+								<el-checkbox :value="12">12 秒</el-checkbox>
 								<el-checkbox :value="15">15 秒</el-checkbox>
 							</el-checkbox-group>
 						</el-form-item>
@@ -190,7 +194,17 @@
 				</el-row>
 
 				<el-form-item label="自定义网关">
-					<el-input v-model="form.customBaseUrl" placeholder="留空自动复用供应商地址（默认 https://api.minimaxi.com）" />
+					<el-input v-model="form.customBaseUrl" placeholder="留空自动复用供应商地址（Seedance 填完整 fireseries URL）" />
+				</el-form-item>
+
+				<el-form-item label="独立 API Key">
+					<el-input
+						v-model="form.apiKey"
+						type="password"
+						show-password
+						autocomplete="new-password"
+						:placeholder="form.hasModelKey ? `已配置独立密钥（${form.maskedKey}），留空保持不变` : '选填：独立覆盖供应商密钥（Seedance 建议按模型单配）'"
+					/>
 				</el-form-item>
 
 				<el-form-item label="简介说明">
@@ -230,6 +244,40 @@ import { lcApi } from '../service';
 
 const MINIMAX_PRESETS = [
 	{
+		providerId: 'seedance',
+		modelId: 'Seedance-2.0-Mini-Atlas',
+		displayName: 'Seedance 2.0 Mini',
+		customBaseUrl: 'https://aigateway.ruielife.com/qianfan/beta/video/generations/qianfan-video/fireseries',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['480p', '720p'],
+		durations: [5, 8, 10, 12],
+		creditsPerVideo: 100,
+		description: 'Seedance 2.0 轻量高性价比版本，支持文生/图生视频与原生音画同步。'
+	},
+	{
+		providerId: 'seedance',
+		modelId: 'Seedance-2.0-Atlas',
+		displayName: 'Seedance 2.0 品质版',
+		customBaseUrl: 'https://aigateway.ruielife.com/qianfan/beta/video/generations/qianfan-video/fireseries',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['480p', '720p', '1080p'],
+		durations: [5, 8, 10, 12],
+		creditsPerVideo: 260,
+		description: 'Seedance 2.0 品质版，最高 1080p 超清与音视频联合生成。'
+	},
+	{
+		providerId: 'seedance',
+		modelId: 'Seedance-2.5-Atlas',
+		displayName: 'Seedance 2.5 旗舰版',
+		customBaseUrl: 'https://aigateway.ruielife.com/qianfan/beta/video/generations/qianfan-video/fireseries',
+		modes: ['t2v', 'i2v'],
+		resolutions: ['480p', '720p', '1080p'],
+		durations: [5, 8, 10, 12, 15],
+		creditsPerVideo: 400,
+		description: 'Seedance 2.5 长叙事旗舰版，精细化运镜与多模态音画控制。'
+	},
+	{
+		providerId: 'minimax',
 		modelId: 'MiniMax-H3',
 		displayName: 'MiniMax H3 旗舰版',
 		modes: ['t2v', 'i2v'],
@@ -315,17 +363,20 @@ const isCreate = ref(true);
 
 const form = reactive({
 	id: '',
-	providerId: 'minimax',
+	providerId: 'seedance',
 	modelId: '',
 	displayName: '',
 	description: '',
 	customBaseUrl: '',
+	apiKey: '',
+	hasModelKey: false,
+	maskedKey: '',
 	modes: ['t2v', 'i2v'] as string[],
-	resolutions: ['768P', '1080P'] as string[],
-	durations: [6, 10] as number[],
-	defaultResolution: '768P',
-	defaultDuration: 6,
-	creditsPerVideo: 80,
+	resolutions: ['480p', '720p'] as string[],
+	durations: [5, 8, 10, 12] as number[],
+	defaultResolution: '480p',
+	defaultDuration: 5,
+	creditsPerVideo: 100,
 	minTier: 'free',
 	isDefault: false,
 	enabled: true,
@@ -333,11 +384,15 @@ const form = reactive({
 });
 
 function applyPreset(p: (typeof MINIMAX_PRESETS)[number]) {
+	if ('providerId' in p && p.providerId) form.providerId = p.providerId;
+	if ('customBaseUrl' in p && p.customBaseUrl) form.customBaseUrl = p.customBaseUrl;
 	form.modelId = p.modelId;
 	form.displayName = p.displayName;
 	form.modes = [...p.modes];
 	form.resolutions = [...p.resolutions];
 	form.durations = [...p.durations];
+	form.defaultResolution = p.resolutions[0] || '720p';
+	form.defaultDuration = p.durations[0] || 5;
 	form.creditsPerVideo = p.creditsPerVideo;
 	form.description = p.description;
 }
@@ -379,17 +434,20 @@ function openCreate() {
 	isCreate.value = true;
 	Object.assign(form, {
 		id: '',
-		providerId: providers.value.some(p => p.id === 'minimax') ? 'minimax' : providers.value[0]?.id || 'minimax',
+		providerId: providers.value.some(p => p.id === 'seedance') ? 'seedance' : providers.value[0]?.id || 'seedance',
 		modelId: '',
 		displayName: '',
 		description: '',
 		customBaseUrl: '',
+		apiKey: '',
+		hasModelKey: false,
+		maskedKey: '',
 		modes: ['t2v', 'i2v'],
-		resolutions: ['768P', '1080P'],
-		durations: [6, 10],
-		defaultResolution: '768P',
-		defaultDuration: 6,
-		creditsPerVideo: 80,
+		resolutions: ['480p', '720p'],
+		durations: [5, 8, 10, 12],
+		defaultResolution: '480p',
+		defaultDuration: 5,
+		creditsPerVideo: 100,
 		minTier: 'free',
 		isDefault: false,
 		enabled: true,
@@ -402,16 +460,19 @@ function openEdit(row: any) {
 	isCreate.value = false;
 	Object.assign(form, {
 		id: row.id,
-		providerId: row.providerId || 'minimax',
+		providerId: row.providerId || 'seedance',
 		modelId: row.modelId,
 		displayName: row.displayName,
 		description: row.description || '',
 		customBaseUrl: row.customBaseUrl || '',
+		apiKey: '',
+		hasModelKey: Boolean(row.hasModelKey),
+		maskedKey: row.maskedKey || '',
 		modes: [...(row.modes || ['t2v', 'i2v'])],
-		resolutions: [...(row.resolutions || ['768P', '1080P'])],
-		durations: [...(row.durations || [6, 10])],
-		defaultResolution: row.defaultResolution || '768P',
-		defaultDuration: Number(row.defaultDuration) || 6,
+		resolutions: [...(row.resolutions || ['480p', '720p'])],
+		durations: [...(row.durations || [5, 8, 10, 12])],
+		defaultResolution: row.defaultResolution || '480p',
+		defaultDuration: Number(row.defaultDuration) || 5,
 		creditsPerVideo: Number(row.creditsPerVideo) || 0,
 		minTier: row.minTier || 'free',
 		isDefault: Boolean(row.isDefault),

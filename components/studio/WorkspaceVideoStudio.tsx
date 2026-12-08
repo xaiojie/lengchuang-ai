@@ -112,11 +112,22 @@ const RATIO_OPTIONS = [
   { value: "adaptive", label: "自适应", sub: "智能", boxClass: "is-auto" },
 ] as const;
 
+function isSeedanceModel(modelId?: string | null): boolean {
+  return Boolean(modelId && /seedance/i.test(modelId.trim()));
+}
+
 function isH3Model(modelId?: string | null): boolean {
   return Boolean(modelId && /^minimax-h3/i.test(modelId.trim()));
 }
 
+function supportsRatioAndAudio(modelId?: string | null): boolean {
+  return isSeedanceModel(modelId) || isH3Model(modelId);
+}
+
 function modelBadge(model: StudioVideoModel): string {
+  if (/seedance-2\.5/i.test(model.modelId)) return "1080p · 长叙事旗舰";
+  if (/seedance-2\.0-mini/i.test(model.modelId)) return "720p · 高性价比";
+  if (/seedance-2\.0/i.test(model.modelId)) return "1080p · 音画品质";
   if (/^minimax-h3$/i.test(model.modelId)) return "2K · 原生音画";
   if (/^minimax-h3-highspeed$/i.test(model.modelId)) return "极速 · 音画";
   if (/^minimax-h3-lite$/i.test(model.modelId)) return "轻量 · 高性价比";
@@ -248,7 +259,8 @@ export function WorkspaceVideoStudio({
   }, [previewItem]);
 
   const currentModel = models.find((m) => m.id === selectedModelId) ?? models[0] ?? null;
-  const currentIsH3 = isH3Model(currentModel?.modelId);
+  const currentSupportsRatio = supportsRatioAndAudio(currentModel?.modelId);
+  const currentIsSeedance = isSeedanceModel(currentModel?.modelId);
   const pendingCount = items.filter((it) => isPendingStatus(it.status)).length;
   const readyCount = items.filter((it) => it.status === "ready").length;
   const visibleItems = items.filter((it) => {
@@ -260,17 +272,17 @@ export function WorkspaceVideoStudio({
   function pickModel(m: StudioVideoModel) {
     setSelectedModelId(m.id);
     if (!m.modes.includes(mode)) setMode(m.modes[0] || "t2v");
-    const nextRes = m.resolutions.includes(resolution) ? resolution : m.defaultResolution || m.resolutions[0] || "768P";
+    const nextRes = m.resolutions.includes(resolution) ? resolution : m.defaultResolution || m.resolutions[0] || "720p";
     setResolution(nextRes);
-    let nextDur = m.durations.includes(duration) ? duration : m.defaultDuration || m.durations[0] || 6;
-    if (!isH3Model(m.modelId) && nextRes === "1080P" && nextDur > 6) nextDur = 6;
+    let nextDur = m.durations.includes(duration) ? duration : m.defaultDuration || m.durations[0] || 5;
+    if (!supportsRatioAndAudio(m.modelId) && nextRes === "1080P" && nextDur > 6) nextDur = 6;
     setDuration(nextDur);
     setErrorMsg("");
   }
 
   function pickResolution(resVal: string) {
     setResolution(resVal);
-    if (!currentIsH3 && resVal === "1080P" && duration > 6) {
+    if (!currentSupportsRatio && resVal === "1080P" && duration > 6) {
       setDuration(6);
     }
   }
@@ -330,8 +342,8 @@ export function WorkspaceVideoStudio({
         mode,
         prompt: prompt.trim(),
         resolution,
-        duration: !currentIsH3 && resolution === "1080P" ? Math.min(6, duration) : duration,
-        ...(currentIsH3 ? { ratio } : {}),
+        duration: !currentSupportsRatio && resolution === "1080P" ? Math.min(6, duration) : duration,
+        ...(currentSupportsRatio ? { ratio } : {}),
         promptOptimizer,
         ...(mode === "i2v" ? { firstFrameImage: firstFrameDataUrl } : {}),
       });
@@ -394,7 +406,7 @@ export function WorkspaceVideoStudio({
             <h1>AI 视频</h1>
             <span className="ws-vid-engine-badge">
               <Clapperboard size={12} aria-hidden="true" />
-              MiniMax 海螺 · H3 音画引擎
+              {currentIsSeedance ? "Seedance 2.0/2.5 · 原生音画引擎" : "AI 电影级音画视频引擎"}
             </span>
           </div>
           <p className="ws-vid-lead">
@@ -560,7 +572,7 @@ export function WorkspaceVideoStudio({
             </div>
             {models.length === 0 ? (
               <p className="ws-vid-empty-models">
-                暂无已启用的视频模型，请在后台「视频模型管理」中开启并配置 MiniMax 密钥。
+                暂无已启用的视频模型，请在后台「视频模型管理」中开启并配置密钥。
               </p>
             ) : (
               <div className="ws-vid-model-grid" role="radiogroup" aria-label="选择视频模型">
@@ -621,7 +633,7 @@ export function WorkspaceVideoStudio({
                 <span className="ws-vid-param-key">时长</span>
                 <div className="ws-vid-pills">
                   {currentModel.durations.map((durVal) => {
-                    const disabledDur = !currentIsH3 && resolution === "1080P" && durVal > 6;
+                    const disabledDur = !currentSupportsRatio && resolution === "1080P" && durVal > 6;
                     return (
                       <button
                         key={durVal}
@@ -638,7 +650,7 @@ export function WorkspaceVideoStudio({
                 </div>
               </div>
 
-              {currentIsH3 && (
+              {currentSupportsRatio && (
                 <div className="ws-vid-param-line">
                   <span className="ws-vid-param-key">画幅</span>
                   <div className="ws-vid-pills">
@@ -657,15 +669,19 @@ export function WorkspaceVideoStudio({
                 </div>
               )}
 
-              {currentIsH3 && (
+              {currentSupportsRatio && (
                 <div className="ws-vid-audio-note">
                   <Volume2 size={12} aria-hidden="true" />
-                  <span>H3 原生支持 32kHz 立体声音画同步，可在脚本中直接描述环境声与配乐</span>
+                  <span>
+                    {currentIsSeedance
+                      ? "Seedance 原生支持音视频联合生成，可在脚本中直接描述对白、环境声与配乐"
+                      : "H3 原生支持 32kHz 立体声音画同步，可在脚本中直接描述环境声与配乐"}
+                  </span>
                 </div>
               )}
 
-              {!currentIsH3 && resolution === "1080P" && currentModel.durations.some((d) => d > 6) && (
-                <p className="ws-vid-param-tip">Hailuo 1080P 固定为 6 秒；需要更长镜头可选 768P 或切 MiniMax H3。</p>
+              {!currentSupportsRatio && resolution === "1080P" && currentModel.durations.some((d) => d > 6) && (
+                <p className="ws-vid-param-tip">Hailuo 1080P 固定为 6 秒；需要更长镜头可选 768P 或切换 Seedance / H3。</p>
               )}
             </div>
           )}
@@ -750,11 +766,11 @@ export function WorkspaceVideoStudio({
                 </div>
                 <h3>开始创作你的第一条 AI 电影短片</h3>
                 <p>
-                  输入画面与声音脚本，或点击下方精选灵感卡一键填入，由 MiniMax 海螺视频引擎为你生成电影级短片。
+                  输入画面与声音脚本，或点击下方精选灵感卡一键填入，由云端音画视频引擎为你生成电影级短片。
                 </p>
                 <div className="ws-vid-feature-chips">
-                  <span><Volume2 size={12} aria-hidden="true" /> 32kHz 原生立体声</span>
-                  <span><Sparkles size={12} aria-hidden="true" /> 最高 2K · 15 秒长镜头</span>
+                  <span><Volume2 size={12} aria-hidden="true" /> 原生音视频联合生成</span>
+                  <span><Sparkles size={12} aria-hidden="true" /> 最高 1080p · 15 秒长镜头</span>
                   <span><ImagePlus size={12} aria-hidden="true" /> 支持首帧图生视频</span>
                 </div>
               </div>
