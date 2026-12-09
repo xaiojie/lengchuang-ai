@@ -604,7 +604,7 @@ export async function runDualAgentNegotiation(
 
 规则：
 1. 严禁空洞彩虹屁！第 1 轮互报家门与核心契合点；第 2 轮直击关键分歧（如分成比例、报价预算、交付周期、冷启动验证或风控条款）并各自坚持合理底线；第 3 轮提出可落地的最小试点方案（MVP 试跑）并表态是否愿意进入真人沟通。
-2. 每条发言 80~160 字，自然口语化、有专业商务细节，不要编造名片里完全没有的虚假业绩。
+2. 每条发言 60~120 字，自然口语化、有专业商务细节，不要编造名片里完全没有的虚假业绩。
 3. 必须严格输出合法 JSON（不要附加任何 JSON 以外的解释文字），结构如下：
 {
   "transcript": [
@@ -650,12 +650,12 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
     const res = await streamChatCompletion({
       provider,
       model,
-      reasoningEffort: "low",
+      reasoningEffort: "none",
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
       ],
-      signal: AbortSignal.timeout(55_000),
+      signal: AbortSignal.timeout(110_000),
     });
     rawOutput = res.content || "";
   } catch (err) {
