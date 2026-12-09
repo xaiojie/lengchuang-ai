@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
+  Copy,
   FileText,
   FolderOpen,
   FolderSync,
@@ -80,6 +81,7 @@ export function SandboxLocalSyncPane({
   const [noteContent, setNoteContent] = useState("");
   const [noteKind, setNoteKind] = useState<"work_log" | "decision" | "todo">("decision");
   const [savingNote, setSavingNote] = useState(false);
+  const [copiedBindPrompt, setCopiedBindPrompt] = useState(false);
 
   // Import chat modal/section
   const [importOpen, setImportOpen] = useState(false);
@@ -276,6 +278,26 @@ export function SandboxLocalSyncPane({
       setImportMsg(errorText(err));
     } finally {
       setImportingChat(false);
+    }
+  }
+
+  async function handleCopyBindProjectPrompt() {
+    const safeTitle = projectTitle || "当前项目";
+    const bindPrompt = `请帮我为当前本地项目自动生成（或更新）根目录的 \`AGENTS.md\` 协同规则文件（如果当前 AI 工具优先使用 \`CLAUDE.md\` 或自定义规则文件，也请同步写入；保留原有其他内容），把本项目绑定到棱创 AI 共享记忆：
+- 项目名称：${safeTitle}
+- 棱创 AI \`project_id\`：\`${projectId}\`
+
+请在「多 Agent 协同约定」章节写明以下执行规范：
+1. **开工前必做**：先调用 MCP 工具 \`memory_read_context(project_id="${projectId}")\` 读取棱创 AI / Codex / WorkBuddy 最近的工作进展、架构决策与待办；如需查看云端最新源码可调用 \`memory_read_project_files(project_id="${projectId}")\`。
+2. **完工后必做**：每次完成代码修改或重要决策后，必须调用 MCP 工具 \`memory_log_work\`，传入 \`project_id: "${projectId}"\`、你的工具名作为 \`agent_source\`、简短标题、改动摘要、涉及文件路径 \`files\` 与下一步交接建议。
+
+写完规则文件后，请立刻调用一次 \`memory_log_work\`（\`project_id: "${projectId}"\`，标题「已完成项目 ${safeTitle} 的 AGENTS.md 绑定」）验证同步成功。`;
+    try {
+      await navigator.clipboard.writeText(bindPrompt);
+      setCopiedBindPrompt(true);
+      setTimeout(() => setCopiedBindPrompt(false), 2400);
+    } catch {
+      // ignore
     }
   }
 
@@ -501,6 +523,17 @@ export function SandboxLocalSyncPane({
             )}
           </div>
         </div>
+
+        <button
+          type="button"
+          className="sbx-sync-rule-btn"
+          onClick={() => void handleCopyBindProjectPrompt()}
+        >
+          {copiedBindPrompt ? <Check size={12} /> : <Copy size={12} />}
+          {copiedBindPrompt
+            ? "已复制！发给 Codex / WorkBuddy 即可自动生成本项目 AGENTS.md"
+            : "复制「让 AI 绑定本项目」指令（自动生成 AGENTS.md，免重装 MCP）"}
+        </button>
 
         {noteOpen && (
           <div className="sbx-sync-note-form">
