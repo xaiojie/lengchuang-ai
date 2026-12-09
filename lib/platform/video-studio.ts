@@ -432,6 +432,15 @@ function parseMiniMaxBaseRespError(data: Record<string, unknown>): string | null
       return unwrapReadableMessage(data.message);
     }
   }
+  if (typeof data.err_code === "string" && data.err_code.trim()) {
+    const errText =
+      typeof data.err_msg === "string" && data.err_msg.trim()
+        ? data.err_msg.trim()
+        : typeof data.message === "string" && data.message.trim()
+          ? data.message.trim()
+          : `上游返回错误 (${data.err_code.trim()})`;
+    return unwrapReadableMessage(errText);
+  }
   return null;
 }
 
@@ -454,29 +463,30 @@ function extractTaskId(parsed: Record<string, unknown>): string {
   return "";
 }
 
-function extractVideoDownloadUrl(obj: Record<string, unknown>): string {
+function extractVideoDownloadUrl(obj: Record<string, unknown>, depth = 0): string {
+  if (depth > 3) return "";
   const candidates: unknown[] = [
-    isRecord(obj.content) ? obj.content.video_url : undefined,
-    isRecord(obj.content) ? obj.content.url : undefined,
     obj.video_url,
     obj.download_url,
     obj.url,
-    isRecord(obj.video) ? obj.video.url : undefined,
-    isRecord(obj.output) ? obj.output.video_url : undefined,
-    isRecord(obj.output) ? obj.output.url : undefined,
-    isRecord(obj.result) ? obj.result.video_url : undefined,
-    isRecord(obj.result) ? obj.result.url : undefined,
   ];
-  if (Array.isArray(obj.content)) {
-    for (const item of obj.content) {
-      if (isRecord(item)) {
-        candidates.push(item.video_url, item.url);
-      }
-    }
-  }
   for (const cand of candidates) {
     if (typeof cand === "string" && /^https?:\/\//i.test(cand.trim())) {
       return cand.trim();
+    }
+  }
+  for (const key of ["content", "result", "output", "video", "data", "task"]) {
+    const nested = obj[key];
+    if (isRecord(nested)) {
+      const found = extractVideoDownloadUrl(nested, depth + 1);
+      if (found) return found;
+    } else if (Array.isArray(nested)) {
+      for (const item of nested) {
+        if (isRecord(item)) {
+          const found = extractVideoDownloadUrl(item, depth + 1);
+          if (found) return found;
+        }
+      }
     }
   }
   return "";
