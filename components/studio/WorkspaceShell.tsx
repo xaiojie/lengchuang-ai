@@ -29,6 +29,7 @@ export function WorkspaceShell() {
     rawView === "plaza" ||
     rawView === "images" ||
     rawView === "videos" ||
+    rawView === "agents" ||
     rawView === "chat" ||
     rawView === "billing"
       ? rawView

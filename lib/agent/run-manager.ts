@@ -23,6 +23,7 @@ import {
   type ChatToolDefinition,
 } from "./llm-client";
 import { buildMiniProgramPromptAddon, buildSandboxSystemPrompt } from "./prompt";
+import { appendMemoryEntry, buildProjectMemoryPromptBlock } from "@/lib/platform/agent-memory";
 import { compactSnapshotForDb, isTerminalRun, reconcileSnapshot, type AgentRunSnapshot, type AgentStep } from "./types";
 
 import { queueStart } from "@/lib/agent/queue-helpers";
@@ -743,11 +744,18 @@ class AgentRunManager {
         : "";
 
       const projectKindRow = await db
-        .prepare("SELECT COALESCE(app_kind, 'web') AS appKind FROM projects WHERE id = ? LIMIT 1")
+        .prepare("SELECT owner_id AS ownerId, COALESCE(app_kind, 'web') AS appKind FROM projects WHERE id = ? LIMIT 1")
         .bind(params.projectId)
-        .first<{ appKind: string }>()
+        .first<{ ownerId: string; appKind: string }>()
         .catch(() => null);
       const isMiniProgram = projectKindRow?.appKind === "miniprogram";
+      const sharedMemoryBlock = projectKindRow?.ownerId
+        ? await buildProjectMemoryPromptBlock(db, {
+            projectId: params.projectId,
+            ownerId: projectKindRow.ownerId,
+            accountId: runAccountCtx.accountId,
+          }).catch(() => "")
+        : "";
 
       const messages: ChatMessageParam[] = [
         {
@@ -756,7 +764,7 @@ class AgentRunManager {
         },
         {
           role: "system",
-          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}`,
+          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}${sharedMemoryBlock}`,
         },
       ];
 
@@ -1767,6 +1775,33 @@ class AgentRunManager {
           .bind(replyContent.slice(0, 2000), run.snapshot.previewUrl, packed, nowIso, params.jobId)
           .run();
       });
+
+      if (projectKindRow?.ownerId) {
+        const touchedFiles = Array.from(
+          new Set(
+            run.snapshot.steps
+              .filter(
+                (s): s is Extract<AgentStep, { kind: "file" }> =>
+                  s.kind === "file" && (s.action === "create" || s.action === "update" || s.action === "edit" || s.action === "delete"),
+              )
+              .map((s) => s.path)
+              .filter(Boolean),
+          ),
+        ).slice(0, 30);
+        const promptTitle = params.prompt.replace(/\s+/g, " ").trim().slice(0, 70) || "完成全栈任务";
+        await appendMemoryEntry(db, {
+          ownerId: projectKindRow.ownerId,
+          accountId: runAccountCtx.accountId,
+          projectId: params.projectId,
+          projectName: projectRow?.title || "",
+          agentSource: "lengchuang",
+          kind: "work_log",
+          title: `棱创 AI：${promptTitle}`,
+          content: replyContent.slice(0, 2400),
+          files: touchedFiles,
+          tags: ["auto_log"],
+        }).catch(() => {});
+      }
 
       run.snapshot = reconcileSnapshot(run.snapshot, "ready");
       this.emit(run, false);

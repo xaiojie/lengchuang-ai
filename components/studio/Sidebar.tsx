@@ -32,6 +32,7 @@ import {
   Monitor,
   Moon,
   MoreHorizontal,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -91,7 +92,7 @@ export function Sidebar({
   chatSessions?: ChatSessionItem[];
   id?: string;
   activeChatId?: string;
-  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "chat" | "billing";
+  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -345,6 +346,9 @@ export function Sidebar({
               <Film /> <span>AI 视频</span>
             </Link>
           )}
+          <Link href="/workspace?view=agents" prefetch={false} title="多 Agent 协同" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Network /> <span>多 Agent 协同</span>
+          </Link>
           <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
           </Link>

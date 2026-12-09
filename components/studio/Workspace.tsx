@@ -64,6 +64,7 @@ import { WorkspaceBilling, type BillingTab } from "./WorkspaceBilling";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
 import { WorkspaceVideoStudio } from "./WorkspaceVideoStudio";
+import { WorkspaceAgentHub } from "./WorkspaceAgentHub";
 import type { ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import type { ShowcaseCase } from "@/components/landing/gallery-data";
 import { ProfilePage } from "./Profile";
@@ -141,7 +142,7 @@ export function Workspace({
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "chat" | "billing";
+  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing";
   billingTab?: BillingTab;
   plazaBuyProjectId?: string;
   plazaPurchasedProjectId?: string;
@@ -1358,6 +1359,14 @@ export function Workspace({
               onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
             />
           )
+        ) : !projectId && view === "agents" ? (
+          <WorkspaceAgentHub
+            onOpenProject={(targetProjectId) => {
+              void refreshProjectsList().catch(() => {});
+              router.push(workspaceLink(targetProjectId));
+            }}
+            onRequireSignIn={() => router.push("/login?next=/workspace?view=agents")}
+          />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <div className="ws-projects-head">
@@ -1637,6 +1646,8 @@ export function Workspace({
               onSandboxPreviewUrl={setSandboxPreviewUrl}
               sandboxRefreshKey={sandboxRefreshKey}
               focusFile={focusFile}
+              onFilesUpdated={() => setSandboxRefreshKey((k) => k + 1)}
+              onOpenAgentHub={() => router.push("/workspace?view=agents")}
             />
           </div>
         )}

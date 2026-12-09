@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  FolderSync,
   History,
   Monitor,
   PanelRightClose,
@@ -28,14 +29,16 @@ import { UsageRecords } from "./UsageRecords";
 import { bundleDataAccess, normalizeBundle, readBundleManifest, type WebBundle } from "@/shared/web-bundle.mjs";
 import { AppFrame, TrialFrame, type TrialFailure } from "./AppFrame";
 import { SandboxCodePane, SandboxPreviewPane, SandboxPublishPane, SandboxTerminalPane } from "./SandboxTools";
+import { SandboxLocalSyncPane } from "./SandboxLocalSyncPane";
 import { threadQuery, useTabDraft, type Versions } from "./thread-state";
 import { useVersionPreview } from "./useVersionPreview";
 
-export type Tool = "preview" | "publish" | "code" | "terminal" | "activity" | "history" | "settings";
+export type Tool = "preview" | "publish" | "code" | "terminal" | "sync" | "activity" | "history" | "settings";
 const tools = [
   ["preview", "应用预览", Monitor],
   ["code", "源码", Code2],
   ["terminal", "终端日志", Terminal],
+  ["sync", "本地与协同", FolderSync],
   ["publish", "发布赚钱", Rocket],
   ["history", "版本历史", History],
   ["activity", "运行状态", Activity],
@@ -124,6 +127,8 @@ export function ProjectTools({
   onSandboxPreviewUrl,
   sandboxRefreshKey,
   focusFile,
+  onFilesUpdated,
+  onOpenAgentHub,
 }: {
   id: string;
   threadId: string;
@@ -153,6 +158,8 @@ export function ProjectTools({
   onSandboxPreviewUrl?: (url: string | null) => void;
   sandboxRefreshKey?: number;
   focusFile?: string | null;
+  onFilesUpdated?: () => void;
+  onOpenAgentHub?: () => void;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [file, setFile] = useState("index.html");
@@ -387,6 +394,22 @@ export function ProjectTools({
         )}
         {tool === "terminal" && !comparing && (
           <SandboxTerminalPane projectId={id} threadId={threadId} />
+        )}
+        {tool === "sync" && !comparing && (
+          <>
+            <div className="ws-panel-title">
+              <FolderSync size={17} />
+              <h2>本地与协同</h2>
+              <small className="ws-runtime">双向同步 · MCP 共享记忆</small>
+            </div>
+            <SandboxLocalSyncPane
+              projectId={id}
+              projectTitle={title}
+              threadId={threadId}
+              onFilesUpdated={onFilesUpdated}
+              onOpenAgentHub={onOpenAgentHub}
+            />
+          </>
         )}
         {tool === "code" && !comparing && (
           <>
