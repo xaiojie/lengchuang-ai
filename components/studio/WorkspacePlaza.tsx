@@ -6,6 +6,7 @@ import {
   Check,
   CircleAlert,
   ExternalLink,
+  Handshake,
   LoaderCircle,
   Lock,
   Search,
@@ -203,6 +204,9 @@ export function WorkspacePlaza({
           </p>
         </div>
         <div className="ws-plaza-head-actions">
+          <Link className="ws-outlined" href="/workspace?view=agents&sub=plaza" prefetch={false}>
+            <Handshake size={14} aria-hidden="true" /> Agent 合作广场
+          </Link>
           <Link className="ws-outlined" href="/workspace?view=profile#creator-earnings" prefetch={false}>
             <Wallet size={14} aria-hidden="true" /> 我的收益与提现
           </Link>

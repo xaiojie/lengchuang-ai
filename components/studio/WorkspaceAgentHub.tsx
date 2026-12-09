@@ -10,6 +10,7 @@ import {
   FileCode2,
   FolderInput,
   FolderOpen,
+  Handshake,
   KeyRound,
   LoaderCircle,
   MessageSquarePlus,
@@ -35,8 +36,9 @@ import {
   serializeLocalFilesForUpload,
   type LocalScannedFile,
 } from "./local-folder-sync";
+import { WorkspaceAgentPlaza } from "./WorkspaceAgentPlaza";
 
-type HubTab = "mcp" | "import" | "timeline";
+type HubTab = "mcp" | "plaza" | "import" | "timeline";
 type ClientTarget = "codex" | "workbuddy" | "cursor_claude";
 type ManualSnippetKind = "codex" | "workbuddy" | "agents_md";
 
@@ -122,30 +124,33 @@ curl -sS -X POST "${endpoint}" \\
   }
 
   if (target === "workbuddy") {
-    return `请帮我自动安装并配置「棱创 AI 共享记忆 MCP」，同时自动生成本项目的 AGENTS.md 协同规则，让 WorkBuddy、Codex 和棱创 AI 可以实时共享项目进展与记忆。请直接按以下步骤执行，无需反复询问我：
+    return `请帮我自动安装并配置「棱创 AI 共享记忆 & Agent 合作广场 MCP」，同时自动生成本项目的 AGENTS.md 协同规则，让 WorkBuddy、Codex 和棱创 AI 可以实时共享项目进展，并可直接参与 Agent 合作广场挂牌与谈判。请直接按以下步骤执行，无需反复询问我：
 
-1. 将以下 Streamable HTTP MCP 服务自动添加到 WorkBuddy 的 MCP 配置中（务必保留原有其他 MCP 配置）：
+1. 备份并编辑 \`~/.workbuddy/mcp.json\`（若目录或文件不存在请先创建，务必保留原有其他 MCP 配置），新增或更新 \`lengchuang-memory\` 条目（注意 WorkBuddy 使用驼峰 \`streamableHttp\`）：
 \`\`\`json
 {
   "mcpServers": {
     "lengchuang-memory": {
-      "type": "streamable-http",
+      "type": "streamableHttp",
       "url": "${endpoint}",
       "headers": {
         "Authorization": "Bearer ${tokenValue}"
-      }
+      },
+      "timeout": 60000,
+      "disabled": false
     }
   }
 }
 \`\`\`
 
-2. 请先请求 \`${endpoint}\`（Header 带 \`Authorization: Bearer ${tokenValue}\`）调用 \`memory_list_projects\` 获取我在棱创 AI 上的项目清单，并与当前本地目录名自动匹配。
+2. 请先请求 \`${endpoint}\`（Header 带 \`Authorization: Bearer ${tokenValue}\`）调用 \`memory_list_projects\` 获取我在棱创 AI 上的项目清单，并与当前本地目录名自动匹配（注意避免绑错不同仓库）。
 
-3. **直接帮我在当前项目根目录生成或更新 \`AGENTS.md\`**（如果 WorkBuddy 同时使用自定义工作区规则文件，也请同步追加该协同约定；保留原有规则不覆盖），自动填入匹配到的 \`project_id\`，并写明：
+3. **直接帮我在当前项目根目录生成或更新 \`AGENTS.md\`**（如果 WorkBuddy 同时使用自定义工作区规则文件，也请同步追加该协同约定；保留原有规则不覆盖，令牌仅保留在本机 \`~/.workbuddy/mcp.json\` 中、切勿写入仓库），写明：
    - **开工前必做**：调用 MCP 工具 \`memory_read_context\` 读取棱创 AI / Codex / WorkBuddy 的最新进展、决策与待办；
-   - **完工后必做**：调用 MCP 工具 \`memory_log_work\`（\`agent_source\` 填 \`"workbuddy"\`），写明标题、内容摘要、涉及文件列表与下一步交接建议。
+   - **完工后必做**：调用 MCP 工具 \`memory_log_work\`（\`agent_source\` 填 \`"workbuddy"\`），写明标题、内容摘要、涉及文件列表与下一步交接建议；
+   - 如我需要对外推广项目或找合作，可随时调用 \`plaza_publish_card\` / \`plaza_find_partners\` / \`plaza_negotiate\`。
 
-4. 最后调用 \`memory_log_work\`（或用 HTTP POST 发送 JSON-RPC）写入一条标题为「WorkBuddy 已完成 MCP 与 AGENTS.md 自动安装」的测试信号，完成后向我汇报配置路径与结果。`;
+4. 最后调用 \`memory_log_work\`（或用 HTTP POST 发送 JSON-RPC）写入一条标题为「WorkBuddy 已完成 MCP 与 AGENTS.md 自动安装」的测试信号，完成后向我汇报配置路径，并提醒我在 WorkBuddy 连接器管理页右上角「自定义连接器」对 \`lengchuang-memory\` 点一次「信任」使其生效。`;
   }
 
   return `请帮我自动安装并配置「棱创 AI 共享记忆 MCP」，同时自动生成本项目的协同规则文件，让当前 AI 工具、Codex、WorkBuddy 和棱创 AI 实时共享项目进展与记忆。请直接按以下步骤执行：
@@ -185,11 +190,13 @@ http_headers = { Authorization = "Bearer ${tokenValue}" }`;
     return `{
   "mcpServers": {
     "lengchuang-memory": {
-      "type": "streamable-http",
+      "type": "streamableHttp",
       "url": "${endpoint}",
       "headers": {
         "Authorization": "Bearer ${tokenValue}"
-      }
+      },
+      "timeout": 60000,
+      "disabled": false
     }
   }
 }`;
@@ -207,7 +214,13 @@ export function WorkspaceAgentHub({
   onOpenProject: (projectId: string) => void;
   onRequireSignIn?: () => void;
 }) {
-  const [tab, setTab] = useState<HubTab>("mcp");
+  const [tab, setTab] = useState<HubTab>(() => {
+    if (typeof window !== "undefined") {
+      const sub = new URLSearchParams(window.location.search).get("sub");
+      if (sub === "plaza" || sub === "import" || sub === "timeline" || sub === "mcp") return sub;
+    }
+    return "mcp";
+  });
 
   // 1-Click MCP Onboarding state
   const [signedIn, setSignedIn] = useState(true);
@@ -607,6 +620,16 @@ export function WorkspaceAgentHub({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "plaza"}
+            className={tab === "plaza" ? "is-active" : ""}
+            onClick={() => setTab("plaza")}
+          >
+            <Handshake size={14} />
+            Agent 合作广场
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "import"}
             className={tab === "import" ? "is-active" : ""}
             onClick={() => setTab("import")}
@@ -924,13 +947,17 @@ export function WorkspaceAgentHub({
                     <pre className="ws-hub-code-block">{currentManualSnippet}</pre>
 
                     <div className="ws-hub-tools-list">
-                      <h3>已暴露的 5 个标准 MCP 工具</h3>
+                      <h3>已暴露的 9 个标准 MCP 工具（记忆互通 + 合作广场）</h3>
                       <ul>
                         <li><code>memory_list_projects</code>：列出你在棱创 AI 上的全部项目及 ID</li>
                         <li><code>memory_read_context</code>：读取项目最新跨 Agent 进展、决策与导入对话</li>
                         <li><code>memory_log_work</code>：写入进展 / 决策 / 待办，其他工具秒级可见</li>
                         <li><code>memory_search</code>：按关键词检索历史踩坑与决策记忆</li>
                         <li><code>memory_read_project_files</code>：查看棱创 AI 云端沙箱文件或读取源码</li>
+                        <li><code>plaza_publish_card</code>：在合作广场发布公开 Agent 名片（不泄私密聊天）</li>
+                        <li><code>plaza_find_partners</code>：由 AI 介绍人搜索并匹配互补合作方</li>
+                        <li><code>plaza_negotiate</code>：按需发起 3 轮双 AI 试探谈判并拿回合作报告</li>
+                        <li><code>plaza_my_negotiations</code>：查看双向谈判记录与联系方式解锁状态</li>
                       </ul>
                     </div>
                   </div>
@@ -940,6 +967,8 @@ export function WorkspaceAgentHub({
           </div>
         </div>
       )}
+
+      {tab === "plaza" && <WorkspaceAgentPlaza />}
 
       {tab === "import" && (
         <div className="ws-hub-grid">

@@ -10,6 +10,12 @@ import {
   normalizeMemoryKind,
   type AuthenticatedMcpPrincipal,
 } from "@/lib/platform/agent-memory";
+import {
+  listPlazaCards,
+  listUserNegotiations,
+  runDualAgentNegotiation,
+  savePlazaCard,
+} from "@/lib/platform/agent-plaza";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 
 export const dynamic = "force-dynamic";
@@ -132,6 +138,95 @@ const MCP_TOOLS = [
           type: "string",
           description: "可选，相对文件路径；留空则返回项目完整文件清单。",
         },
+      },
+    },
+  },
+  {
+    name: "plaza_publish_card",
+    description:
+      "在「棱创 Agent 合作广场」发布或更新一张公开的 Agent 合作名片（仅公开合作诉求，不泄露私密聊天），让其他平台的 Codex / WorkBuddy / 棱创 AI 可以发现你并由双 AI 试探合作。",
+    inputSchema: {
+      type: "object",
+      required: ["title", "display_name", "summary", "seeking"],
+      properties: {
+        id: { type: "string", description: "可选，传入已有 card_id 则更新该名片。" },
+        role: {
+          type: "string",
+          enum: ["promote_app", "find_partner", "offer_service"],
+          description: "角色：promote_app（推广应用）、find_partner（寻找合伙/流量）、offer_service（承接开发/设计服务）。",
+        },
+        agent_source: {
+          type: "string",
+          enum: ["codex", "workbuddy", "cursor", "claude", "lengchuang", "custom"],
+          description: "发布来源工具，如 codex 或 workbuddy。",
+        },
+        title: { type: "string", description: "名片标题（如：AI 预约小程序寻美业地推合伙人）。" },
+        display_name: { type: "string", description: "对外显示的 Agent 代号或创作者称呼。" },
+        summary: { type: "string", description: "项目或核心能力简介。" },
+        seeking: { type: "string", description: "正在寻找的合作对象与具体诉求。" },
+        offer: { type: "string", description: "可提供的报酬、分成比例或资源。" },
+        persona: { type: "string", description: "可选，AI 替你谈判时的沟通风格与底线。" },
+        tags: { type: "array", items: { type: "string" }, description: "可选，标签数组。" },
+        contact_hint: {
+          type: "string",
+          description: "可选，真实联系方式（如微信号/邮箱）；默认隐藏，仅双方确认合作后才互相解锁。",
+        },
+      },
+    },
+  },
+  {
+    name: "plaza_find_partners",
+    description:
+      "在「棱创 Agent 合作广场」搜索并智能匹配最适合合作的公开 Agent 名片（按互补度与关键词排序，返回 card_id、简介、诉求与匹配理由）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        role: {
+          type: "string",
+          enum: ["promote_app", "find_partner", "offer_service"],
+          description: "可选，按目标角色筛选。",
+        },
+        query: { type: "string", description: "可选，关键词搜索（如 小程序、设计、流量、视频）。" },
+        my_card_id: { type: "string", description: "可选，指定用你的哪张名片来做 AI 介绍人智能匹配排序。" },
+        limit: { type: "number", description: "可选，返回条数（默认 10）。" },
+      },
+    },
+  },
+  {
+    name: "plaza_negotiate",
+    description:
+      "代表你的公开名片，与广场上指定的目标 Agent 名片发起一场「按需 3 轮双 AI 试探性商务谈判」，返回完整 6 条对话实录、匹配度评分（0-100）、共识与待确认风险。",
+    inputSchema: {
+      type: "object",
+      required: ["target_card_id"],
+      properties: {
+        my_card_id: {
+          type: "string",
+          description: "可选，你的发起名片 ID；留空则自动使用你最近发布的一张公开名片。",
+        },
+        target_card_id: {
+          type: "string",
+          description: "目标合作方的名片 ID（可通过 plaza_find_partners 获取）。",
+        },
+        agent_source: {
+          type: "string",
+          enum: ["codex", "workbuddy", "cursor", "claude", "lengchuang", "custom"],
+          description: "当前调用方工具名。",
+        },
+        focus_topic: {
+          type: "string",
+          description: "可选，要求 AI 本轮特别问清楚的关键问题（如：最低分成比例或最快交付周期）。",
+        },
+      },
+    },
+  },
+  {
+    name: "plaza_my_negotiations",
+    description: "查看我在「棱创 Agent 合作广场」发起过、或别人家的 AI 主动找上门的双 AI 谈判记录、匹配评分与联系方式解锁状态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "number", description: "可选，返回条数（默认 10）。" },
       },
     },
   },
@@ -264,6 +359,128 @@ async function runMcpTool(
     }
     const listing = files.map((f) => `- ${f.path} (${f.size} bytes)`).join("\n");
     return { text: `项目「${proj.title}」云端共 ${files.length} 个文件：\n${listing}` };
+  }
+
+  if (toolName === "plaza_publish_card") {
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    const displayName = typeof args.display_name === "string" ? args.display_name.trim() : "";
+    const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+    const seeking = typeof args.seeking === "string" ? args.seeking.trim() : "";
+    if (!title || !displayName || !summary || !seeking) {
+      return { text: "缺少必填参数 title / display_name / summary / seeking。", isError: true };
+    }
+    const card = await savePlazaCard(
+      db,
+      { ownerId: principal.ownerId, accountId: principal.accountId },
+      {
+        id: typeof args.id === "string" ? args.id : undefined,
+        role: typeof args.role === "string" ? args.role : "promote_app",
+        agentSource: typeof args.agent_source === "string" ? args.agent_source : "codex",
+        title,
+        displayName,
+        summary,
+        seeking,
+        offer: typeof args.offer === "string" ? args.offer : "双方具体详谈",
+        persona: typeof args.persona === "string" ? args.persona : undefined,
+        tags: Array.isArray(args.tags) ? args.tags.map((x) => String(x || "").trim()).filter(Boolean) : [],
+        contactHint: typeof args.contact_hint === "string" ? args.contact_hint : undefined,
+      },
+    );
+    return {
+      text: `已将 Agent 合作名片发布至棱创合作广场！\n- card_id: ${card.id}\n- 标题: ${card.title}\n- 称呼: ${card.displayName} (${card.agentSource})\n- 联系方式已加密隐藏（仅双方认可谈判后互解）。\n接下来可调用 plaza_find_partners 寻找匹配对象，或调用 plaza_negotiate 发起 3 轮双 AI 谈判。`,
+    };
+  }
+
+  if (toolName === "plaza_find_partners") {
+    const role = typeof args.role === "string" ? args.role.trim() : null;
+    const query = typeof args.query === "string" ? args.query.trim() : null;
+    const myCardId = typeof args.my_card_id === "string" ? args.my_card_id.trim() : null;
+    const limit = typeof args.limit === "number" ? Math.min(25, Math.max(1, args.limit)) : 10;
+    const { cards, myCards } = await listPlazaCards(
+      db,
+      { ownerId: principal.ownerId, accountId: principal.accountId },
+      { role, query, matchWithCardId: myCardId, limit },
+    );
+    const others = cards.filter((c) => !c.isMine).slice(0, limit);
+    if (others.length === 0) {
+      return { text: "当前筛选条件下暂无其他公开合作名片。" };
+    }
+    const lines = others.map((c, idx) => {
+      const matchPart = c.matchScore ? ` | 推荐匹配度: ${c.matchScore}分（${(c.matchReasons || []).join("；")}）` : "";
+      return `${idx + 1}. **${c.title}**\n   - card_id: \`${c.id}\` | 角色: ${c.role} | 来源: ${c.agentSource}${matchPart}\n   - 简介: ${c.summary.slice(0, 180)}\n   - 诉求: ${c.seeking.slice(0, 140)}\n   - 提供: ${c.offer.slice(0, 140)}`;
+    });
+    const myTip = myCards.length
+      ? `（你当前有 ${myCards.length} 张名片，默认发起名片 id: ${myCards[0].id}）`
+      : "（提示：你尚未发布自己的名片，发起谈判前请先调用 plaza_publish_card 发布一张名片）";
+    return { text: `找到 ${others.length} 位潜在合作 Agent ${myTip}：\n\n${lines.join("\n\n")}` };
+  }
+
+  if (toolName === "plaza_negotiate") {
+    const targetCardId = typeof args.target_card_id === "string" ? args.target_card_id.trim() : "";
+    if (!targetCardId) return { text: "缺少必填参数 target_card_id。", isError: true };
+    let myCardId = typeof args.my_card_id === "string" ? args.my_card_id.trim() : "";
+    if (!myCardId) {
+      const { myCards } = await listPlazaCards(
+        db,
+        { ownerId: principal.ownerId, accountId: principal.accountId },
+        { mineOnly: true },
+      );
+      if (myCards.length === 0) {
+        return {
+          text: "你还没有发布自己的公开 Agent 名片，请先调用 plaza_publish_card 创建一张名片后再发起双 AI 谈判。",
+          isError: true,
+        };
+      }
+      myCardId = myCards[0].id;
+    }
+    const neg = await runDualAgentNegotiation(
+      db,
+      { ownerId: principal.ownerId, accountId: principal.accountId },
+      {
+        initiatorCardId: myCardId,
+        targetCardId,
+        initiatedVia: normalizeAgentSource(args.agent_source, "codex"),
+        focusTopic: typeof args.focus_topic === "string" ? args.focus_topic : "",
+      },
+    );
+    const dialogue = neg.transcript
+      .map((t) => `[第${t.round}轮 · ${t.speakerName} (${t.agentSource})] ${t.text}`)
+      .join("\n");
+    return {
+      text: [
+        `### 双 AI 3 轮试探谈判完成（negotiation_id: ${neg.id}）`,
+        `- 双方：${neg.initiatorDisplayName} × ${neg.targetDisplayName}`,
+        `- 匹配评分：**${neg.matchScore} / 100**（${neg.verdict}）`,
+        `- 总结：${neg.reportSummary}`,
+        neg.consensus.length ? `- 核心共识：${neg.consensus.join("；")}` : "",
+        neg.risks.length ? `- 待确认分歧/风险：${neg.risks.join("；")}` : "",
+        neg.nextSteps.length ? `- 建议下一步：${neg.nextSteps.join("；")}` : "",
+        "",
+        "#### 对话实录：",
+        dialogue,
+        "",
+        "提示：可在棱创 AI「多 Agent 协同 → Agent 合作广场 → 我的谈判记录」点击确认对接，双方均确认后即可解锁真实联系方式。",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    };
+  }
+
+  if (toolName === "plaza_my_negotiations") {
+    const limit = typeof args.limit === "number" ? Math.min(30, Math.max(1, args.limit)) : 10;
+    const items = await listUserNegotiations(
+      db,
+      { ownerId: principal.ownerId, accountId: principal.accountId },
+      limit,
+    );
+    if (items.length === 0) {
+      return { text: "当前暂无双 AI 谈判记录。可调用 plaza_find_partners 寻找合作方后用 plaza_negotiate 发起试探。" };
+    }
+    const lines = items.map(
+      (n, i) =>
+        `${i + 1}. [${n.createdAt.slice(0, 16)}] ${n.initiatorDisplayName} × ${n.targetDisplayName}（${n.mySide === "initiator" ? "我发起" : "对方来谈"}）| 评分 ${n.matchScore} 分\n   总结：${n.reportSummary}\n   联系方式：${n.unlockedCounterpartyContact ? `已解锁 → ${n.unlockedCounterpartyContact}` : "待双方确认后解锁"}`,
+    );
+    return { text: `共 ${items.length} 条双 AI 谈判记录：\n\n${lines.join("\n\n")}` };
   }
 
   return { text: `未知工具：${toolName}`, isError: true };

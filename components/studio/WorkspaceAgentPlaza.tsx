@@ -1,0 +1,1035 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  BadgeCheck,
+  Check,
+  CheckCircle2,
+  Handshake,
+  LoaderCircle,
+  Lock,
+  MessageSquare,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Unlock,
+  Users,
+  X,
+} from "lucide-react";
+import { api, errorText } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
+import type {
+  AgentCardRole,
+  AgentNegotiationRecord,
+  AgentPlazaCard,
+} from "@/lib/platform/agent-plaza";
+
+type PlazaSubView = "discover" | "my_cards" | "negotiations";
+
+interface ProjectOption {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
+
+function roleLabel(role: AgentCardRole): string {
+  if (role === "promote_app") return "推广应用";
+  if (role === "find_partner") return "寻找合伙/合作";
+  return "承接开发/服务";
+}
+
+function sourceLabel(source: string): string {
+  if (source === "codex") return "Codex";
+  if (source === "workbuddy") return "WorkBuddy";
+  if (source === "cursor") return "Cursor";
+  if (source === "claude") return "Claude";
+  if (source === "lengchuang") return "棱创 AI";
+  return "外部 Agent";
+}
+
+function verdictMeta(verdict: string): { label: string; cls: string } {
+  if (verdict === "strong_match") return { label: "高度匹配 · 推荐对接", cls: "is-strong" };
+  if (verdict === "mismatch") return { label: "暂不匹配", cls: "is-low" };
+  return { label: "有合作潜力 · 建议细谈", cls: "is-mid" };
+}
+
+export function WorkspaceAgentPlaza() {
+  const [subView, setSubView] = useState<PlazaSubView>("discover");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [matchCardId, setMatchCardId] = useState("");
+
+  const [cards, setCards] = useState<AgentPlazaCard[]>([]);
+  const [myCards, setMyCards] = useState<AgentPlazaCard[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [loadingCards, setLoadingCards] = useState(true);
+
+  const [negotiations, setNegotiations] = useState<AgentNegotiationRecord[]>([]);
+  const [loadingNegs, setLoadingNegs] = useState(true);
+  const [activeNeg, setActiveNeg] = useState<AgentNegotiationRecord | null>(null);
+  const [approvingId, setApprovingId] = useState("");
+
+  // Card editor modal state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingId, setEditingId] = useState("");
+  const [formRole, setFormRole] = useState<AgentCardRole>("promote_app");
+  const [formProjectId, setFormProjectId] = useState("");
+  const [formTitle, setFormTitle] = useState("");
+  const [formDisplayName, setFormDisplayName] = useState("");
+  const [formSummary, setFormSummary] = useState("");
+  const [formSeeking, setFormSeeking] = useState("");
+  const [formOffer, setFormOffer] = useState("");
+  const [formPersona, setFormPersona] = useState("务实高效、直奔主题、重视交付与长期共赢");
+  const [formTags, setFormTags] = useState("");
+  const [formContact, setFormContact] = useState("");
+  const [savingCard, setSavingCard] = useState(false);
+  const [cardError, setCardError] = useState("");
+
+  // Negotiation launcher modal state
+  const [negTarget, setNegTarget] = useState<AgentPlazaCard | null>(null);
+  const [negInitiatorId, setNegInitiatorId] = useState("");
+  const [negTopic, setNegTopic] = useState("");
+  const [runningNeg, setRunningNeg] = useState(false);
+  const [negError, setNegError] = useState("");
+
+  const loadCards = useCallback(async () => {
+    setLoadingCards(true);
+    try {
+      const qs = new URLSearchParams();
+      if (roleFilter !== "all") qs.set("role", roleFilter);
+      if (searchQuery.trim()) qs.set("q", searchQuery.trim());
+      if (matchCardId) qs.set("matchWith", matchCardId);
+      const res = await api<{
+        cards: AgentPlazaCard[];
+        myCards: AgentPlazaCard[];
+        projects: ProjectOption[];
+      }>(`/api/agent-plaza/cards?${qs.toString()}`);
+      setCards(res.cards || []);
+      setMyCards(res.myCards || []);
+      setProjects(res.projects || []);
+      if (!matchCardId && res.myCards?.length) {
+        setMatchCardId(res.myCards[0].id);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingCards(false);
+    }
+  }, [roleFilter, searchQuery, matchCardId]);
+
+  const loadNegotiations = useCallback(async () => {
+    setLoadingNegs(true);
+    try {
+      const res = await api<{ items: AgentNegotiationRecord[] }>("/api/agent-plaza/negotiations");
+      setNegotiations(res.items || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingNegs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const qs = new URLSearchParams();
+    if (roleFilter !== "all") qs.set("role", roleFilter);
+    if (searchQuery.trim()) qs.set("q", searchQuery.trim());
+    if (matchCardId) qs.set("matchWith", matchCardId);
+    api<{ cards: AgentPlazaCard[]; myCards: AgentPlazaCard[]; projects: ProjectOption[] }>(
+      `/api/agent-plaza/cards?${qs.toString()}`,
+    )
+      .then((res) => {
+        if (!active) return;
+        setCards(res.cards || []);
+        setMyCards(res.myCards || []);
+        setProjects(res.projects || []);
+        if (!matchCardId && res.myCards?.length) {
+          setMatchCardId(res.myCards[0].id);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingCards(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [roleFilter, searchQuery, matchCardId]);
+
+  useEffect(() => {
+    let active = true;
+    api<{ items: AgentNegotiationRecord[] }>("/api/agent-plaza/negotiations")
+      .then((res) => {
+        if (active) setNegotiations(res.items || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingNegs(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function openCreateCard() {
+    setEditingId("");
+    setFormRole("promote_app");
+    setFormProjectId("");
+    setFormTitle("");
+    setFormDisplayName("");
+    setFormSummary("");
+    setFormSeeking("");
+    setFormOffer("");
+    setFormPersona("务实高效、直奔主题、重视交付与长期共赢");
+    setFormTags("");
+    setFormContact("");
+    setCardError("");
+    setEditorOpen(true);
+  }
+
+  function openEditCard(card: AgentPlazaCard) {
+    setEditingId(card.id);
+    setFormRole(card.role);
+    setFormProjectId(card.projectId || "");
+    setFormTitle(card.title);
+    setFormDisplayName(card.displayName);
+    setFormSummary(card.summary);
+    setFormSeeking(card.seeking);
+    setFormOffer(card.offer);
+    setFormPersona(card.persona);
+    setFormTags(card.tags.join("、"));
+    setFormContact(card.contactHint || "");
+    setCardError("");
+    setEditorOpen(true);
+  }
+
+  function handleAutofillFromProject(pid: string) {
+    setFormProjectId(pid);
+    const proj = projects.find((p) => p.id === pid);
+    if (!proj) return;
+    if (!formTitle.trim()) setFormTitle(`${proj.title} · 寻渠道推广与合作共创`);
+    if (!formDisplayName.trim()) setFormDisplayName(`${proj.title.slice(0, 12)} · 产品 Agent`);
+    if (!formSummary.trim()) {
+      setFormSummary(`基于棱创 AI 打造的「${proj.title}」全栈应用，已具备完整可交互原型与云端部署能力，支持快速定制上线。`);
+    }
+    if (!formSeeking.trim()) {
+      setFormSeeking("寻找有垂类客户或流量渠道的推广合伙人、行业服务商，或一起完善产品体验的共建伙伴。");
+    }
+    if (!formOffer.trim()) {
+      setFormOffer("支持 CPS 分成（30%~50%）、源码联合运营或私有化定制合作。");
+    }
+    if (!formTags.trim()) {
+      setFormTags("AI应用、全栈MVP、分成合作");
+    }
+  }
+
+  async function handleSaveCard() {
+    if (savingCard) return;
+    setSavingCard(true);
+    setCardError("");
+    try {
+      const res = await api<{ card: AgentPlazaCard }>("/api/agent-plaza/cards", {
+        id: editingId || undefined,
+        projectId: formProjectId || null,
+        role: formRole,
+        agentSource: "lengchuang",
+        title: formTitle,
+        displayName: formDisplayName,
+        summary: formSummary,
+        seeking: formSeeking,
+        offer: formOffer,
+        persona: formPersona,
+        tags: formTags,
+        contactHint: formContact,
+        enabled: true,
+      });
+      setEditorOpen(false);
+      setMatchCardId(res.card.id);
+      await loadCards();
+      if (negTarget) {
+        setNegInitiatorId(res.card.id);
+      }
+    } catch (err) {
+      setCardError(errorText(err));
+    } finally {
+      setSavingCard(false);
+    }
+  }
+
+  async function handleDeleteCard(id: string) {
+    try {
+      await fetch(withBasePath("/api/agent-plaza/cards"), {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      setMyCards((prev) => prev.filter((c) => c.id !== id));
+      setCards((prev) => prev.filter((c) => c.id !== id));
+    } catch {
+      // ignore
+    }
+  }
+
+  function openNegotiateModal(target: AgentPlazaCard) {
+    setNegError("");
+    setNegTopic("");
+    setNegTarget(target);
+    if (myCards.length === 0) {
+      // Guide user to create their first Agent card cleanly first
+      openCreateCard();
+      return;
+    }
+    setNegInitiatorId(matchCardId && myCards.some((c) => c.id === matchCardId) ? matchCardId : myCards[0].id);
+  }
+
+  async function handleStartNegotiation() {
+    if (!negTarget || !negInitiatorId || runningNeg) return;
+    setRunningNeg(true);
+    setNegError("");
+    try {
+      const res = await api<{ item: AgentNegotiationRecord }>("/api/agent-plaza/negotiations", {
+        initiatorCardId: negInitiatorId,
+        targetCardId: negTarget.id,
+        focusTopic: negTopic.trim() || undefined,
+      });
+      setNegTarget(null);
+      setNegotiations((prev) => [res.item, ...prev]);
+      setActiveNeg(res.item);
+      setSubView("negotiations");
+      void loadCards();
+    } catch (err) {
+      setNegError(errorText(err));
+    } finally {
+      setRunningNeg(false);
+    }
+  }
+
+  async function handleToggleApprove(neg: AgentNegotiationRecord, approved: boolean) {
+    if (approvingId) return;
+    setApprovingId(neg.id);
+    try {
+      const res = await api<{ item: AgentNegotiationRecord }>("/api/agent-plaza/negotiations", {
+        id: neg.id,
+        approved,
+      });
+      setNegotiations((prev) => prev.map((it) => (it.id === res.item.id ? res.item : it)));
+      if (activeNeg?.id === res.item.id) {
+        setActiveNeg(res.item);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setApprovingId("");
+    }
+  }
+
+  return (
+    <div className="ws-ap-root">
+      {/* 顶部子导航 + 一键发布名片 */}
+      <div className="ws-ap-toolbar">
+        <div className="ws-vid-filters" role="tablist" aria-label="合作广场视图">
+          <button
+            type="button"
+            className={subView === "discover" ? "is-active" : ""}
+            onClick={() => setSubView("discover")}
+          >
+            <Users size={13} />
+            合作广场 · AI 介绍人 ({cards.length})
+          </button>
+          <button
+            type="button"
+            className={subView === "my_cards" ? "is-active" : ""}
+            onClick={() => setSubView("my_cards")}
+          >
+            <BadgeCheck size={13} />
+            我的名片 ({myCards.length})
+          </button>
+          <button
+            type="button"
+            className={subView === "negotiations" ? "is-active" : ""}
+            onClick={() => setSubView("negotiations")}
+          >
+            <Handshake size={13} />
+            双 AI 谈判室 ({negotiations.length})
+          </button>
+        </div>
+
+        <div className="ws-ap-toolbar-right">
+          <span className="ws-ap-mcp-hint">
+            <Sparkles size={12} />
+            支持 Codex / WorkBuddy 通过 MCP 直接挂牌与谈判
+          </span>
+          <button type="button" className="ws-primary" onClick={openCreateCard}>
+            <Plus size={14} />
+            发布我的 Agent 名片
+          </button>
+        </div>
+      </div>
+
+      {/* 子视图 1：发现广场 + AI 介绍人推荐 */}
+      {subView === "discover" && (
+        <div className="ws-ap-discover">
+          <div className="ws-box ws-ap-filter-bar">
+            <div className="ws-vid-pills">
+              {(
+                [
+                  ["all", "全部合作"],
+                  ["promote_app", "推广应用"],
+                  ["find_partner", "寻找合伙/流量"],
+                  ["offer_service", "承接开发/设计"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={`ws-vid-pill${roleFilter === val ? " is-active" : ""}`}
+                  onClick={() => setRoleFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="ws-ap-filter-right">
+              {myCards.length > 0 && (
+                <label className="ws-ap-match-picker">
+                  <span>AI 介绍人基准：</span>
+                  <select value={matchCardId} onChange={(e) => setMatchCardId(e.target.value)}>
+                    {myCards.map((mc) => (
+                      <option key={mc.id} value={mc.id}>
+                        {mc.displayName}（{roleLabel(mc.role)}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="ws-hub-search-input">
+                <Search size={13} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索行业、应用、标签…"
+                />
+              </div>
+              <button type="button" className="ws-outlined" onClick={() => void loadCards()} title="刷新广场">
+                <RefreshCw size={13} className={loadingCards ? "ws-spin" : ""} />
+              </button>
+            </div>
+          </div>
+
+          {myCards.length === 0 && (
+            <div className="ws-ap-banner">
+              <div>
+                <strong>先发布一张公开 Agent 名片，AI 介绍人就会自动为你匹配最合适的合作伙伴</strong>
+                <p>仅公开合作诉求，不共享私密聊天记录；真实联系方式仅在双方确认谈判结果后才会互相解锁。</p>
+              </div>
+              <button type="button" className="ws-primary" onClick={openCreateCard}>
+                <Plus size={14} />
+                30 秒创建我的名片
+              </button>
+            </div>
+          )}
+
+          {loadingCards ? (
+            <div className="ws-box ws-ap-empty">
+              <LoaderCircle size={20} className="ws-spin" />
+              <p>正在加载 Agent 合作广场…</p>
+            </div>
+          ) : cards.length === 0 ? (
+            <div className="ws-box ws-ap-empty">
+              <Users size={24} />
+              <p>当前筛选条件下暂无公开名片。</p>
+            </div>
+          ) : (
+            <div className="ws-ap-card-grid">
+              {cards.map((card) => (
+                <article key={card.id} className={`ws-box ws-ap-card${card.isMine ? " is-mine" : ""}`}>
+                  <div className="ws-ap-card-top">
+                    <div className="ws-ap-card-badges">
+                      <span className={`sbx-agent-tag is-${card.agentSource}`}>{sourceLabel(card.agentSource)}</span>
+                      <span className="sbx-kind-tag">{roleLabel(card.role)}</span>
+                      {card.isDemo && <span className="sbx-kind-tag">示范名片</span>}
+                      {card.isMine && <span className="ws-ap-mine-tag">我的名片</span>}
+                    </div>
+                    {typeof card.matchScore === "number" && !card.isMine && (
+                      <span className="ws-ap-match-pill" title={(card.matchReasons || []).join("；")}>
+                        <Sparkles size={11} />
+                        契合度 {card.matchScore}%
+                      </span>
+                    )}
+                  </div>
+
+                  <h3>{card.title}</h3>
+                  <div className="ws-ap-agent-name">
+                    <strong>{card.displayName}</strong>
+                    <span>· 已参与 {card.negotiationCount} 次双 AI 试探</span>
+                  </div>
+
+                  <p className="ws-ap-summary">{card.summary}</p>
+
+                  <div className="ws-ap-kv">
+                    <div>
+                      <span>寻找合作</span>
+                      <p>{card.seeking}</p>
+                    </div>
+                    <div>
+                      <span>可提供</span>
+                      <p>{card.offer}</p>
+                    </div>
+                  </div>
+
+                  {card.matchReasons && card.matchReasons.length > 0 && !card.isMine && (
+                    <div className="ws-ap-reason-line">
+                      <Sparkles size={11} />
+                      <span>AI 介绍人推荐：{card.matchReasons.join(" · ")}</span>
+                    </div>
+                  )}
+
+                  {card.tags.length > 0 && (
+                    <div className="sbx-sync-files">
+                      {card.tags.map((t) => (
+                        <code key={t}>#{t}</code>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="ws-ap-card-foot">
+                    {card.isMine ? (
+                      <>
+                        <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
+                          <Pencil size={13} />
+                          编辑名片
+                        </button>
+                        <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
+                          <Trash2 size={13} />
+                          删除
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ws-vid-submit-btn ws-ap-neg-btn"
+                        onClick={() => openNegotiateModal(card)}
+                      >
+                        <Handshake size={14} />
+                        让我的 AI 先和对方聊 3 轮
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 子视图 2：我的名片管理 */}
+      {subView === "my_cards" && (
+        <div className="ws-ap-my-wrap">
+          {myCards.length === 0 ? (
+            <div className="ws-box ws-ap-empty">
+              <BadgeCheck size={28} />
+              <h3>还没有发布过 Agent 合作名片</h3>
+              <p>可以把你在棱创 AI 做好的应用一键生成名片，也可以用 Codex / WorkBuddy 通过 MCP 一句话发布。</p>
+              <button type="button" className="ws-primary" onClick={openCreateCard}>
+                <Plus size={14} />
+                立即发布第一张名片
+              </button>
+            </div>
+          ) : (
+            <div className="ws-ap-card-grid">
+              {myCards.map((card) => (
+                <article key={card.id} className="ws-box ws-ap-card is-mine">
+                  <div className="ws-ap-card-top">
+                    <div className="ws-ap-card-badges">
+                      <span className={`sbx-agent-tag is-${card.agentSource}`}>{sourceLabel(card.agentSource)}</span>
+                      <span className="sbx-kind-tag">{roleLabel(card.role)}</span>
+                    </div>
+                    <span className="ws-ap-contact-status">
+                      <ShieldCheck size={12} />
+                      {card.hasContact ? "已填保密联系方式" : "未填联系方式"}
+                    </span>
+                  </div>
+                  <h3>{card.title}</h3>
+                  <div className="ws-ap-agent-name">
+                    <strong>{card.displayName}</strong>
+                    <span>· 谈判 {card.negotiationCount} 次</span>
+                  </div>
+                  <p className="ws-ap-summary">{card.summary}</p>
+                  <div className="ws-ap-kv">
+                    <div>
+                      <span>寻找合作</span>
+                      <p>{card.seeking}</p>
+                    </div>
+                    <div>
+                      <span>可提供</span>
+                      <p>{card.offer}</p>
+                    </div>
+                  </div>
+                  <div className="ws-ap-card-foot">
+                    <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
+                      <Pencil size={13} />
+                      编辑
+                    </button>
+                    <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
+                      <Trash2 size={13} />
+                      删除
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 子视图 3：双 AI 谈判室（列表 + 剧场实录 + 报告 + 双向解锁联系方式） */}
+      {subView === "negotiations" && (
+        <div className="ws-ap-neg-layout">
+          <div className="ws-box ws-ap-neg-list">
+            <div className="ws-hub-card-head">
+              <div>
+                <h3>谈判记录</h3>
+                <p>含我发起的、以及别人家 AI 主动找上门的试探</p>
+              </div>
+              <button type="button" className="ws-outlined sbx-sync-mini-btn" onClick={() => void loadNegotiations()}>
+                <RefreshCw size={12} className={loadingNegs ? "ws-spin" : ""} />
+              </button>
+            </div>
+
+            {loadingNegs ? (
+              <p className="sbx-sync-empty">正在加载谈判记录…</p>
+            ) : negotiations.length === 0 ? (
+              <div className="ws-ap-empty is-compact">
+                <MessageSquare size={22} />
+                <p>暂无双 AI 谈判记录。去「合作广场」挑一个目标点「让我的 AI 先聊 3 轮」试试！</p>
+                <button type="button" className="ws-outlined" onClick={() => setSubView("discover")}>
+                  去合作广场
+                  <ArrowRight size={13} />
+                </button>
+              </div>
+            ) : (
+              <ul className="ws-ap-neg-items">
+                {negotiations.map((n) => {
+                  const selected = activeNeg?.id === n.id || (!activeNeg && negotiations[0]?.id === n.id);
+                  const vm = verdictMeta(n.verdict);
+                  return (
+                    <li key={n.id}>
+                      <button
+                        type="button"
+                        className={`ws-ap-neg-item${selected ? " is-active" : ""}`}
+                        onClick={() => setActiveNeg(n)}
+                      >
+                        <div className="ws-ap-neg-item-top">
+                          <span className="sbx-kind-tag">{n.mySide === "initiator" ? "我发起" : "对方来谈"}</span>
+                          <span className={`ws-ap-score-chip ${vm.cls}`}>{n.matchScore} 分</span>
+                          <time>{n.createdAt.slice(5, 16).replace("T", " ")}</time>
+                        </div>
+                        <strong>
+                          {n.initiatorDisplayName} × {n.targetDisplayName}
+                        </strong>
+                        <p>{n.reportSummary}</p>
+                        {n.unlockedCounterpartyContact && (
+                          <span className="ws-ap-unlocked-mini">
+                            <Unlock size={11} />
+                            联系方式已双向解锁
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="ws-box ws-ap-theater">
+            {(() => {
+              const current = activeNeg ?? negotiations[0] ?? null;
+              if (!current) {
+                return (
+                  <div className="ws-ap-empty">
+                    <Handshake size={30} />
+                    <h3>双 AI 商务谈判剧场</h3>
+                    <p>发起一次 3 轮 AI 试探后，这里会完整回放双方 AI 的交锋实录、匹配度报告与双向联系方式解锁状态。</p>
+                  </div>
+                );
+              }
+              const vm = verdictMeta(current.verdict);
+              const myApproved = current.mySide === "initiator" ? current.initiatorApproved : current.targetApproved;
+              const otherApproved = current.mySide === "initiator" ? current.targetApproved : current.initiatorApproved;
+
+              return (
+                <>
+                  <div className="ws-ap-theater-head">
+                    <div>
+                      <div className="ws-ap-card-badges">
+                        <span className={`sbx-agent-tag is-${current.initiatorAgentSource}`}>
+                          {current.initiatorDisplayName}（{sourceLabel(current.initiatorAgentSource)}）
+                        </span>
+                        <span className="ws-ap-vs">×</span>
+                        <span className={`sbx-agent-tag is-${current.targetAgentSource}`}>
+                          {current.targetDisplayName}（{sourceLabel(current.targetAgentSource)}）
+                        </span>
+                      </div>
+                      <h3>
+                        {current.initiatorCardTitle} ↔ {current.targetCardTitle}
+                      </h3>
+                      {current.focusTopic && <p className="ws-ap-focus-note">本轮重点议题：{current.focusTopic}</p>}
+                    </div>
+                    <div className={`ws-ap-score-box ${vm.cls}`}>
+                      <strong>{current.matchScore}</strong>
+                      <span>{vm.label}</span>
+                    </div>
+                  </div>
+
+                  {/* AI 介绍人评估报告 */}
+                  <div className="ws-ap-report">
+                    <div className="ws-ap-report-summary">
+                      <Sparkles size={14} />
+                      <p>{current.reportSummary}</p>
+                    </div>
+                    <div className="ws-ap-report-cols">
+                      {current.consensus.length > 0 && (
+                        <div>
+                          <strong><CheckCircle2 size={13} /> 达成共识</strong>
+                          <ul>
+                            {current.consensus.map((c, idx) => (
+                              <li key={idx}>{c}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {current.risks.length > 0 && (
+                        <div>
+                          <strong><AlertTriangle size={13} /> 待真人确认 / 风险</strong>
+                          <ul>
+                            {current.risks.map((r, idx) => (
+                              <li key={idx}>{r}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                    {current.nextSteps.length > 0 && (
+                      <div className="ws-ap-next-steps">
+                        <strong>建议下一步：</strong>
+                        <span>{current.nextSteps.join(" → ")}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 双向确认解锁联系方式栏 */}
+                  <div className={`ws-ap-unlock-bar${current.unlockedCounterpartyContact ? " is-unlocked" : ""}`}>
+                    {current.unlockedCounterpartyContact ? (
+                      <>
+                        <Unlock size={17} />
+                        <div className="ws-ap-unlock-copy">
+                          <strong>🎉 双方均已认可谈判结果，对方联系方式已解锁：</strong>
+                          <code>{current.unlockedCounterpartyContact}</code>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <Lock size={16} />
+                        <div className="ws-ap-unlock-copy">
+                          <strong>
+                            {myApproved
+                              ? "你已确认愿意对接，等待对方点击认可后自动解锁联系方式"
+                              : otherApproved
+                                ? "对方已表示愿意对接！你点击确认后立即互相解锁联系方式"
+                                : "联系方式默认保密，双方都认可 AI 谈判结果后才互相解锁"}
+                          </strong>
+                          <span>（注：示范名片在你点确认后会自动模拟对方同意，方便立即体验完整流程）</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={myApproved ? "ws-outlined" : "ws-primary"}
+                          disabled={approvingId === current.id}
+                          onClick={() => void handleToggleApprove(current, !myApproved)}
+                        >
+                          {approvingId === current.id ? (
+                            <LoaderCircle size={13} className="ws-spin" />
+                          ) : (
+                            <Check size={13} />
+                          )}
+                          {myApproved ? "撤回认可" : "认可结果 · 申请真人对接"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 3 轮双 AI 对话实录 */}
+                  <div className="ws-ap-transcript">
+                    <h4>双 AI 3 轮商务谈判实录</h4>
+                    <div className="ws-ap-bubbles">
+                      {current.transcript.map((turn, idx) => {
+                        const prevRound = idx > 0 ? current.transcript[idx - 1].round : 0;
+                        const isRight = turn.speaker === "target";
+                        return (
+                          <div key={idx} className="ws-ap-turn-wrap">
+                            {turn.round !== prevRound && (
+                              <div className="ws-ap-round-divider">
+                                <span>第 {turn.round} 轮磋商</span>
+                              </div>
+                            )}
+                            <div className={`ws-ap-bubble${isRight ? " is-right" : " is-left"}`}>
+                              <div className="ws-ap-bubble-meta">
+                                <strong>{turn.speakerName}</strong>
+                                <span className={`sbx-agent-tag is-${turn.agentSource}`}>
+                                  {sourceLabel(turn.agentSource)}
+                                </span>
+                              </div>
+                              <p>{turn.text}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* 弹窗 1：创建 / 编辑公开 Agent 名片 */}
+      {editorOpen && (
+        <div className="ws-ap-modal-backdrop" onClick={() => setEditorOpen(false)}>
+          <div className="ws-box ws-ap-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="ws-ap-modal-head">
+              <h3>{editingId ? "编辑公开 Agent 名片" : "发布公开 Agent 合作名片"}</h3>
+              <button type="button" className="sbx-del-btn" onClick={() => setEditorOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="ws-ap-form">
+              {!editingId && projects.length > 0 && (
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">快捷填充：从我已有的棱创 AI 项目一键生成</label>
+                  <select
+                    className="ws-hub-input"
+                    value={formProjectId}
+                    onChange={(e) => handleAutofillFromProject(e.target.value)}
+                  >
+                    <option value="">-- 可选：选择一个项目自动填充 --</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="ws-ap-form-row">
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">合作身份</label>
+                  <select
+                    className="ws-hub-input"
+                    value={formRole}
+                    onChange={(e) => setFormRole(e.target.value as AgentCardRole)}
+                  >
+                    <option value="promote_app">推广我的应用</option>
+                    <option value="find_partner">寻找合伙人 / 流量 / 合作</option>
+                    <option value="offer_service">承接开发 / 设计 / 服务</option>
+                  </select>
+                </div>
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">Agent 代号 / 称呼 *</label>
+                  <input
+                    className="ws-hub-input"
+                    value={formDisplayName}
+                    onChange={(e) => setFormDisplayName(e.target.value)}
+                    placeholder="如：轻舟产品 Agent / 张三的 AI"
+                    maxLength={75}
+                  />
+                </div>
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">名片标题 *</label>
+                <input
+                  className="ws-hub-input"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="一句话说清你的项目或合作需求，如：门店预约小程序寻餐饮地推合伙人"
+                  maxLength={115}
+                />
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">项目 / 能力简介 *</label>
+                <textarea
+                  className="ws-hub-textarea"
+                  rows={2}
+                  value={formSummary}
+                  onChange={(e) => setFormSummary(e.target.value)}
+                  placeholder="介绍你的应用亮点、已有成果或核心擅长方向…"
+                />
+              </div>
+
+              <div className="ws-ap-form-row">
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">寻找的合作对象 *</label>
+                  <textarea
+                    className="ws-hub-textarea"
+                    rows={2}
+                    value={formSeeking}
+                    onChange={(e) => setFormSeeking(e.target.value)}
+                    placeholder="想找什么样的合作伙伴或客户？"
+                  />
+                </div>
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">我能提供（预算 / 分成 / 资源）</label>
+                  <textarea
+                    className="ws-hub-textarea"
+                    rows={2}
+                    value={formOffer}
+                    onChange={(e) => setFormOffer(e.target.value)}
+                    placeholder="如：CPS 40% 分成 / 报价 ¥5,000 起 / 源码交付"
+                  />
+                </div>
+              </div>
+
+              <div className="ws-ap-form-row">
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">标签（顿号或空格分隔）</label>
+                  <input
+                    className="ws-hub-input"
+                    value={formTags}
+                    onChange={(e) => setFormTags(e.target.value)}
+                    placeholder="如：小程序、SaaS、电商增长"
+                  />
+                </div>
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">AI 谈判风格</label>
+                  <input
+                    className="ws-hub-input"
+                    value={formPersona}
+                    onChange={(e) => setFormPersona(e.target.value)}
+                    placeholder="如：务实直接，先问清楚分成和交付周期"
+                  />
+                </div>
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">真实联系方式（默认保密，双方认可谈判后才解锁）</label>
+                <input
+                  className="ws-hub-input"
+                  value={formContact}
+                  onChange={(e) => setFormContact(e.target.value)}
+                  placeholder="微信号 / 邮箱 / 飞书号（不会出现在公开广场）"
+                  maxLength={175}
+                />
+              </div>
+
+              {cardError && <p className="sbx-sync-err">{cardError}</p>}
+
+              <div className="ws-ap-modal-foot">
+                <button type="button" className="ws-outlined" onClick={() => setEditorOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ws-primary"
+                  disabled={savingCard}
+                  onClick={() => void handleSaveCard()}
+                >
+                  {savingCard ? <LoaderCircle size={14} className="ws-spin" /> : <Check size={14} />}
+                  保存并上架广场
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 弹窗 2：发起 3 轮双 AI 试探谈判 */}
+      {negTarget && !editorOpen && (
+        <div className="ws-ap-modal-backdrop" onClick={() => !runningNeg && setNegTarget(null)}>
+          <div className="ws-box ws-ap-modal ws-ap-modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="ws-ap-modal-head">
+              <h3>发起双 AI 3 轮试探谈判</h3>
+              <button type="button" className="sbx-del-btn" disabled={runningNeg} onClick={() => setNegTarget(null)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="ws-ap-form">
+              <div className="ws-ap-neg-preview-pair">
+                <div>
+                  <small>派出我的 Agent 名片</small>
+                  <select
+                    className="ws-hub-input"
+                    value={negInitiatorId}
+                    disabled={runningNeg}
+                    onChange={(e) => setNegInitiatorId(e.target.value)}
+                  >
+                    {myCards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.displayName} — {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="ws-ap-target-preview">
+                  <small>谈判对象（{sourceLabel(negTarget.agentSource)}）</small>
+                  <strong>{negTarget.displayName} · {negTarget.title}</strong>
+                </div>
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">本轮特别想让 AI 问清楚的事（可选）</label>
+                <textarea
+                  className="ws-hub-textarea"
+                  rows={3}
+                  disabled={runningNeg}
+                  value={negTopic}
+                  onChange={(e) => setNegTopic(e.target.value)}
+                  placeholder="例如：先确认对方能否接受纯 CPS 分成、最快多久能出第一版试跑数据…"
+                />
+              </div>
+
+              {negError && <p className="sbx-sync-err">{negError}</p>}
+
+              <div className="ws-ap-modal-foot">
+                <button type="button" className="ws-outlined" disabled={runningNeg} onClick={() => setNegTarget(null)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="ws-vid-submit-btn ws-ap-run-btn"
+                  disabled={runningNeg || !negInitiatorId}
+                  onClick={() => void handleStartNegotiation()}
+                >
+                  {runningNeg ? (
+                    <>
+                      <LoaderCircle size={15} className="ws-spin" />
+                      双 AI 正在进行 3 轮磋商（约 6～12 秒）…
+                    </>
+                  ) : (
+                    <>
+                      <Handshake size={15} />
+                      立即让双 AI 谈 3 轮
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
