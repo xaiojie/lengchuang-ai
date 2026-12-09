@@ -655,20 +655,20 @@ export async function runDualAgentNegotiation(
 规则：
 1. 严禁空洞彩虹屁！第 1 轮互报家门与核心契合点；第 2 轮直击关键分歧（如分成比例、报价预算、交付周期、冷启动验证或风控条款）并各自坚持合理底线；第 3 轮提出可落地的最小试点方案（MVP 试跑）并表态是否愿意进入真人沟通。
 2. 每条发言 60~120 字，自然口语化、有专业商务细节，不要编造名片里完全没有的虚假业绩。
-3. 必须严格按照下方分段标记实时输出（禁止输出开场白或额外 Markdown 标题）：
+3. 必须严格按照下方 7 个纯英文标记分段实时输出（标记必须原样照抄，不要加粗、不要放进代码块、不要改写为中文、不要输出任何开场白）：
 
 <<<TURN:1:initiator>>>
-（第 1 轮甲方发起方发言正文）
+你好，我是……（第 1 轮发起方发言正文）
 <<<TURN:1:target>>>
-（第 1 轮乙方目标方发言正文）
+你好，……（第 1 轮目标方发言正文）
 <<<TURN:2:initiator>>>
-（第 2 轮甲方发起方发言正文）
+（第 2 轮发起方发言正文）
 <<<TURN:2:target>>>
-（第 2 轮乙方目标方发言正文）
+（第 2 轮目标方发言正文）
 <<<TURN:3:initiator>>>
-（第 3 轮甲方发起方发言正文）
+（第 3 轮发起方发言正文）
 <<<TURN:3:target>>>
-（第 3 轮乙方目标方发言正文）
+（第 3 轮目标方发言正文）
 <<<VERDICT>>>
 {
   "matchScore": 84,
@@ -700,10 +700,12 @@ verdict 仅允许：strong_match（>=80分高度匹配）、potential（60~79分
 - 标签：${targetCard.tags.join("、") || "无"}
 
 ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${focusTopic}\n` : ""}
-请严格按 <<<TURN:...>>> 与 <<<VERDICT>>> 标记立即开始第 1 轮谈判。`;
+请直接以 <<<TURN:1:initiator>>> 开头，立即开始第 1 轮实时谈判。`;
 
   // Real-time incremental parser for <<<TURN:round:speaker>>> and <<<VERDICT>>>
-  const TAG_RE = /<<<(TURN:[123]:(?:initiator|target)|VERDICT)>>>/;
+  const TAG_RE =
+    /<<<\s*(?:TURN\s*[:：_-]\s*([123])\s*[:：_-]\s*(initiator|target|甲方|乙方|发起方|目标方|a|b)|(VERDICT))\s*>>>/i;
+  const PARTIAL_RE = /<+[^>]{0,44}>{0,2}$/;
   let streamBuf = "";
   let phase: "idle" | "turn" | "verdict" = "idle";
   let currentTurn: { round: 1 | 2 | 3; speaker: "initiator" | "target"; text: string } | null = null;
@@ -756,15 +758,17 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
       if (match) {
         pushText(streamBuf.slice(0, match.index));
         streamBuf = streamBuf.slice(match.index + match[0].length);
-        const tag = match[1];
         closeCurrentTurn();
-        if (tag === "VERDICT") {
+        if (match[3]) {
           phase = "verdict";
           emit?.({ type: "verdict_start" });
         } else {
-          const [, roundStr, speakerStr] = tag.split(":");
+          const roundStr = match[1];
+          const speakerRaw = (match[2] || "").toLowerCase();
           const round = (roundStr === "1" ? 1 : roundStr === "3" ? 3 : 2) as 1 | 2 | 3;
-          const speaker: "initiator" | "target" = speakerStr === "target" ? "target" : "initiator";
+          const isTarget =
+            speakerRaw === "target" || speakerRaw === "乙方" || speakerRaw === "目标方" || speakerRaw === "b";
+          const speaker: "initiator" | "target" = isTarget ? "target" : "initiator";
           phase = "turn";
           currentTurn = { round, speaker, text: "" };
           emit?.({
@@ -776,10 +780,10 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
           });
         }
       } else {
-        const lastLt = streamBuf.lastIndexOf("<");
-        if (lastLt >= 0 && streamBuf.length - lastLt <= 28) {
-          pushText(streamBuf.slice(0, lastLt));
-          streamBuf = streamBuf.slice(lastLt);
+        const partial = streamBuf.match(PARTIAL_RE);
+        if (partial && partial.index !== undefined) {
+          pushText(streamBuf.slice(0, partial.index));
+          streamBuf = streamBuf.slice(partial.index);
         } else {
           pushText(streamBuf);
           streamBuf = "";
@@ -843,6 +847,7 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
   }
 
   if (transcript.length === 0) {
+    console.error("[agent-plaza] unexpected negotiation rawOutput:", rawOutput.slice(0, 800));
     throw new ApiError(502, "双 AI 谈判输出格式异常，请稍后重试一次。");
   }
 
