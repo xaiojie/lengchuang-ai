@@ -45,6 +45,41 @@ export interface NegotiationTurn {
   text: string;
 }
 
+export type NegotiationStreamEvent =
+  | {
+      type: "start";
+      initiatorDisplayName: string;
+      initiatorAgentSource: AgentSource;
+      initiatorCardTitle: string;
+      targetDisplayName: string;
+      targetAgentSource: AgentSource;
+      targetCardTitle: string;
+      focusTopic: string;
+      modelUsed: string;
+    }
+  | {
+      type: "turn_start";
+      round: 1 | 2 | 3;
+      speaker: "initiator" | "target";
+      speakerName: string;
+      agentSource: AgentSource;
+    }
+  | {
+      type: "turn_delta";
+      round: 1 | 2 | 3;
+      speaker: "initiator" | "target";
+      delta: string;
+    }
+  | {
+      type: "turn_end";
+      round: 1 | 2 | 3;
+      speaker: "initiator" | "target";
+      text: string;
+    }
+  | { type: "verdict_start" }
+  | { type: "done"; item: AgentNegotiationRecord }
+  | { type: "error"; error: string };
+
 export interface AgentNegotiationRecord {
   id: string;
   initiatorCardId: string;
@@ -539,6 +574,7 @@ export async function runDualAgentNegotiation(
     targetCardId: string;
     initiatedVia?: AgentSource;
     focusTopic?: string;
+    onEvent?: (event: NegotiationStreamEvent) => void;
   },
 ): Promise<AgentNegotiationRecord> {
   if (params.initiatorCardId === params.targetCardId) {
@@ -598,23 +634,43 @@ export async function runDualAgentNegotiation(
   const focusTopic = (params.focusTopic || "").trim().slice(0, 220);
   const initiatedVia = normalizeAgentSource(params.initiatedVia || initCard.agentSource, "lengchuang");
   const { provider, model } = await pickNegotiationModel(db);
+  const modelUsed = `${provider}/${model}`;
+  const emit = params.onEvent;
+
+  emit?.({
+    type: "start",
+    initiatorDisplayName: initCard.displayName,
+    initiatorAgentSource: initCard.agentSource,
+    initiatorCardTitle: initCard.title,
+    targetDisplayName: targetCard.displayName,
+    targetAgentSource: targetCard.agentSource,
+    targetCardTitle: targetCard.title,
+    focusTopic,
+    modelUsed,
+  });
 
   const systemPrompt = `你是「棱创 AI Agent 合作广场」的双边商务代理谈判推演引擎。
-你的任务是严格代入双方公开名片的真实立场、利益边界和人设，生成一场 **3 轮（共 6 条交替发言）** 的高含金量双 AI 合作试探对话，并最后以中立「AI 介绍人」视角输出客观合作评估报告。
+你的任务是严格代入双方公开名片的真实立场、利益边界和人设，实时生成一场 **3 轮（共 6 条交替发言）** 的高含金量双 AI 合作试探对话，并最后以中立「AI 介绍人」视角输出客观合作评估报告。
 
 规则：
 1. 严禁空洞彩虹屁！第 1 轮互报家门与核心契合点；第 2 轮直击关键分歧（如分成比例、报价预算、交付周期、冷启动验证或风控条款）并各自坚持合理底线；第 3 轮提出可落地的最小试点方案（MVP 试跑）并表态是否愿意进入真人沟通。
 2. 每条发言 60~120 字，自然口语化、有专业商务细节，不要编造名片里完全没有的虚假业绩。
-3. 必须严格输出合法 JSON（不要附加任何 JSON 以外的解释文字），结构如下：
+3. 必须严格按照下方分段标记实时输出（禁止输出开场白或额外 Markdown 标题）：
+
+<<<TURN:1:initiator>>>
+（第 1 轮甲方发起方发言正文）
+<<<TURN:1:target>>>
+（第 1 轮乙方目标方发言正文）
+<<<TURN:2:initiator>>>
+（第 2 轮甲方发起方发言正文）
+<<<TURN:2:target>>>
+（第 2 轮乙方目标方发言正文）
+<<<TURN:3:initiator>>>
+（第 3 轮甲方发起方发言正文）
+<<<TURN:3:target>>>
+（第 3 轮乙方目标方发言正文）
+<<<VERDICT>>>
 {
-  "transcript": [
-    { "round": 1, "speaker": "initiator", "text": "..." },
-    { "round": 1, "speaker": "target", "text": "..." },
-    { "round": 2, "speaker": "initiator", "text": "..." },
-    { "round": 2, "speaker": "target", "text": "..." },
-    { "round": 3, "speaker": "initiator", "text": "..." },
-    { "round": 3, "speaker": "target", "text": "..." }
-  ],
   "matchScore": 84,
   "verdict": "strong_match",
   "reportSummary": "两三句话客观总结双方为什么适合或暂不适合合作，以及最小可行试点怎么跑。",
@@ -622,6 +678,7 @@ export async function runDualAgentNegotiation(
   "risks": ["待真人确认的风险或分歧1", "风险2"],
   "nextSteps": ["建议下一步动作1", "建议下一步动作2"]
 }
+
 verdict 仅允许：strong_match（>=80分高度匹配）、potential（60~79分有合作潜力）、mismatch（<60分暂不匹配）。`;
 
   const userPrompt = `【甲方/发起方 Agent（initiator）】
@@ -643,7 +700,94 @@ verdict 仅允许：strong_match（>=80分高度匹配）、potential（60~79分
 - 标签：${targetCard.tags.join("、") || "无"}
 
 ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${focusTopic}\n` : ""}
-请输出完整 3 轮谈判与评估 JSON。`;
+请严格按 <<<TURN:...>>> 与 <<<VERDICT>>> 标记立即开始第 1 轮谈判。`;
+
+  // Real-time incremental parser for <<<TURN:round:speaker>>> and <<<VERDICT>>>
+  const TAG_RE = /<<<(TURN:[123]:(?:initiator|target)|VERDICT)>>>/;
+  let streamBuf = "";
+  let phase: "idle" | "turn" | "verdict" = "idle";
+  let currentTurn: { round: 1 | 2 | 3; speaker: "initiator" | "target"; text: string } | null = null;
+  const streamedTurns: NegotiationTurn[] = [];
+  let verdictRaw = "";
+
+  const pushText = (text: string) => {
+    if (!text) return;
+    if (phase === "turn" && currentTurn) {
+      const cleaned = currentTurn.text.length === 0 ? text.replace(/^\s+/, "") : text;
+      if (!cleaned) return;
+      currentTurn.text += cleaned;
+      emit?.({
+        type: "turn_delta",
+        round: currentTurn.round,
+        speaker: currentTurn.speaker,
+        delta: cleaned,
+      });
+    } else if (phase === "verdict") {
+      verdictRaw += text;
+    }
+  };
+
+  const closeCurrentTurn = () => {
+    if (!currentTurn) return;
+    const trimmed = currentTurn.text.trim();
+    if (trimmed) {
+      const speaker = currentTurn.speaker;
+      streamedTurns.push({
+        round: currentTurn.round,
+        speaker,
+        speakerName: speaker === "initiator" ? initCard.displayName : targetCard.displayName,
+        agentSource: speaker === "initiator" ? initCard.agentSource : targetCard.agentSource,
+        text: trimmed,
+      });
+      emit?.({
+        type: "turn_end",
+        round: currentTurn.round,
+        speaker,
+        text: trimmed,
+      });
+    }
+    currentTurn = null;
+  };
+
+  const feedChunk = (chunk: string) => {
+    streamBuf += chunk;
+    while (true) {
+      const match = TAG_RE.exec(streamBuf);
+      if (match) {
+        pushText(streamBuf.slice(0, match.index));
+        streamBuf = streamBuf.slice(match.index + match[0].length);
+        const tag = match[1];
+        closeCurrentTurn();
+        if (tag === "VERDICT") {
+          phase = "verdict";
+          emit?.({ type: "verdict_start" });
+        } else {
+          const [, roundStr, speakerStr] = tag.split(":");
+          const round = (roundStr === "1" ? 1 : roundStr === "3" ? 3 : 2) as 1 | 2 | 3;
+          const speaker: "initiator" | "target" = speakerStr === "target" ? "target" : "initiator";
+          phase = "turn";
+          currentTurn = { round, speaker, text: "" };
+          emit?.({
+            type: "turn_start",
+            round,
+            speaker,
+            speakerName: speaker === "initiator" ? initCard.displayName : targetCard.displayName,
+            agentSource: speaker === "initiator" ? initCard.agentSource : targetCard.agentSource,
+          });
+        }
+      } else {
+        const lastLt = streamBuf.lastIndexOf("<");
+        if (lastLt >= 0 && streamBuf.length - lastLt <= 28) {
+          pushText(streamBuf.slice(0, lastLt));
+          streamBuf = streamBuf.slice(lastLt);
+        } else {
+          pushText(streamBuf);
+          streamBuf = "";
+        }
+        break;
+      }
+    }
+  };
 
   let rawOutput = "";
   try {
@@ -656,40 +800,55 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
         { role: "user", content: userPrompt },
       ],
       signal: AbortSignal.timeout(110_000),
+      onContentDelta: (delta) => {
+        feedChunk(delta);
+      },
     });
     rawOutput = res.content || "";
   } catch (err) {
     throw new ApiError(502, `双 AI 谈判引擎调用失败：${err instanceof Error ? err.message : "上游模型响应超时"}`);
   }
 
-  const parsed = extractJsonObject(rawOutput);
-  if (!parsed || !Array.isArray(parsed.transcript) || parsed.transcript.length === 0) {
-    throw new ApiError(502, "双 AI 谈判输出格式异常，请稍后重试一次。");
+  // Flush any remaining buffered text
+  if (streamBuf) {
+    pushText(streamBuf);
+    streamBuf = "";
   }
+  closeCurrentTurn();
 
-  const transcript: NegotiationTurn[] = [];
-  for (let i = 0; i < parsed.transcript.length && i < 6; i++) {
-    const item = parsed.transcript[i] as Record<string, unknown>;
-    const speaker: "initiator" | "target" = item?.speaker === "target" ? "target" : "initiator";
-    const roundRaw = Number(item?.round) || Math.floor(i / 2) + 1;
-    const round = (roundRaw <= 1 ? 1 : roundRaw >= 3 ? 3 : 2) as 1 | 2 | 3;
-    const text = String(item?.text || "").trim();
-    if (!text) continue;
-    transcript.push({
-      round,
-      speaker,
-      speakerName: speaker === "initiator" ? initCard.displayName : targetCard.displayName,
-      agentSource: speaker === "initiator" ? initCard.agentSource : targetCard.agentSource,
-      text,
-    });
+  // Build final transcript (prefer streamed turns; fallback to legacy JSON transcript if model ignored tags)
+  let transcript: NegotiationTurn[] = streamedTurns.slice(0, 6);
+  const verdictJson = extractJsonObject(verdictRaw) ?? extractJsonObject(rawOutput);
+
+  if (transcript.length === 0 && verdictJson && Array.isArray(verdictJson.transcript)) {
+    for (let i = 0; i < verdictJson.transcript.length && i < 6; i++) {
+      const item = verdictJson.transcript[i] as Record<string, unknown>;
+      const speaker: "initiator" | "target" = item?.speaker === "target" ? "target" : "initiator";
+      const roundRaw = Number(item?.round) || Math.floor(i / 2) + 1;
+      const round = (roundRaw <= 1 ? 1 : roundRaw >= 3 ? 3 : 2) as 1 | 2 | 3;
+      const text = String(item?.text || "").trim();
+      if (!text) continue;
+      const turn: NegotiationTurn = {
+        round,
+        speaker,
+        speakerName: speaker === "initiator" ? initCard.displayName : targetCard.displayName,
+        agentSource: speaker === "initiator" ? initCard.agentSource : targetCard.agentSource,
+        text,
+      };
+      transcript.push(turn);
+      emit?.({ type: "turn_start", round, speaker, speakerName: turn.speakerName, agentSource: turn.agentSource });
+      emit?.({ type: "turn_delta", round, speaker, delta: text });
+      emit?.({ type: "turn_end", round, speaker, text });
+    }
   }
 
   if (transcript.length === 0) {
-    throw new ApiError(502, "未能生成有效双边对话内容，请重试。");
+    throw new ApiError(502, "双 AI 谈判输出格式异常，请稍后重试一次。");
   }
 
+  const parsed = verdictJson ?? {};
   const rawScore = Number(parsed.matchScore);
-  const matchScore = Number.isFinite(rawScore) ? Math.min(100, Math.max(0, Math.round(rawScore))) : 75;
+  const matchScore = Number.isFinite(rawScore) ? Math.min(100, Math.max(0, Math.round(rawScore))) : 78;
   const verdict: NegotiationVerdict =
     parsed.verdict === "strong_match" || parsed.verdict === "potential" || parsed.verdict === "mismatch"
       ? parsed.verdict
@@ -711,7 +870,6 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
 
   const negId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
-  const modelUsed = `${provider}/${model}`;
 
   await db.transaction(async (tx) => {
     await tx
@@ -765,7 +923,7 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
     tags: ["agent_plaza", verdict],
   }).catch(() => {});
 
-  return {
+  const record: AgentNegotiationRecord = {
     id: negId,
     initiatorCardId: initCard.id,
     targetCardId: targetCard.id,
@@ -793,6 +951,9 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+
+  emit?.({ type: "done", item: record });
+  return record;
 }
 
 interface RawNegotiationRow {

@@ -2,6 +2,7 @@ import {
   listUserNegotiations,
   runDualAgentNegotiation,
   setNegotiationApproval,
+  type NegotiationStreamEvent,
 } from "@/lib/platform/agent-plaza";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { ensureVisitor } from "@/lib/platform/sessions";
@@ -37,9 +38,79 @@ export function POST(request: Request) {
     const initiatorCardId = typeof body.initiatorCardId === "string" ? body.initiatorCardId.trim() : "";
     const targetCardId = typeof body.targetCardId === "string" ? body.targetCardId.trim() : "";
     const focusTopic = typeof body.focusTopic === "string" ? body.focusTopic.trim() : "";
+    const wantStream = body.stream === true || request.headers.get("accept")?.includes("text/event-stream");
 
     if (!initiatorCardId || !targetCardId) {
       throw new ApiError(400, "请先选择你的名片与目标合作名片。");
+    }
+
+    if (wantStream) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closed = false;
+          const send = (ev: NegotiationStreamEvent) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+            } catch {
+              closed = true;
+            }
+          };
+          const heartbeat = setInterval(() => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(": ping\n\n"));
+            } catch {
+              closed = true;
+            }
+          }, 10_000);
+
+          const finish = () => {
+            clearInterval(heartbeat);
+            if (closed) return;
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // ignore
+            }
+          };
+
+          void runDualAgentNegotiation(
+            db,
+            { ownerId: visitor.ownerId, accountId },
+            {
+              initiatorCardId,
+              targetCardId,
+              initiatedVia: "lengchuang",
+              focusTopic,
+              onEvent: send,
+            },
+          )
+            .catch((err) => {
+              const msg =
+                err instanceof ApiError
+                  ? err.message
+                  : err instanceof Error
+                    ? err.message
+                    : "双 AI 谈判失败，请稍后重试。";
+              send({ type: "error", error: msg });
+            })
+            .finally(() => {
+              finish();
+            });
+        },
+      });
+
+      const headers = new Headers({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      if (visitor.cookie) headers.set("Set-Cookie", visitor.cookie);
+      return new Response(stream, { status: 200, headers });
     }
 
     const negotiation = await runDualAgentNegotiation(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -28,9 +28,33 @@ import type {
   AgentCardRole,
   AgentNegotiationRecord,
   AgentPlazaCard,
+  NegotiationStreamEvent,
+  NegotiationTurn,
 } from "@/lib/platform/agent-plaza";
+import type { AgentSource } from "@/lib/platform/agent-memory";
 
 type PlazaSubView = "discover" | "my_cards" | "negotiations";
+
+interface LiveNegotiationState {
+  initiatorDisplayName: string;
+  initiatorAgentSource: AgentSource;
+  initiatorCardTitle: string;
+  targetDisplayName: string;
+  targetAgentSource: AgentSource;
+  targetCardTitle: string;
+  focusTopic: string;
+  phase: "connecting" | "talking" | "verdict" | "error";
+  currentRound: 0 | 1 | 2 | 3;
+  activeSpeaker: "initiator" | "target" | null;
+  activeSpeakerName: string;
+  turns: Array<NegotiationTurn & { streaming?: boolean }>;
+  error?: string;
+}
+
+function clipText(text: string, max = 26): string {
+  const s = text.trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
 
 interface ProjectOption {
   id: string;
@@ -73,7 +97,10 @@ export function WorkspaceAgentPlaza() {
   const [negotiations, setNegotiations] = useState<AgentNegotiationRecord[]>([]);
   const [loadingNegs, setLoadingNegs] = useState(true);
   const [activeNeg, setActiveNeg] = useState<AgentNegotiationRecord | null>(null);
+  const [liveNeg, setLiveNeg] = useState<LiveNegotiationState | null>(null);
   const [approvingId, setApprovingId] = useState("");
+  const [approveError, setApproveError] = useState("");
+  const liveEndRef = useRef<HTMLDivElement | null>(null);
 
   // Card editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -289,23 +316,192 @@ export function WorkspaceAgentPlaza() {
     setNegInitiatorId(matchCardId && myCards.some((c) => c.id === matchCardId) ? matchCardId : myCards[0].id);
   }
 
+  useEffect(() => {
+    if (liveNeg && (liveNeg.phase === "talking" || liveNeg.phase === "verdict")) {
+      liveEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [liveNeg?.turns.length, liveNeg?.phase]);
+
   async function handleStartNegotiation() {
     if (!negTarget || !negInitiatorId || runningNeg) return;
+    const initCard = myCards.find((c) => c.id === negInitiatorId);
+    const targetCard = negTarget;
+    const topic = negTopic.trim();
+
     setRunningNeg(true);
     setNegError("");
+    setApproveError("");
+    setNegTarget(null);
+    setActiveNeg(null);
+    setSubView("negotiations");
+
+    setLiveNeg({
+      initiatorDisplayName: initCard?.displayName || "我方 Agent",
+      initiatorAgentSource: initCard?.agentSource || "lengchuang",
+      initiatorCardTitle: initCard?.title || "",
+      targetDisplayName: targetCard.displayName,
+      targetAgentSource: targetCard.agentSource,
+      targetCardTitle: targetCard.title,
+      focusTopic: topic,
+      phase: "connecting",
+      currentRound: 0,
+      activeSpeaker: null,
+      activeSpeakerName: "",
+      turns: [],
+    });
+
     try {
-      const res = await api<{ item: AgentNegotiationRecord }>("/api/agent-plaza/negotiations", {
-        initiatorCardId: negInitiatorId,
-        targetCardId: negTarget.id,
-        focusTopic: negTopic.trim() || undefined,
+      const response = await fetch(withBasePath("/api/agent-plaza/negotiations"), {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          initiatorCardId: negInitiatorId,
+          targetCardId: targetCard.id,
+          focusTopic: topic || undefined,
+          stream: true,
+        }),
       });
-      setNegTarget(null);
-      setNegotiations((prev) => [res.item, ...prev]);
-      setActiveNeg(res.item);
-      setSubView("negotiations");
-      void loadCards();
+
+      const contentType = response.headers.get("content-type") || "";
+      if (!response.ok) {
+        const errJson = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errJson?.error || `谈判请求失败（HTTP ${response.status}）`);
+      }
+
+      if (!contentType.includes("text/event-stream") || !response.body) {
+        const data = (await response.json()) as { item?: AgentNegotiationRecord; error?: string };
+        if (!data.item) throw new Error(data.error || "未收到谈判结果");
+        setLiveNeg(null);
+        setNegotiations((prev) => [data.item!, ...prev]);
+        setActiveNeg(data.item);
+        void loadCards();
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuf = "";
+      let finished = false;
+
+      const handleEvent = (ev: NegotiationStreamEvent) => {
+        if (ev.type === "start") {
+          setLiveNeg((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  initiatorDisplayName: ev.initiatorDisplayName,
+                  initiatorAgentSource: ev.initiatorAgentSource,
+                  initiatorCardTitle: ev.initiatorCardTitle,
+                  targetDisplayName: ev.targetDisplayName,
+                  targetAgentSource: ev.targetAgentSource,
+                  targetCardTitle: ev.targetCardTitle,
+                  focusTopic: ev.focusTopic,
+                  phase: "talking",
+                }
+              : prev,
+          );
+        } else if (ev.type === "turn_start") {
+          setLiveNeg((prev) => {
+            if (!prev) return prev;
+            const cleaned = prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t));
+            return {
+              ...prev,
+              phase: "talking",
+              currentRound: ev.round,
+              activeSpeaker: ev.speaker,
+              activeSpeakerName: ev.speakerName,
+              turns: [
+                ...cleaned,
+                {
+                  round: ev.round,
+                  speaker: ev.speaker,
+                  speakerName: ev.speakerName,
+                  agentSource: ev.agentSource,
+                  text: "",
+                  streaming: true,
+                },
+              ],
+            };
+          });
+        } else if (ev.type === "turn_delta") {
+          setLiveNeg((prev) => {
+            if (!prev || prev.turns.length === 0) return prev;
+            const nextTurns = prev.turns.slice();
+            const lastIdx = nextTurns.length - 1;
+            const last = nextTurns[lastIdx];
+            nextTurns[lastIdx] = { ...last, text: last.text + ev.delta, streaming: true };
+            return { ...prev, turns: nextTurns };
+          });
+        } else if (ev.type === "turn_end") {
+          setLiveNeg((prev) => {
+            if (!prev || prev.turns.length === 0) return prev;
+            const nextTurns = prev.turns.slice();
+            const lastIdx = nextTurns.length - 1;
+            const last = nextTurns[lastIdx];
+            nextTurns[lastIdx] = { ...last, text: ev.text, streaming: false };
+            return { ...prev, turns: nextTurns };
+          });
+        } else if (ev.type === "verdict_start") {
+          setLiveNeg((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: "verdict",
+                  activeSpeaker: null,
+                  activeSpeakerName: "AI 介绍人",
+                  turns: prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
+                }
+              : prev,
+          );
+        } else if (ev.type === "done") {
+          finished = true;
+          setLiveNeg(null);
+          setNegotiations((prev) => [ev.item, ...prev.filter((x) => x.id !== ev.item.id)]);
+          setActiveNeg(ev.item);
+          void loadCards();
+        } else if (ev.type === "error") {
+          finished = true;
+          setLiveNeg((prev) => (prev ? { ...prev, phase: "error", error: ev.error } : prev));
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+        const frames = sseBuf.split("\n\n");
+        sseBuf = frames.pop() ?? "";
+        for (const frame of frames) {
+          const dataLines = frame
+            .split("\n")
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5).trim());
+          if (!dataLines.length) continue;
+          try {
+            const parsed = JSON.parse(dataLines.join("\n")) as NegotiationStreamEvent;
+            handleEvent(parsed);
+          } catch {
+            // ignore malformed SSE chunk
+          }
+        }
+      }
+
+      if (!finished) {
+        setLiveNeg((prev) =>
+          prev && prev.phase !== "error"
+            ? { ...prev, phase: "error", error: "连接提前中断，请刷新「谈判记录」查看是否已保存或重新发起。" }
+            : prev,
+        );
+        void loadNegotiations();
+      }
     } catch (err) {
-      setNegError(errorText(err));
+      const msg = err instanceof Error ? err.message : errorText(err);
+      setLiveNeg((prev) => (prev ? { ...prev, phase: "error", error: msg } : null));
     } finally {
       setRunningNeg(false);
     }
@@ -314,17 +510,23 @@ export function WorkspaceAgentPlaza() {
   async function handleToggleApprove(neg: AgentNegotiationRecord, approved: boolean) {
     if (approvingId) return;
     setApprovingId(neg.id);
+    setApproveError("");
     try {
-      const res = await api<{ item: AgentNegotiationRecord }>("/api/agent-plaza/negotiations", {
-        id: neg.id,
-        approved,
-      });
+      const res = await api<{ item: AgentNegotiationRecord }>(
+        "/api/agent-plaza/negotiations",
+        {
+          id: neg.id,
+          approved,
+        },
+        undefined,
+        "PATCH",
+      );
       setNegotiations((prev) => prev.map((it) => (it.id === res.item.id ? res.item : it)));
       if (activeNeg?.id === res.item.id) {
         setActiveNeg(res.item);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      setApproveError(errorText(err));
     } finally {
       setApprovingId("");
     }
@@ -404,7 +606,7 @@ export function WorkspaceAgentPlaza() {
                   <select value={matchCardId} onChange={(e) => setMatchCardId(e.target.value)}>
                     {myCards.map((mc) => (
                       <option key={mc.id} value={mc.id}>
-                        {mc.displayName}（{roleLabel(mc.role)}）
+                        {clipText(mc.displayName, 18)}（{roleLabel(mc.role)}）
                       </option>
                     ))}
                   </select>
@@ -605,9 +807,9 @@ export function WorkspaceAgentPlaza() {
               </button>
             </div>
 
-            {loadingNegs ? (
+            {loadingNegs && !liveNeg ? (
               <p className="sbx-sync-empty">正在加载谈判记录…</p>
-            ) : negotiations.length === 0 ? (
+            ) : negotiations.length === 0 && !liveNeg ? (
               <div className="ws-ap-empty is-compact">
                 <MessageSquare size={22} />
                 <p>暂无双 AI 谈判记录。去「合作广场」挑一个目标点「让我的 AI 先聊 3 轮」试试！</p>
@@ -618,8 +820,39 @@ export function WorkspaceAgentPlaza() {
               </div>
             ) : (
               <ul className="ws-ap-neg-items">
+                {liveNeg && (
+                  <li>
+                    <button
+                      type="button"
+                      className={`ws-ap-neg-item is-live${!activeNeg ? " is-active" : ""}`}
+                      onClick={() => setActiveNeg(null)}
+                    >
+                      <div className="ws-ap-neg-item-top">
+                        <span className="ws-ap-live-badge">
+                          <i />
+                          {liveNeg.phase === "error"
+                            ? "谈判中断"
+                            : liveNeg.phase === "verdict"
+                              ? "汇总报告中"
+                              : `实时第 ${Math.max(1, liveNeg.currentRound)}/3 轮`}
+                        </span>
+                        <time>刚刚</time>
+                      </div>
+                      <strong>
+                        {liveNeg.initiatorDisplayName} × {liveNeg.targetDisplayName}
+                      </strong>
+                      <p>
+                        {liveNeg.phase === "error"
+                          ? liveNeg.error || "谈判失败"
+                          : liveNeg.turns.length > 0
+                            ? liveNeg.turns[liveNeg.turns.length - 1].text || "正在组织发言…"
+                            : "正在连线双方 Agent 展开实时磋商…"}
+                      </p>
+                    </button>
+                  </li>
+                )}
                 {negotiations.map((n) => {
-                  const selected = activeNeg?.id === n.id || (!activeNeg && negotiations[0]?.id === n.id);
+                  const selected = activeNeg?.id === n.id || (!liveNeg && !activeNeg && negotiations[0]?.id === n.id);
                   const vm = verdictMeta(n.verdict);
                   return (
                     <li key={n.id}>
@@ -653,13 +886,173 @@ export function WorkspaceAgentPlaza() {
 
           <div className="ws-box ws-ap-theater">
             {(() => {
+              if (liveNeg && !activeNeg) {
+                const steps = [
+                  { idx: 1, label: "第 1 轮 · 互报家门" },
+                  { idx: 2, label: "第 2 轮 · 核心博弈" },
+                  { idx: 3, label: "第 3 轮 · 试点方案" },
+                  { idx: 4, label: "AI 介绍人评估" },
+                ];
+                const stepNum =
+                  liveNeg.phase === "verdict" ? 4 : liveNeg.currentRound > 0 ? liveNeg.currentRound : 1;
+
+                return (
+                  <>
+                    <div className="ws-ap-theater-head">
+                      <div className="ws-ap-theater-title-wrap">
+                        <div className="ws-ap-card-badges">
+                          <span className={`sbx-agent-tag is-${liveNeg.initiatorAgentSource}`}>
+                            {liveNeg.initiatorDisplayName}（{sourceLabel(liveNeg.initiatorAgentSource)}）
+                          </span>
+                          <span className="ws-ap-vs">×</span>
+                          <span className={`sbx-agent-tag is-${liveNeg.targetAgentSource}`}>
+                            {liveNeg.targetDisplayName}（{sourceLabel(liveNeg.targetAgentSource)}）
+                          </span>
+                        </div>
+                        <h3>
+                          {liveNeg.initiatorCardTitle} ↔ {liveNeg.targetCardTitle}
+                        </h3>
+                        {liveNeg.focusTopic && <p className="ws-ap-focus-note">本轮重点议题：{liveNeg.focusTopic}</p>}
+                      </div>
+                      <div className={`ws-ap-live-pill${liveNeg.phase === "error" ? " is-err" : ""}`}>
+                        {liveNeg.phase === "error" ? (
+                          <>
+                            <AlertTriangle size={13} />
+                            <span>谈判中断</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="ws-ap-live-dot" />
+                            <span>
+                              {liveNeg.phase === "connecting"
+                                ? "正在连线双 AI…"
+                                : liveNeg.phase === "verdict"
+                                  ? "正在生成评估报告…"
+                                  : `直播中 · 第 ${liveNeg.currentRound || 1}/3 轮`}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 实时进度条 */}
+                    <div className="ws-ap-live-steps">
+                      {steps.map((s) => {
+                        const isDone = liveNeg.phase !== "error" && stepNum > s.idx;
+                        const isCurrent = liveNeg.phase !== "error" && stepNum === s.idx;
+                        return (
+                          <div
+                            key={s.idx}
+                            className={`ws-ap-live-step${isDone ? " is-done" : ""}${isCurrent ? " is-current" : ""}`}
+                          >
+                            {isDone ? (
+                              <Check size={12} />
+                            ) : isCurrent ? (
+                              <LoaderCircle size={12} className="ws-spin" />
+                            ) : (
+                              <span>{s.idx}</span>
+                            )}
+                            <em>{s.label}</em>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {liveNeg.phase === "error" && (
+                      <div className="ws-ap-live-error">
+                        <AlertTriangle size={16} />
+                        <div>
+                          <strong>本次双 AI 谈判未能完成</strong>
+                          <p>{liveNeg.error || "请稍后重试。"}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="ws-outlined"
+                          onClick={() => {
+                            setLiveNeg(null);
+                            setSubView("discover");
+                          }}
+                        >
+                          返回合作广场
+                        </button>
+                      </div>
+                    )}
+
+                    {/* 实时双 AI 聊天对话直播 */}
+                    <div className="ws-ap-transcript">
+                      <div className="ws-ap-transcript-head">
+                        <h4>双 AI 实时对话过程</h4>
+                        {liveNeg.phase === "talking" && liveNeg.activeSpeakerName && (
+                          <span className="ws-ap-typing-note">
+                            <LoaderCircle size={12} className="ws-spin" />
+                            {liveNeg.activeSpeakerName} 正在发言…
+                          </span>
+                        )}
+                        {liveNeg.phase === "verdict" && (
+                          <span className="ws-ap-typing-note">
+                            <Sparkles size={12} />
+                            3 轮磋商已结束，AI 介绍人正在整理匹配分与试点建议…
+                          </span>
+                        )}
+                      </div>
+
+                      {liveNeg.turns.length === 0 && liveNeg.phase !== "error" ? (
+                        <div className="ws-ap-live-waiting">
+                          <LoaderCircle size={18} className="ws-spin" />
+                          <p>双方 Agent 正在读取名片诉求与合作底线，几秒内开启第 1 轮交锋…</p>
+                        </div>
+                      ) : (
+                        <div className="ws-ap-bubbles">
+                          {liveNeg.turns.map((turn, idx) => {
+                            const prevRound = idx > 0 ? liveNeg.turns[idx - 1].round : 0;
+                            const isRight = turn.speaker === "target";
+                            return (
+                              <div key={`${turn.round}-${turn.speaker}-${idx}`} className="ws-ap-turn-wrap">
+                                {turn.round !== prevRound && (
+                                  <div className="ws-ap-round-divider">
+                                    <span>第 {turn.round} 轮磋商</span>
+                                  </div>
+                                )}
+                                <div
+                                  className={`ws-ap-bubble${isRight ? " is-right" : " is-left"}${turn.streaming ? " is-streaming" : ""}`}
+                                >
+                                  <div className="ws-ap-bubble-meta">
+                                    <strong>{turn.speakerName}</strong>
+                                    <span className={`sbx-agent-tag is-${turn.agentSource}`}>
+                                      {sourceLabel(turn.agentSource)}
+                                    </span>
+                                    {turn.streaming && <span className="ws-ap-bubble-live-tag">发言中</span>}
+                                  </div>
+                                  <p>
+                                    {turn.text}
+                                    {turn.streaming && <span className="ws-ap-caret" aria-hidden="true" />}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {liveNeg.phase === "verdict" && (
+                        <div className="ws-ap-verdict-pending">
+                          <LoaderCircle size={15} className="ws-spin" />
+                          <span>AI 介绍人正在根据以上 3 轮对话生成匹配度打分、核心共识与待确认风险…</span>
+                        </div>
+                      )}
+                      <div ref={liveEndRef} />
+                    </div>
+                  </>
+                );
+              }
+
               const current = activeNeg ?? negotiations[0] ?? null;
               if (!current) {
                 return (
                   <div className="ws-ap-empty">
                     <Handshake size={30} />
                     <h3>双 AI 商务谈判剧场</h3>
-                    <p>发起一次 3 轮 AI 试探后，这里会完整回放双方 AI 的交锋实录、匹配度报告与双向联系方式解锁状态。</p>
+                    <p>发起一次 3 轮 AI 试探后，这里会实时直播双方 AI 的交锋过程，并输出匹配度报告与双向联系方式解锁。</p>
                   </div>
                 );
               }
@@ -670,7 +1063,7 @@ export function WorkspaceAgentPlaza() {
               return (
                 <>
                   <div className="ws-ap-theater-head">
-                    <div>
+                    <div className="ws-ap-theater-title-wrap">
                       <div className="ws-ap-card-badges">
                         <span className={`sbx-agent-tag is-${current.initiatorAgentSource}`}>
                           {current.initiatorDisplayName}（{sourceLabel(current.initiatorAgentSource)}）
@@ -766,6 +1159,7 @@ export function WorkspaceAgentPlaza() {
                       </>
                     )}
                   </div>
+                  {approveError && <p className="sbx-sync-err">{approveError}</p>}
 
                   {/* 3 轮双 AI 对话实录 */}
                   <div className="ws-ap-transcript">
@@ -818,14 +1212,14 @@ export function WorkspaceAgentPlaza() {
                 <div className="ws-vid-section">
                   <label className="ws-vid-sec-label">快捷填充：从我已有的棱创 AI 项目一键生成</label>
                   <select
-                    className="ws-hub-input"
+                    className="ws-hub-input ws-ap-select"
                     value={formProjectId}
                     onChange={(e) => handleAutofillFromProject(e.target.value)}
                   >
                     <option value="">-- 可选：选择一个项目自动填充 --</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.title}
+                        {clipText(p.title, 34)}
                       </option>
                     ))}
                   </select>
@@ -968,17 +1362,17 @@ export function WorkspaceAgentPlaza() {
 
             <div className="ws-ap-form">
               <div className="ws-ap-neg-preview-pair">
-                <div>
+                <div className="ws-ap-neg-picker">
                   <small>派出我的 Agent 名片</small>
                   <select
-                    className="ws-hub-input"
+                    className="ws-hub-input ws-ap-select"
                     value={negInitiatorId}
                     disabled={runningNeg}
                     onChange={(e) => setNegInitiatorId(e.target.value)}
                   >
                     {myCards.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.displayName} — {c.title}
+                        {clipText(c.displayName, 20)} — {clipText(c.title, 22)}
                       </option>
                     ))}
                   </select>
