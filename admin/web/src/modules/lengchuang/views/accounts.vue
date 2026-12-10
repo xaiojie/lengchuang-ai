@@ -30,10 +30,17 @@
 
 			<el-table :data="list" border stripe size="small" v-loading="loading" @selection-change="onSelectionChange">
 				<el-table-column type="selection" width="44" align="center" />
-				<el-table-column label="账号 / 昵称" min-width="200">
+				<el-table-column label="账号 / 昵称" min-width="220">
 					<template #default="{ row }">
-						<strong>{{ row.email }}</strong>
-						<div class="text-xs text-gray-400">{{ row.displayName || '未设昵称' }} · {{ row.projectCount }} 个项目</div>
+						<div class="flex items-center gap-2">
+							<el-avatar :size="30" :src="row.avatarUrl ? (row.avatarUrl.startsWith('/ai/') || row.avatarUrl.startsWith('http') ? row.avatarUrl : `/ai${row.avatarUrl}`) : undefined">
+								{{ (row.displayName || row.email || 'U').slice(0, 1).toUpperCase() }}
+							</el-avatar>
+							<div class="min-w-0">
+								<strong>{{ row.email }}</strong>
+								<div class="text-xs text-gray-400">{{ row.displayName || '未设昵称' }} · {{ row.projectCount }} 个项目</div>
+							</div>
+						</div>
 					</template>
 				</el-table-column>
 				<el-table-column label="会员等级 & 到期" width="175">

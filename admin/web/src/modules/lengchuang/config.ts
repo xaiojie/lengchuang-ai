@@ -75,6 +75,16 @@ export default (): ModuleConfig => {
 				component: () => import('./views/plaza.vue')
 			},
 			{
+				path: '/lengchuang/agent-plaza',
+				meta: { label: 'Agent 广场与谈判' },
+				component: () => import('./views/agent-plaza.vue')
+			},
+			{
+				path: '/lengchuang/agent-mcp',
+				meta: { label: 'MCP 协同与令牌' },
+				component: () => import('./views/agent-mcp.vue')
+			},
+			{
 				path: '/lengchuang/usage',
 				meta: { label: '模型用量明细' },
 				component: () => import('./views/usage.vue')

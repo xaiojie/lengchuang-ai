@@ -66,6 +66,12 @@ CREATE TEMPORARY TABLE lc_menu_items AS
   UNION ALL SELECT '用户与平台运维', '案例库管理', '/lengchuang/cases',
          'lengchuang:cases:list,lengchuang:cases:save,lengchuang:cases:delete,lengchuang:cases:toggle',
          'icon-goods', 45, 'modules/lengchuang/views/cases.vue'
+  UNION ALL SELECT '用户与平台运维', 'Agent 广场与谈判', '/lengchuang/agent-plaza',
+         'lengchuang:agent-plaza:cardsPage,lengchuang:agent-plaza:updateCard,lengchuang:agent-plaza:deleteCard,lengchuang:agent-plaza:negotiationsPage,lengchuang:agent-plaza:deleteNegotiation',
+         'icon-user', 47, 'modules/lengchuang/views/agent-plaza.vue'
+  UNION ALL SELECT '用户与平台运维', 'MCP 协同与令牌', '/lengchuang/agent-mcp',
+         'lengchuang:agent-mcp:tokensPage,lengchuang:agent-mcp:revokeToken,lengchuang:agent-mcp:entriesPage,lengchuang:agent-mcp:deleteEntry',
+         'icon-connection', 48, 'modules/lengchuang/views/agent-mcp.vue'
   UNION ALL SELECT '用户与平台运维', '模型用量明细', '/lengchuang/usage',
          'lengchuang:business:usage',
          'icon-data', 50, 'modules/lengchuang/views/usage.vue'

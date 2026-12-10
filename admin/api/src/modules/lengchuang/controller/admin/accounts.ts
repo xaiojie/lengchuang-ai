@@ -53,7 +53,7 @@ export class AdminLengchuangAccountsController extends BaseController {
         params
       ),
       this.bizDb.query<any>(
-        `SELECT a.id, a.email, a.display_name AS displayName, a.created_at AS createdAt,
+        `SELECT a.id, a.email, a.display_name AS displayName, a.avatar_url AS avatarUrl, a.created_at AS createdAt,
                 COALESCE(a.ssh_enabled, 0) AS sshEnabled,
                 COALESCE(a.ssh_allow_self_host, 0) AS sshAllowSelfHost,
                 COALESCE(w.membership_tier, a.membership_tier) AS membershipTier,
