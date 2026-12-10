@@ -1,0 +1,509 @@
+/* Full-Site Illustrated Tutorial Handbook (/tutorials) */
+
+.tut-shell {
+  padding: 20px 0 56px;
+}
+
+.tut-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.tut-toc {
+  position: sticky;
+  top: 86px;
+  padding: 18px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--mk-line, rgb(148 163 184 / 22%));
+  background: var(--mk-card, rgb(255 255 255 / 72%));
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tut-toc-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--mk-line, rgb(148 163 184 / 18%));
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--mk-muted, #64748b);
+  text-transform: uppercase;
+}
+
+.tut-toc a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--mk-ink, #0f172a);
+  text-decoration: none;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.tut-toc a span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mk-accent, #6366f1);
+  opacity: 0.9;
+}
+
+.tut-toc a:hover {
+  background: rgb(99 102 241 / 10%);
+  color: var(--mk-accent, #4f46e5);
+}
+
+.tut-toc-cta {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mk-line, rgb(148 163 184 / 18%));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tut-toc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff !important;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.tut-main {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+}
+
+/* Quick Overview Strip */
+.tut-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.tut-overview-card {
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--mk-line, rgb(148 163 184 / 22%));
+  background: var(--mk-card, rgb(255 255 255 / 78%));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-decoration: none;
+  color: inherit;
+  transition: transform 150ms ease, border-color 150ms ease;
+}
+
+.tut-overview-card:hover {
+  transform: translateY(-2px);
+  border-color: rgb(99 102 241 / 48%);
+}
+
+.tut-overview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tut-overview-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgb(99 102 241 / 12%);
+  color: #4f46e5;
+}
+
+.tut-overview-tag {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(16 185 129 / 12%);
+  color: #047857;
+}
+
+.tut-overview-card strong {
+  font-size: 14.5px;
+  color: var(--mk-ink, #0f172a);
+}
+
+.tut-overview-card p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--mk-muted, #475569);
+}
+
+/* Chapter Section */
+.tut-chapter {
+  scroll-margin-top: 86px;
+  padding: 26px 26px 28px;
+  border-radius: 22px;
+  border: 1px solid var(--mk-line, rgb(148 163 184 / 22%));
+  background: var(--mk-card, rgb(255 255 255 / 82%));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.tut-chapter-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--mk-line, rgb(148 163 184 / 18%));
+}
+
+.tut-chapter-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgb(99 102 241 / 12%);
+  color: #4f46e5;
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.tut-chapter-head h2 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  line-height: 1.3;
+  color: var(--mk-ink, #0f172a);
+}
+
+.tut-chapter-head p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--mk-muted, #475569);
+  max-width: 640px;
+}
+
+.tut-chapter-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(99 102 241 / 35%);
+  background: rgb(99 102 241 / 8%);
+  color: #4f46e5;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tut-chapter-link:hover {
+  background: rgb(99 102 241 / 15%);
+}
+
+.tut-body-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 22px;
+  align-items: start;
+}
+
+/* Step List */
+.tut-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tut-step {
+  display: flex;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--mk-line, rgb(148 163 184 / 18%));
+  background: rgb(248 250 252 / 75%);
+}
+
+.tut-step-idx {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.tut-step h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 680;
+  color: var(--mk-ink, #0f172a);
+}
+
+.tut-step p {
+  margin: 0;
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: var(--mk-muted, #475569);
+}
+
+.tut-step code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(99 102 241 / 10%);
+  color: #4338ca;
+}
+
+.tut-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgb(16 185 129 / 10%);
+  border: 1px solid rgb(16 185 129 / 28%);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #065f46;
+}
+
+.tut-tip svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* Illustrated UI Mockup Frame */
+.tut-visual {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgb(30 41 59 / 22%);
+  background: #0f172a;
+  color: #e2e8f0;
+  box-shadow: 0 18px 40px -24px rgb(15 23 42 / 55%);
+}
+
+.tut-visual-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 13px;
+  background: #1e293b;
+  border-bottom: 1px solid rgb(148 163 184 / 15%);
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.tut-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #475569;
+}
+
+.tut-dot.r { background: #ef4444; }
+.tut-dot.y { background: #f59e0b; }
+.tut-dot.g { background: #10b981; }
+
+.tut-visual-url {
+  margin-left: 8px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: rgb(15 23 42 / 65%);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tut-visual-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.tut-mock-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tut-mock-box {
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: rgb(30 41 59 / 75%);
+  border: 1px solid rgb(148 163 184 / 16%);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tut-mock-box.is-accent {
+  background: linear-gradient(135deg, rgb(79 70 229 / 24%), rgb(16 185 129 / 14%));
+  border-color: rgb(99 102 241 / 42%);
+}
+
+.tut-mock-box.is-green {
+  background: rgb(16 185 129 / 12%);
+  border-color: rgb(16 185 129 / 35%);
+}
+
+.tut-mock-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.tut-mock-box strong {
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+
+.tut-mock-box span,
+.tut-mock-box p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.tut-mock-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tut-mock-pills em {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(99 102 241 / 22%);
+  color: #c7d2fe;
+}
+
+.tut-mock-pills em.g {
+  background: rgb(16 185 129 / 20%);
+  color: #6ee7b7;
+}
+
+.tut-mock-arrow {
+  text-align: center;
+  font-size: 11px;
+  color: #6ee7b7;
+  font-weight: 650;
+}
+
+.tut-mock-bubble {
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-width: 88%;
+}
+
+.tut-mock-bubble.left {
+  align-self: flex-start;
+  background: #1e293b;
+  border: 1px solid rgb(148 163 184 / 20%);
+}
+
+.tut-mock-bubble.right {
+  align-self: flex-end;
+  background: rgb(16 185 129 / 16%);
+  border: 1px solid rgb(16 185 129 / 36%);
+  color: #ecfdf5;
+}
+
+.tut-mock-bubble b {
+  display: block;
+  font-size: 10.5px;
+  margin-bottom: 2px;
+  color: #93c5fd;
+}
+
+.tut-mock-bubble.right b {
+  color: #6ee7b7;
+}
+
+.tut-mock-progress {
+  height: 7px;
+  border-radius: 999px;
+  background: rgb(148 163 184 / 18%);
+  overflow: hidden;
+}
+
+.tut-mock-progress i {
+  display: block;
+  height: 100%;
+  width: 72%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #10b981);
+}
+
+@media (max-width: 1024px) {
+  .tut-layout {
+    grid-template-columns: 1fr;
+  }
+  .tut-toc {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+  .tut-toc-title,
+  .tut-toc-cta {
+    width: 100%;
+    border: 0;
+    margin: 0;
+    padding: 4px 6px;
+  }
+}
+
+@media (max-width: 820px) {
+  .tut-overview-grid,
+  .tut-body-grid,
+  .tut-mock-row {
+    grid-template-columns: 1fr;
+  }
+  .tut-chapter {
+    padding: 18px 16px 20px;
+  }
+}

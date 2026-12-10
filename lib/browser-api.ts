@@ -17,8 +17,14 @@ export async function api<T>(path: string, data?: unknown, signal?: AbortSignal,
   });
   const result: unknown = await response.json().catch(() => null);
   if (!response.ok || !result) {
+    const fallbackMsg =
+      response.status === 413
+        ? "上传内容超过网关单次体积限制，系统将分批上传或请跳过过大的媒体文件。"
+        : response.status === 502 || response.status === 504
+          ? "网关响应超时，请稍后重试。"
+          : "暂时无法连接工作台，请稍后重试。";
     const message = result && typeof result === "object" && "error" in result && typeof result.error === "string"
-      ? result.error : "暂时无法连接工作台，请稍后重试。";
+      ? result.error : fallbackMsg;
     const code = result && typeof result === "object" && "code" in result && typeof result.code === "string" ? result.code : undefined;
     const retained = result && typeof result === "object" && "retainedVersionId" in result && typeof result.retainedVersionId === "string" ? result.retainedVersionId : undefined;
     throw new RequestError(message, response.status, code, retained);

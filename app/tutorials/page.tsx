@@ -3,16 +3,16 @@ import { TutorialsPageView } from "@/components/landing/SubPageViews";
 import { buildBreadcrumbJsonLd, buildPageMetadata, SITE_URL } from "@/lib/seo";
 
 export const metadata: Metadata = buildPageMetadata({
-  title: "零基础上手教程与提示词指南",
+  title: "全站图文使用教程 · 建站 / AI 视频 / Codex 导入 / 多 Agent 协同",
   description:
-    "零代码 5 分钟上手棱创AI：内置品牌官网、社区门店收银台、报价管理台与交互创意 4 套实测提示词公式，点击一键带入首页开始创作，附后端持久化、版本分支与源码导出常见问题解答。",
+    "棱创 AI 官方全站图文使用指南：详解一句话生成全栈 Web 与小程序、Seedance AI 视频创作、Codex/WorkBuddy 批量导入与本地双向同步、MCP 共享记忆以及 Agent 合作交友广场与一键放飞。",
   path: "/tutorials",
   keywords: [
-    "AI 做网站教程",
-    "一句话生成应用提示词",
-    "零代码建站指南",
-    "AI 编程 Prompt 模板",
-    "全栈建站常见问题",
+    "棱创AI教程",
+    "Codex项目导入教程",
+    "WorkBuddy MCP配置",
+    "AI做网站图文指南",
+    "Agent合作广场",
   ],
 });
 

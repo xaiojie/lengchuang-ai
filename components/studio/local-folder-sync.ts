@@ -244,10 +244,16 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
+export interface SerializedUploadFile {
+  path: string;
+  encoding: "utf8" | "base64";
+  content: string;
+}
+
 export async function serializeLocalFilesForUpload(
   files: LocalScannedFile[],
-): Promise<Array<{ path: string; encoding: "utf8" | "base64"; content: string }>> {
-  const out: Array<{ path: string; encoding: "utf8" | "base64"; content: string }> = [];
+): Promise<SerializedUploadFile[]> {
+  const out: SerializedUploadFile[] = [];
   for (const item of files) {
     if (item.isBinary) {
       const buf = await item.file.arrayBuffer();
@@ -258,6 +264,35 @@ export async function serializeLocalFilesForUpload(
     }
   }
   return out;
+}
+
+/**
+ * Splits serialized files into gateway-safe batches (default <= 16 files and <= 550KB payload each)
+ * so large projects (e.g. 170+ files) never hit reverse-proxy HTTP 413 request-body limits.
+ */
+export function chunkSerializedFiles(
+  files: SerializedUploadFile[],
+  maxBatchFiles = 16,
+  maxBatchBytes = 550_000,
+): SerializedUploadFile[][] {
+  const batches: SerializedUploadFile[][] = [];
+  let current: SerializedUploadFile[] = [];
+  let currentBytes = 0;
+
+  for (const f of files) {
+    const approxBytes = f.path.length + f.content.length + 128;
+    if (current.length > 0 && (current.length >= maxBatchFiles || currentBytes + approxBytes > maxBatchBytes)) {
+      batches.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(f);
+    currentBytes += approxBytes;
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
 }
 
 export async function writeBinaryOrTextToLocalDir(

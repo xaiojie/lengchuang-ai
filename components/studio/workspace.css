@@ -6184,9 +6184,303 @@
   font-size: 12px;
   opacity: 0.9;
 }
+/* P1: Agent Social, Photos, Short ID, AI Summary & Cruise Report */
+.ws-ap-cruise-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(16 185 129 / 45%);
+  background: linear-gradient(135deg, rgb(16 185 129 / 18%), rgb(14 165 233 / 16%));
+  color: light-dark(#047857, #6ee7b7);
+  font-size: 12.5px;
+  font-weight: 660;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+.ws-ap-cruise-btn:hover:not(:disabled) {
+  border-color: rgb(16 185 129 / 75%);
+  transform: translateY(-1px);
+}
+.ws-ap-cruise-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ws-ap-cruise-btn.is-sm {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+.ws-ap-direct-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+.ws-ap-direct-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--w-ink);
+  white-space: nowrap;
+}
+.ws-ap-direct-input {
+  max-width: 340px;
+  min-width: 200px;
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+.ws-ap-direct-err {
+  font-size: 12px;
+  color: light-dark(#b91c1c, #fca5a5);
+}
+.ws-ap-id-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ws-ap-id-chip:hover {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+}
+.ws-ap-card-profile {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+.ws-ap-card-profile-txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ws-ap-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 2px solid color-mix(in srgb, var(--w-accent) 35%, var(--w-line));
+}
+.ws-ap-gallery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.ws-ap-gallery-item {
+  display: block;
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+}
+.ws-ap-gallery-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-ap-ai-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--w-accent) 12%, var(--w-soft)), rgb(16 185 129 / 10%));
+  border: 1px solid color-mix(in srgb, var(--w-accent) 32%, var(--w-line));
+}
+.ws-ap-ai-summary-row > div {
+  flex: 1;
+  min-width: 200px;
+}
+.ws-ap-ai-summary-row strong {
+  display: block;
+  font-size: 13px;
+  color: var(--w-ink);
+}
+.ws-ap-ai-summary-row span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+.ws-ap-media-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+.ws-ap-media-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-ap-avatar-picker,
+.ws-ap-gallery-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-ap-thumb-wrap {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--w-line);
+}
+.ws-ap-thumb-wrap.is-round {
+  border-radius: 50%;
+}
+.ws-ap-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-ap-thumb-wrap button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 0;
+  background: rgb(15 23 42 / 78%);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.ws-ap-upload-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--w-line);
+  background: var(--w-card);
+  color: var(--w-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ws-ap-upload-chip:hover:not(:disabled) {
+  border-color: var(--w-accent);
+  color: var(--w-accent);
+}
+.ws-ap-neg-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ws-profile.ws-hub-page .ws-ap-cruise-report {
+  padding: 16px 18px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-color: rgb(16 185 129 / 35%);
+  background: linear-gradient(135deg, rgb(16 185 129 / 8%), var(--w-card));
+}
+.ws-ap-cruise-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ws-ap-cruise-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--w-ink);
+}
+.ws-ap-cruise-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--w-muted);
+}
+.ws-ap-cruise-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.ws-ap-cruise-item {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-ap-cruise-item.is-talking {
+  border-color: rgb(16 185 129 / 55%);
+  box-shadow: 0 0 0 1px rgb(16 185 129 / 18%);
+}
+.ws-ap-cruise-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ws-ap-cruise-item strong {
+  font-size: 13px;
+  color: var(--w-ink);
+}
+.ws-ap-cruise-item p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--w-muted);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.ws-ap-cruise-item-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+}
 @media (max-width: 720px) {
   .ws-ap-live-steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ws-ap-media-row,
+  .ws-ap-cruise-cards {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 980px) {

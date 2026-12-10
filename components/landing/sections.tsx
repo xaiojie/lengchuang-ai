@@ -31,7 +31,7 @@ export const marketingLinks = [
   ["案例", "/cases"],
   ["工作台演示", "/workbench"],
   ["服务", "/services"],
-  ["教程", "/tutorials"],
+  ["使用教程", "/tutorials"],
   ["价格", "/pricing"],
   ["关于", "/about"],
 ] as const;

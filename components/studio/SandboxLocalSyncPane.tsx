@@ -22,6 +22,7 @@ import { withBasePath } from "@/lib/base-path";
 import type { AgentMemoryEntry } from "@/lib/platform/agent-memory";
 import {
   buildAgentsSyncGuideMarkdown,
+  chunkSerializedFiles,
   diffLocalVsCloud,
   isFileSystemAccessSupported,
   pickLocalDirectory,
@@ -88,6 +89,7 @@ export function SandboxLocalSyncPane({
   const [importSource, setImportSource] = useState<"auto" | "codex" | "workbuddy">("auto");
   const [importText, setImportText] = useState("");
   const [importFileName, setImportFileName] = useState("");
+  const [importBatchFiles, setImportBatchFiles] = useState<Array<{ name: string; text: string }>>([]);
   const [importingChat, setImportingChat] = useState(false);
   const [importMsg, setImportMsg] = useState("");
   const chatFileRef = useRef<HTMLInputElement>(null);
@@ -170,18 +172,30 @@ export function SandboxLocalSyncPane({
     }
     setSyncBusy(true);
     setSyncError("");
-    setSyncStatus(`正在增量上传 ${targets.length} 个变更文件到云端沙箱…`);
+    setSyncStatus(`正在准备分批上传 ${targets.length} 个变更文件到云端沙箱…`);
     try {
       const serialized = await serializeLocalFilesForUpload(targets);
-      const res = await api<{ writtenCount: number }>(
-        `/api/sandbox/${encodeURIComponent(projectId)}/sync?thread=${encodeURIComponent(threadId)}`,
-        {
-          files: serialized,
-          sourceLabel: dirHandle.name,
-          recordMemory: true,
-        },
-      );
-      setSyncStatus(`已成功上传 ${res.writtenCount} 个文件到云端工作区！`);
+      const batches = chunkSerializedFiles(serialized, 16, 550_000);
+      let totalWritten = 0;
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i];
+        const isLast = i === batches.length - 1;
+        setSyncStatus(
+          batches.length > 1
+            ? `正在分批上传第 ${i + 1}/${batches.length} 批（已上传 ${totalWritten}/${serialized.length} 个文件）…`
+            : `正在上传 ${serialized.length} 个变更文件到云端沙箱…`,
+        );
+        const res = await api<{ writtenCount: number }>(
+          `/api/sandbox/${encodeURIComponent(projectId)}/sync?thread=${encodeURIComponent(threadId)}`,
+          {
+            files: batch,
+            sourceLabel: dirHandle.name,
+            recordMemory: isLast,
+          },
+        );
+        totalWritten += res.writtenCount;
+      }
+      setSyncStatus(`已成功分批上传 ${totalWritten} 个文件到云端工作区！`);
       onFilesUpdated?.();
       await Promise.all([refreshDiff(dirHandle), loadMemories()]);
     } catch (err) {
@@ -241,37 +255,68 @@ export function SandboxLocalSyncPane({
   }
 
   async function handleChatFileSelect(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      setImportMsg("对话文件请控制在 4MB 以内。");
-      return;
+    const fileList = Array.from(e.target.files || []);
+    if (fileList.length === 0) return;
+    const picked: Array<{ name: string; text: string }> = [];
+    const oversized: string[] = [];
+    for (const file of fileList.slice(0, 30)) {
+      if (file.size > 4 * 1024 * 1024) {
+        oversized.push(file.name);
+        continue;
+      }
+      const text = await file.text();
+      if (text.trim()) picked.push({ name: file.name, text });
     }
-    const text = await file.text();
-    setImportFileName(file.name);
-    setImportText(text);
-    setImportMsg("");
+    if (picked.length === 1 && importBatchFiles.length === 0) {
+      setImportFileName(picked[0].name);
+      setImportText(picked[0].text);
+      setImportBatchFiles([]);
+    } else if (picked.length > 0) {
+      setImportBatchFiles((prev) => [...prev, ...picked].slice(0, 30));
+      setImportFileName(`已选 ${picked.length} 个对话文件`);
+    }
+    setImportMsg(oversized.length ? `已跳过 ${oversized.length} 个超过 4MB 的文件` : "");
     e.target.value = "";
   }
 
   async function handleImportChat() {
-    if (!importText.trim() || importingChat) return;
+    const itemsToImport: Array<{ name: string; text: string }> =
+      importBatchFiles.length > 0
+        ? importBatchFiles
+        : importText.trim()
+          ? [{ name: importFileName, text: importText }]
+          : [];
+    if (itemsToImport.length === 0 || importingChat) return;
+
     setImportingChat(true);
     setImportMsg("");
     try {
-      const res = await api<{ parsed: { source: string; title: string; turnCount: number } }>(
-        "/api/agent-memory/import-chat",
-        {
-          projectId,
-          threadId,
-          rawText: importText,
-          fileName: importFileName,
-          sourceHint: importSource === "auto" ? undefined : importSource,
-        },
+      let totalTurns = 0;
+      let importedCount = 0;
+      for (let i = 0; i < itemsToImport.length; i++) {
+        const item = itemsToImport[i];
+        if (itemsToImport.length > 1) {
+          setImportMsg(`正在批量导入第 ${i + 1}/${itemsToImport.length} 份对话：${item.name || "对话记录"}…`);
+        }
+        const res = await api<{ parsed: { source: string; title: string; turnCount: number } }>(
+          "/api/agent-memory/import-chat",
+          {
+            projectId,
+            threadId,
+            rawText: item.text,
+            fileName: item.name,
+            sourceHint: importSource === "auto" ? undefined : importSource,
+          },
+        );
+        totalTurns += res.parsed.turnCount;
+        importedCount += 1;
+      }
+      setImportMsg(
+        `已成功导入 ${importedCount} 份外部对话（共 ${totalTurns} 条），已写入左侧对话窗与共享记忆（刷新或切回对话即可看到）。`,
       );
-      setImportMsg(`已导入 ${res.parsed.source.toUpperCase()} 对话（${res.parsed.turnCount} 条），棱创 AI 下次回复将自动参考。`);
       setImportText("");
       setImportFileName("");
+      setImportBatchFiles([]);
       onFilesUpdated?.();
       await loadMemories();
     } catch (err) {
@@ -472,29 +517,48 @@ export function SandboxLocalSyncPane({
               <input
                 ref={chatFileRef}
                 type="file"
-                accept=".jsonl,.json,.md,.txt"
+                accept=".jsonl,.json,.md,.markdown,.txt"
+                multiple
                 hidden
                 onChange={(e) => void handleChatFileSelect(e)}
               />
               <button type="button" className="ws-outlined sbx-sync-mini-btn" onClick={() => chatFileRef.current?.click()}>
-                选择文件
+                批量选择文件（支持多选）
               </button>
-              {importFileName && <span className="sbx-sync-fname">{importFileName}</span>}
+              {importBatchFiles.length > 0 ? (
+                <span className="sbx-sync-fname">
+                  已选 {importBatchFiles.length} 份对话{" "}
+                  <button
+                    type="button"
+                    className="sbx-del-btn"
+                    onClick={() => {
+                      setImportBatchFiles([]);
+                      setImportFileName("");
+                    }}
+                  >
+                    清空
+                  </button>
+                </span>
+              ) : (
+                importFileName && <span className="sbx-sync-fname">{importFileName}</span>
+              )}
             </div>
             <textarea
               rows={4}
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
-              placeholder="直接粘贴 Codex / WorkBuddy 聊天记录，或点击上方「选择文件」导入 .jsonl / .json / .md…"
+              placeholder="直接粘贴 Codex / WorkBuddy 聊天记录，或点击上方「批量选择文件」一次多选 .jsonl / .json / .md…"
             />
             <button
               type="button"
               className="ws-primary"
-              disabled={importingChat || !importText.trim()}
+              disabled={importingChat || (importBatchFiles.length === 0 && !importText.trim())}
               onClick={() => void handleImportChat()}
             >
               {importingChat ? <LoaderCircle size={13} className="ws-spin" /> : <Sparkles size={13} />}
-              解析并写入本项目共享记忆
+              {importBatchFiles.length > 0
+                ? `批量导入 ${importBatchFiles.length} 份对话到本项目`
+                : "解析并写入本项目对话与记忆"}
             </button>
             {importMsg && <p className="sbx-sync-ok">{importMsg}</p>}
           </div>

@@ -1,4 +1,9 @@
-import { deletePlazaCard, listPlazaCards, savePlazaCard } from "@/lib/platform/agent-plaza";
+import {
+  deletePlazaCard,
+  findPlazaCardByCodeOrId,
+  listPlazaCards,
+  savePlazaCard,
+} from "@/lib/platform/agent-plaza";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { ensureVisitor } from "@/lib/platform/sessions";
 
@@ -22,8 +27,17 @@ export function GET(request: Request) {
     const url = new URL(request.url);
     const role = url.searchParams.get("role")?.trim() || null;
     const query = url.searchParams.get("q")?.trim() || null;
+    const code = url.searchParams.get("code")?.trim() || null;
     const matchWithCardId = url.searchParams.get("matchWith")?.trim() || null;
     const mineOnly = url.searchParams.get("mine") === "1";
+
+    if (code) {
+      const card = await findPlazaCardByCodeOrId(db, { ownerId: visitor.ownerId, accountId }, code);
+      if (!card) {
+        throw new ApiError(404, `未找到编号为「${code}」的公开 Agent 名片，请核对 ID。`);
+      }
+      return reply({ card }, 200, visitor.cookie);
+    }
 
     const result = await listPlazaCards(
       db,
@@ -72,6 +86,10 @@ export function POST(request: Request) {
             .filter(Boolean)
         : [];
 
+    const gallery = Array.isArray(body.gallery)
+      ? body.gallery.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 3)
+      : [];
+
     const card = await savePlazaCard(
       db,
       { ownerId: visitor.ownerId, accountId },
@@ -86,6 +104,8 @@ export function POST(request: Request) {
         seeking: typeof body.seeking === "string" ? body.seeking : "",
         offer: typeof body.offer === "string" ? body.offer : "",
         persona: typeof body.persona === "string" ? body.persona : undefined,
+        avatarUrl: typeof body.avatarUrl === "string" ? body.avatarUrl : null,
+        gallery,
         tags,
         contactHint: typeof body.contactHint === "string" ? body.contactHint : undefined,
         enabled: body.enabled === undefined ? true : Boolean(body.enabled),

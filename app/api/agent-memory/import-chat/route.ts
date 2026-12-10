@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { workspaceKeyFor } from "@/lib/agent/run-manager";
 import { requireProject } from "@/lib/platform/access";
 import { appendMemoryEntry } from "@/lib/platform/agent-memory";
@@ -7,6 +8,26 @@ import { ensureVisitor } from "@/lib/platform/sessions";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 
 export const dynamic = "force-dynamic";
+
+function buildVisibleImportedMessage(
+  source: string,
+  title: string,
+  turns: Array<{ role: "user" | "assistant" | "system"; text: string }>,
+): string {
+  const previewTurns = turns.slice(-8);
+  const lines = [
+    `📥 **已导入外部 ${source.toUpperCase()} 对话**：${title}（共 ${turns.length} 条记录）`,
+    "",
+    ...previewTurns.map((t) => {
+      const tag = t.role === "user" ? "**用户**" : "**AI**";
+      const clipped = t.text.replace(/\s+/g, " ").trim().slice(0, 260);
+      return `- ${tag}：${clipped}${t.text.length > 260 ? "…" : ""}`;
+    }),
+    "",
+    "已同步写入本项目**共享记忆**与沙箱 `.ai-sync/`，后续在当前项目的每次对话中棱创 AI 都会自动延续这些上下文。",
+  ];
+  return lines.join("\n").slice(0, 4800);
+}
 
 export function POST(request: Request) {
   return withApi(request, async (db) => {
@@ -71,9 +92,34 @@ export function POST(request: Request) {
       tags: ["imported_chat", parsed.source],
     });
 
+    // Also append a visible summary message into the project's conversation panel so the user sees it immediately!
+    let insertedMessageId: string | null = null;
+    if (projectId) {
+      try {
+        const msgId = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+        const targetThreadId = threadId || projectId;
+        const visibleMsg = buildVisibleImportedMessage(parsed.source, parsed.title, parsed.turns);
+        await db
+          .prepare(
+            "INSERT INTO messages (id, project_id, thread_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)",
+          )
+          .bind(msgId, projectId, targetThreadId, visibleMsg, nowIso)
+          .run();
+        await db
+          .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+          .bind(nowIso, projectId)
+          .run();
+        insertedMessageId = msgId;
+      } catch {
+        // Non-fatal
+      }
+    }
+
     return reply(
       {
         entry,
+        insertedMessageId,
         parsed: {
           source: parsed.source,
           title: parsed.title,

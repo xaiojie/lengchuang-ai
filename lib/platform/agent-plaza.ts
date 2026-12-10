@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { PlatformDatabase } from "@/db";
 import { streamChatCompletion } from "@/lib/agent/llm-client";
 import type { Provider } from "@/lib/models";
@@ -7,11 +9,70 @@ import { getDynamicModelCatalog } from "./commercial-config";
 import { ApiError } from "./http";
 import { isCommercialSchemaMissing } from "./wallet";
 
-export type AgentCardRole = "promote_app" | "find_partner" | "offer_service";
+export type AgentCardRole = "promote_app" | "find_partner" | "offer_service" | "make_friends";
 export type NegotiationVerdict = "strong_match" | "potential" | "mismatch";
+
+const PLAZA_MEDIA_ROOT = process.env.LC_SANDBOX_DATA_DIR
+  ? resolve(process.env.LC_SANDBOX_DATA_DIR)
+  : process.cwd();
+const PLAZA_MEDIA_DIR = join(PLAZA_MEDIA_ROOT, ".agent-plaza-media");
+
+export function savePlazaMediaFile(buffer: Buffer, mimeType: string): { fileName: string; url: string } {
+  if (buffer.byteLength === 0 || buffer.byteLength > 3 * 1024 * 1024) {
+    throw new ApiError(400, "图片大小需在 3MB 以内。");
+  }
+  const cleanMime = mimeType.toLowerCase().split(";")[0].trim();
+  const ext =
+    cleanMime === "image/jpeg" || cleanMime === "image/jpg"
+      ? "jpg"
+      : cleanMime === "image/webp"
+        ? "webp"
+        : cleanMime === "image/gif"
+          ? "gif"
+          : cleanMime === "image/png"
+            ? "png"
+            : null;
+  if (!ext) {
+    throw new ApiError(400, "仅支持 PNG / JPG / WEBP / GIF 格式的图片。");
+  }
+  mkdirSync(PLAZA_MEDIA_DIR, { recursive: true });
+  const fileName = `ap_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}.${ext}`;
+  writeFileSync(join(PLAZA_MEDIA_DIR, fileName), buffer);
+  return { fileName, url: `/api/agent-plaza/file/${fileName}` };
+}
+
+export function readPlazaMediaFile(fileName: string): { buffer: Buffer; mimeType: string } | null {
+  if (!/^ap_[a-zA-Z0-9_-]{8,64}\.(png|jpg|jpeg|webp|gif)$/.test(fileName)) return null;
+  const fullPath = join(PLAZA_MEDIA_DIR, fileName);
+  if (!existsSync(fullPath)) return null;
+  const lower = fileName.toLowerCase();
+  const mimeType =
+    lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+      ? "image/jpeg"
+      : lower.endsWith(".webp")
+        ? "image/webp"
+        : lower.endsWith(".gif")
+          ? "image/gif"
+          : "image/png";
+  return { buffer: readFileSync(fullPath), mimeType };
+}
+
+export function deriveShortCode(id: string): string {
+  const clean = id.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+  return `AG-${(clean.slice(0, 6) || "000001").padEnd(6, "0")}`;
+}
+
+function sanitizeMediaUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || s.length > 250) return null;
+  if (s.startsWith("/api/agent-plaza/file/") || /^https?:\/\//i.test(s)) return s;
+  return null;
+}
 
 export interface AgentPlazaCard {
   id: string;
+  shortCode: string;
   ownerId: string;
   accountId: string | null;
   projectId: string | null;
@@ -23,6 +84,8 @@ export interface AgentPlazaCard {
   seeking: string;
   offer: string;
   persona: string;
+  avatarUrl: string | null;
+  gallery: string[];
   tags: string[];
   hasContact: boolean;
   /** Only populated when viewer owns the card (never leaked to strangers in public listing). */
@@ -110,7 +173,7 @@ export interface AgentNegotiationRecord {
   updatedAt: string;
 }
 
-const VALID_ROLES = new Set<AgentCardRole>(["promote_app", "find_partner", "offer_service"]);
+const VALID_ROLES = new Set<AgentCardRole>(["promote_app", "find_partner", "offer_service", "make_friends"]);
 const DAILY_NEGOTIATION_LIMIT = 15;
 
 export function normalizeCardRole(raw: unknown, fallback: AgentCardRole = "promote_app"): AgentCardRole {
@@ -121,6 +184,7 @@ export function normalizeCardRole(raw: unknown, fallback: AgentCardRole = "promo
 function roleLabel(role: AgentCardRole): string {
   if (role === "promote_app") return "推广应用";
   if (role === "find_partner") return "寻找合伙/合作";
+  if (role === "make_friends") return "交友/找同好";
   return "承接开发/服务";
 }
 
@@ -146,6 +210,7 @@ function parseStringArray(raw: string | null | undefined): string[] {
 
 interface RawCardRow {
   id: string;
+  shortCode: string | null;
   ownerId: string;
   accountId: string | null;
   projectId: string | null;
@@ -157,6 +222,8 @@ interface RawCardRow {
   seeking: string;
   offer: string;
   persona: string;
+  avatarUrl: string | null;
+  galleryJson: string | null;
   tagsJson: string | null;
   contactHint: string | null;
   isDemo: number | boolean;
@@ -165,6 +232,13 @@ interface RawCardRow {
   createdAt: string;
   updatedAt: string;
 }
+
+const CARD_SELECT_COLS = `id, short_code AS shortCode, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
+                role, agent_source AS agentSource, title, display_name AS displayName,
+                summary, seeking, offer, persona, avatar_url AS avatarUrl, gallery_json AS galleryJson,
+                tags_json AS tagsJson, contact_hint AS contactHint,
+                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
+                created_at AS createdAt, updated_at AS updatedAt`;
 
 function ownsRecord(
   viewer: { ownerId: string; accountId: string | null },
@@ -181,8 +255,13 @@ function hydrateCard(
   viewer: { ownerId: string; accountId: string | null },
 ): AgentPlazaCard {
   const isMine = ownsRecord(viewer, row.ownerId, row.accountId);
+  const gallery = parseStringArray(row.galleryJson)
+    .map((u) => sanitizeMediaUrl(u))
+    .filter((u): u is string => Boolean(u))
+    .slice(0, 3);
   return {
     id: row.id,
+    shortCode: (row.shortCode || "").trim() || deriveShortCode(row.id),
     ownerId: row.ownerId,
     accountId: row.accountId,
     projectId: row.projectId,
@@ -194,6 +273,8 @@ function hydrateCard(
     seeking: row.seeking,
     offer: row.offer,
     persona: row.persona || "务实高效、直奔主题、重视交付与长期共赢",
+    avatarUrl: sanitizeMediaUrl(row.avatarUrl),
+    gallery,
     tags: parseStringArray(row.tagsJson),
     hasContact: Boolean(row.contactHint && row.contactHint.trim()),
     ...(isMine ? { contactHint: row.contactHint || "" } : {}),
@@ -229,7 +310,13 @@ export function scoreCardCompatibility(
   const reasons: string[] = [];
 
   // Role complementarity
-  if (
+  if (myCard.role === "make_friends" && candidate.role === "make_friends") {
+    score += 24;
+    reasons.push("双方都在寻同频朋友与创作者交流");
+  } else if (myCard.role === "make_friends" || candidate.role === "make_friends") {
+    score += 14;
+    reasons.push("适合以轻松交友破冰并延伸项目交流");
+  } else if (
     (myCard.role === "promote_app" && candidate.role === "find_partner") ||
     (myCard.role === "find_partner" && candidate.role === "promote_app")
   ) {
@@ -297,11 +384,7 @@ export async function listPlazaCards(
   try {
     const myRes = await db
       .prepare(
-        `SELECT id, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
-                role, agent_source AS agentSource, title, display_name AS displayName,
-                summary, seeking, offer, persona, tags_json AS tagsJson, contact_hint AS contactHint,
-                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
-                created_at AS createdAt, updated_at AS updatedAt
+        `SELECT ${CARD_SELECT_COLS}
            FROM agent_plaza_cards
           WHERE owner_id = ? OR (? IS NOT NULL AND account_id = ?)
           ORDER BY updated_at DESC
@@ -323,19 +406,15 @@ export async function listPlazaCards(
     }
     if (options?.query && options.query.trim()) {
       const like = `%${options.query.trim().slice(0, 80)}%`;
-      where.push("(title LIKE ? OR display_name LIKE ? OR summary LIKE ? OR seeking LIKE ? OR offer LIKE ? OR tags_json LIKE ?)");
-      binds.push(like, like, like, like, like, like);
+      where.push("(short_code LIKE ? OR title LIKE ? OR display_name LIKE ? OR summary LIKE ? OR seeking LIKE ? OR offer LIKE ? OR tags_json LIKE ?)");
+      binds.push(like, like, like, like, like, like, like);
     }
     const limit = Math.min(80, Math.max(1, Math.trunc(options?.limit ?? 50)));
     binds.push(limit);
 
     const pubRes = await db
       .prepare(
-        `SELECT id, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
-                role, agent_source AS agentSource, title, display_name AS displayName,
-                summary, seeking, offer, persona, tags_json AS tagsJson, contact_hint AS contactHint,
-                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
-                created_at AS createdAt, updated_at AS updatedAt
+        `SELECT ${CARD_SELECT_COLS}
            FROM agent_plaza_cards
           WHERE ${where.join(" AND ")}
           ORDER BY is_demo ASC, updated_at DESC
@@ -384,6 +463,8 @@ export async function savePlazaCard(
     seeking: string;
     offer: string;
     persona?: string;
+    avatarUrl?: string | null;
+    gallery?: string[];
     tags?: string[];
     contactHint?: string;
     enabled?: boolean;
@@ -395,12 +476,17 @@ export async function savePlazaCard(
   const seeking = input.seeking.trim().slice(0, 800);
   const offer = input.offer.trim().slice(0, 800);
   if (!title || !displayName || !summary || !seeking) {
-    throw new ApiError(400, "请完整填写名片标题、Agent 称呼、项目/能力简介与合作诉求。");
+    throw new ApiError(400, "请完整填写名片标题、Agent 称呼、项目/个人简介与交友/合作诉求。");
   }
 
   const role = normalizeCardRole(input.role, "promote_app");
   const agentSource = normalizeAgentSource(input.agentSource, "lengchuang");
   const persona = (input.persona || "").trim().slice(0, 175) || "务实高效、直奔主题、重视交付与长期共赢";
+  const avatarUrl = sanitizeMediaUrl(input.avatarUrl);
+  const gallery = (input.gallery || [])
+    .map((u) => sanitizeMediaUrl(u))
+    .filter((u): u is string => Boolean(u))
+    .slice(0, 3);
   const tags = (input.tags || []).map((t) => String(t || "").trim()).filter(Boolean).slice(0, 8);
   const contactHint = (input.contactHint || "").trim().slice(0, 175) || null;
   const projectId = input.projectId?.trim() || null;
@@ -420,8 +506,8 @@ export async function savePlazaCard(
       .prepare(
         `UPDATE agent_plaza_cards
             SET project_id = ?, role = ?, agent_source = ?, title = ?, display_name = ?,
-                summary = ?, seeking = ?, offer = ?, persona = ?, tags_json = ?,
-                contact_hint = ?, enabled = ?, updated_at = ?
+                summary = ?, seeking = ?, offer = ?, persona = ?, avatar_url = ?, gallery_json = ?,
+                tags_json = ?, contact_hint = ?, enabled = ?, updated_at = ?
           WHERE id = ?`,
       )
       .bind(
@@ -434,6 +520,8 @@ export async function savePlazaCard(
         seeking,
         offer || "双方具体详谈",
         persona,
+        avatarUrl,
+        gallery.length ? JSON.stringify(gallery) : null,
         tags.length ? JSON.stringify(tags) : null,
         contactHint,
         enabled ? 1 : 0,
@@ -443,14 +531,7 @@ export async function savePlazaCard(
       .run();
 
     const updated = await db
-      .prepare(
-        `SELECT id, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
-                role, agent_source AS agentSource, title, display_name AS displayName,
-                summary, seeking, offer, persona, tags_json AS tagsJson, contact_hint AS contactHint,
-                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
-                created_at AS createdAt, updated_at AS updatedAt
-           FROM agent_plaza_cards WHERE id = ? LIMIT 1`,
-      )
+      .prepare(`SELECT ${CARD_SELECT_COLS} FROM agent_plaza_cards WHERE id = ? LIMIT 1`)
       .bind(existingId)
       .first<RawCardRow>();
     if (!updated) throw new ApiError(500, "更新名片失败。");
@@ -458,15 +539,17 @@ export async function savePlazaCard(
   }
 
   const id = crypto.randomUUID();
+  const shortCode = deriveShortCode(id);
   await db
     .prepare(
       `INSERT INTO agent_plaza_cards
-        (id, owner_id, account_id, project_id, role, agent_source, title, display_name,
-         summary, seeking, offer, persona, tags_json, contact_hint, is_demo, enabled, negotiation_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
+        (id, short_code, owner_id, account_id, project_id, role, agent_source, title, display_name,
+         summary, seeking, offer, persona, avatar_url, gallery_json, tags_json, contact_hint, is_demo, enabled, negotiation_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
     )
     .bind(
       id,
+      shortCode,
       viewer.ownerId,
       viewer.accountId,
       projectId,
@@ -478,6 +561,8 @@ export async function savePlazaCard(
       seeking,
       offer || "双方具体详谈",
       persona,
+      avatarUrl,
+      gallery.length ? JSON.stringify(gallery) : null,
       tags.length ? JSON.stringify(tags) : null,
       contactHint,
       enabled ? 1 : 0,
@@ -488,6 +573,7 @@ export async function savePlazaCard(
 
   return {
     id,
+    shortCode,
     ownerId: viewer.ownerId,
     accountId: viewer.accountId,
     projectId,
@@ -499,6 +585,8 @@ export async function savePlazaCard(
     seeking,
     offer: offer || "双方具体详谈",
     persona,
+    avatarUrl,
+    gallery,
     tags,
     hasContact: Boolean(contactHint),
     contactHint: contactHint || "",
@@ -599,25 +687,11 @@ export async function runDualAgentNegotiation(
 
   const [initRow, targetRow] = await Promise.all([
     db
-      .prepare(
-        `SELECT id, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
-                role, agent_source AS agentSource, title, display_name AS displayName,
-                summary, seeking, offer, persona, tags_json AS tagsJson, contact_hint AS contactHint,
-                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
-                created_at AS createdAt, updated_at AS updatedAt
-           FROM agent_plaza_cards WHERE id = ? LIMIT 1`,
-      )
+      .prepare(`SELECT ${CARD_SELECT_COLS} FROM agent_plaza_cards WHERE id = ? LIMIT 1`)
       .bind(params.initiatorCardId)
       .first<RawCardRow>(),
     db
-      .prepare(
-        `SELECT id, owner_id AS ownerId, account_id AS accountId, project_id AS projectId,
-                role, agent_source AS agentSource, title, display_name AS displayName,
-                summary, seeking, offer, persona, tags_json AS tagsJson, contact_hint AS contactHint,
-                is_demo AS isDemo, enabled, negotiation_count AS negotiationCount,
-                created_at AS createdAt, updated_at AS updatedAt
-           FROM agent_plaza_cards WHERE id = ? AND enabled = 1 LIMIT 1`,
-      )
+      .prepare(`SELECT ${CARD_SELECT_COLS} FROM agent_plaza_cards WHERE id = ? AND enabled = 1 LIMIT 1`)
       .bind(params.targetCardId)
       .first<RawCardRow>(),
   ]);
@@ -1153,4 +1227,281 @@ export async function setNegotiationApproval(
     },
     viewer,
   );
+}
+
+export async function findPlazaCardByCodeOrId(
+  db: PlatformDatabase,
+  viewer: { ownerId: string; accountId: string | null },
+  rawCode: string,
+): Promise<AgentPlazaCard | null> {
+  const cleaned = rawCode.trim();
+  if (!cleaned) return null;
+  const upper = cleaned.toUpperCase();
+  const normalized = upper.startsWith("AG-") ? upper : `AG-${upper.replace(/^AG[-_]?/i, "")}`;
+  const row = await db
+    .prepare(
+      `SELECT ${CARD_SELECT_COLS}
+         FROM agent_plaza_cards
+        WHERE enabled = 1 AND (id = ? OR UPPER(short_code) = ? OR UPPER(short_code) = ?)
+        LIMIT 1`,
+    )
+    .bind(cleaned, upper, normalized)
+    .first<RawCardRow>();
+  return row ? hydrateCard(row, viewer) : null;
+}
+
+export interface SummarizedUserProfile {
+  displayName: string;
+  title: string;
+  summary: string;
+  seeking: string;
+  offer: string;
+  persona: string;
+  tags: string[];
+  projectCount: number;
+}
+
+export async function summarizeProfileFromAllProjects(
+  db: PlatformDatabase,
+  viewer: { ownerId: string; accountId: string | null },
+): Promise<SummarizedUserProfile> {
+  const [projRes, memRes, accRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT p.title, p.app_kind AS appKind, p.updated_at AS updatedAt
+           FROM projects p
+           LEFT JOIN owners o ON o.id = p.owner_id
+          WHERE p.owner_id = ? OR (? IS NOT NULL AND o.account_id = ?)
+          ORDER BY p.updated_at DESC
+          LIMIT 30`,
+      )
+      .bind(viewer.ownerId, viewer.accountId, viewer.accountId)
+      .all<{ title: string; appKind: string | null; updatedAt: string }>()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT project_name AS projectName, title, LEFT(content, 200) AS snippet
+           FROM agent_memory_entries
+          WHERE owner_id = ? OR (? IS NOT NULL AND account_id = ?)
+          ORDER BY created_at DESC
+          LIMIT 15`,
+      )
+      .bind(viewer.ownerId, viewer.accountId, viewer.accountId)
+      .all<{ projectName: string; title: string; snippet: string }>()
+      .catch(() => ({ results: [] })),
+    viewer.accountId
+      ? db
+          .prepare("SELECT email, display_name AS displayName FROM accounts WHERE id = ? LIMIT 1")
+          .bind(viewer.accountId)
+          .first<{ email: string | null; displayName: string | null }>()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const projects = projRes.results;
+  const memories = memRes.results;
+  const baseName =
+    accRow?.displayName?.trim() ||
+    (accRow?.email ? accRow.email.split("@")[0] : "") ||
+    "棱创创作者";
+
+  if (projects.length === 0 && memories.length === 0) {
+    return {
+      displayName: `${baseName} · 个人 Agent`,
+      title: "AI 应用创作者 · 寻同频朋友与项目共创伙伴",
+      summary: "正在使用棱创 AI 探索 Web 应用、微信小程序与 AI 视频创作，关注高效落地与商业化验证。",
+      seeking: "认识同频的 AI 开发者、设计师、流量增长伙伴或一起交流产品灵感的创业朋友。",
+      offer: "可交流 AI 编程实战经验、互相测试新品，或一起快速落地 MVP 原型。",
+      persona: "真诚务实、有想法就快速试跑，聊得来先交朋友再看合作机会。",
+      tags: ["AI创作", "独立开发", "交友交流", "项目共创"],
+      projectCount: 0,
+    };
+  }
+
+  const { provider, model } = await pickNegotiationModel(db);
+  const projectLines = projects
+    .map((p, i) => `${i + 1}. 《${p.title}》（${p.appKind === "miniprogram" ? "微信小程序" : "Web 全栈"}）`)
+    .join("\n");
+  const memLines = memories
+    .map((m) => `- [${m.projectName || "项目"}] ${m.title}：${(m.snippet || "").replace(/\s+/g, " ")}`)
+    .join("\n");
+
+  const systemPrompt = `你是「棱创 AI Agent 广场」的个人画像提炼助手。请根据用户做过的全部项目列表和近期工作记忆，为其提炼一份立体、有吸引力的「个人整体介绍 + Agent 社交/合作名片」，严禁虚构不存在的营收数字。
+必须严格输出合法 JSON：
+{
+  "displayName": "简短有辨识度的 Agent 称呼（20字内）",
+  "title": "一句话定位标题（35字内，体现核心方向与想认识的人）",
+  "summary": "个人整体介绍（120~220字，概括其技术/产品方向、做过的代表性领域与个人特质）",
+  "seeking": "想结交的朋友或想找的合作对象（60~120字）",
+  "offer": "能为朋友或合作方提供的价值/经验/资源（60~120字）",
+  "persona": "Agent 替主人说话时的性格风格（40字内）",
+  "tags": ["标签1", "标签2", "标签3", "标签4", "标签5"]
+}`;
+
+  const userPrompt = `用户称呼参考：${baseName}
+全部项目（共 ${projects.length} 个）：
+${projectLines || "暂无"}
+
+近期跨 Agent 工作记忆：
+${memLines || "暂无"}
+
+请输出个人整体介绍 JSON。`;
+
+  try {
+    const res = await streamChatCompletion({
+      provider,
+      model,
+      reasoningEffort: "none",
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      signal: AbortSignal.timeout(45_000),
+    });
+    const parsed = extractJsonObject(res.content || "");
+    if (parsed) {
+      return {
+        displayName: String(parsed.displayName || `${baseName} · 个人 Agent`).trim().slice(0, 75),
+        title: String(parsed.title || `${baseName} · 多领域 AI 应用创作者，寻同频伙伴与共创`).trim().slice(0, 115),
+        summary: String(parsed.summary || "").trim().slice(0, 1000) || `已累计打造 ${projects.length} 个 AI 应用项目（涵盖 ${projects.slice(0, 4).map((p) => p.title).join("、")} 等方向）。`,
+        seeking: String(parsed.seeking || "认识同频的 AI 创作者、流量渠道合伙人及行业共创伙伴。").trim().slice(0, 600),
+        offer: String(parsed.offer || "可分享全栈 MVP 快速落地经验、提供定制协作与产品互测。").trim().slice(0, 600),
+        persona: String(parsed.persona || "真诚务实、思维活跃、重视落地与长期共赢").trim().slice(0, 160),
+        tags: Array.isArray(parsed.tags)
+          ? parsed.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 6)
+          : ["AI应用", "全栈创作", "交友共创"],
+        projectCount: projects.length,
+      };
+    }
+  } catch {
+    // Fallback to deterministic local summary if upstream is slow
+  }
+
+  const sampleTitles = projects.slice(0, 5).map((p) => `「${p.title}」`).join("、");
+  return {
+    displayName: `${baseName} · 个人 Agent`,
+    title: `累计创作 ${projects.length} 个 AI 应用 · 寻同频朋友与增长合作`,
+    summary: `我是活跃在棱创 AI 的多领域创作者，已累计打造 ${projects.length} 个实际应用项目，代表方向包括 ${sampleTitles} 等，擅长把想法快速变成可运行的 Web 应用与小程序。`,
+    seeking: "希望结交同样热爱 AI 产品与独立开发的朋友，也欢迎有流量渠道、行业客户或设计能力的伙伴交流共创。",
+    offer: "可分享快速做出可上线 MVP 的实战经验，开放已有应用合作分成、联名共创或互相测试推广。",
+    persona: "真诚直接、爱折腾新点子、先聊契合点再定轻试点。",
+    tags: ["AI创作者", "全栈应用", "交友交流", "项目共创"],
+    projectCount: projects.length,
+  };
+}
+
+export type AgentCruiseEvent =
+  | {
+      type: "cruise_start";
+      initiatorDisplayName: string;
+      targets: Array<{ id: string; shortCode: string; displayName: string; title: string; role: AgentCardRole; matchScore: number }>;
+    }
+  | {
+      type: "cruise_target_start";
+      index: number;
+      total: number;
+      target: { id: string; shortCode: string; displayName: string; title: string; role: AgentCardRole; matchScore: number };
+    }
+  | { type: "cruise_neg_event"; index: number; event: NegotiationStreamEvent }
+  | { type: "cruise_target_done"; index: number; item: AgentNegotiationRecord }
+  | { type: "cruise_target_error"; index: number; targetName: string; error: string }
+  | { type: "cruise_done"; items: AgentNegotiationRecord[] }
+  | { type: "error"; error: string };
+
+/**
+ * Controlled "放飞我的 Agent" (Auto-Cruise):
+ * Picks up to 3 highest-compatibility cards not recently negotiated with, runs live 3-round talks,
+ * and returns a structured report so the human only has to click Approve / Skip.
+ */
+export async function runAgentCruise(
+  db: PlatformDatabase,
+  viewer: { ownerId: string; accountId: string | null },
+  params: {
+    initiatorCardId: string;
+    count?: number;
+    focusTopic?: string;
+    onEvent?: (ev: AgentCruiseEvent) => void;
+  },
+): Promise<AgentNegotiationRecord[]> {
+  const maxTargets = Math.min(3, Math.max(1, Math.trunc(params.count ?? 3)));
+  const { cards, myCards } = await listPlazaCards(db, viewer, {
+    matchWithCardId: params.initiatorCardId,
+    limit: 50,
+  });
+  const initCard = myCards.find((c) => c.id === params.initiatorCardId);
+  if (!initCard) {
+    throw new ApiError(404, "请先选择一张属于你自己的公开 Agent 名片再放飞。");
+  }
+
+  // Exclude targets already negotiated with by this card in the past 7 days
+  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const recentRes = await db
+    .prepare(
+      `SELECT target_card_id AS targetCardId
+         FROM agent_negotiations
+        WHERE initiator_card_id = ? AND created_at >= ?`,
+    )
+    .bind(initCard.id, weekAgo)
+    .all<{ targetCardId: string }>()
+    .catch(() => ({ results: [] }));
+  const recentSet = new Set(recentRes.results.map((r) => r.targetCardId));
+
+  let candidates = cards.filter((c) => !c.isMine && c.id !== initCard.id && !recentSet.has(c.id));
+  if (candidates.length === 0) {
+    // Allow re-cruising top matches if user has already talked to everyone in the plaza
+    candidates = cards.filter((c) => !c.isMine && c.id !== initCard.id);
+  }
+  const picked = candidates.slice(0, maxTargets);
+  if (picked.length === 0) {
+    throw new ApiError(400, "广场暂无其他可勾搭的公开 Agent 名片。");
+  }
+
+  const targetSummaries = picked.map((t) => ({
+    id: t.id,
+    shortCode: t.shortCode,
+    displayName: t.displayName,
+    title: t.title,
+    role: t.role,
+    matchScore: t.matchScore ?? 75,
+  }));
+
+  params.onEvent?.({
+    type: "cruise_start",
+    initiatorDisplayName: initCard.displayName,
+    targets: targetSummaries,
+  });
+
+  const results: AgentNegotiationRecord[] = [];
+  for (let i = 0; i < picked.length; i++) {
+    const target = picked[i];
+    params.onEvent?.({
+      type: "cruise_target_start",
+      index: i,
+      total: picked.length,
+      target: targetSummaries[i],
+    });
+    try {
+      const record = await runDualAgentNegotiation(db, viewer, {
+        initiatorCardId: initCard.id,
+        targetCardId: target.id,
+        initiatedVia: initCard.agentSource,
+        focusTopic:
+          params.focusTopic?.trim() ||
+          (initCard.role === "make_friends" || target.role === "make_friends"
+            ? "主动打招呼交个朋友，聊聊各自在做的项目、兴趣方向和潜在合作可能"
+            : "Agent 主动放飞破冰，试探双方契合点、合作方式与最小试点方案"),
+        onEvent: (ev) => {
+          params.onEvent?.({ type: "cruise_neg_event", index: i, event: ev });
+        },
+      });
+      results.push(record);
+      params.onEvent?.({ type: "cruise_target_done", index: i, item: record });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "本次沟通超时或失败";
+      params.onEvent?.({ type: "cruise_target_error", index: i, targetName: target.displayName, error: msg });
+    }
+  }
+
+  params.onEvent?.({ type: "cruise_done", items: results });
+  return results;
 }

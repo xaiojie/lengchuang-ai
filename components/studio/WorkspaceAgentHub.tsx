@@ -29,6 +29,7 @@ import { api, errorText } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
 import type { AgentMcpTokenSummary, AgentMemoryEntry } from "@/lib/platform/agent-memory";
 import {
+  chunkSerializedFiles,
   isFileSystemAccessSupported,
   pickLocalDirectory,
   scanDirectoryHandle,
@@ -254,7 +255,9 @@ export function WorkspaceAgentHub({
   const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
   const [chatRawText, setChatRawText] = useState("");
   const [chatFileName, setChatFileName] = useState("");
+  const [chatFiles, setChatFiles] = useState<Array<{ name: string; text: string }>>([]);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState("");
   const [importError, setImportError] = useState("");
   const folderInputRef = useRef<HTMLInputElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
@@ -510,42 +513,113 @@ export function WorkspaceAgentHub({
   }
 
   async function handleChatFileUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      setImportError("对话记录文件请控制在 4MB 以内。");
-      return;
+    const fileList = Array.from(e.target.files || []);
+    if (fileList.length === 0) return;
+    setImportError("");
+    const picked: Array<{ name: string; text: string }> = [];
+    const skippedOversize: string[] = [];
+    for (const file of fileList.slice(0, 30)) {
+      if (file.size > 4 * 1024 * 1024) {
+        skippedOversize.push(file.name);
+        continue;
+      }
+      const text = await file.text();
+      if (text.trim()) picked.push({ name: file.name, text });
     }
-    const text = await file.text();
-    setChatFileName(file.name);
-    setChatRawText(text);
-    if (!importTitle.trim()) setImportTitle(file.name.replace(/\.[^.]+$/, ""));
+    if (picked.length === 1 && chatFiles.length === 0) {
+      setChatFileName(picked[0].name);
+      setChatRawText(picked[0].text);
+      if (!importTitle.trim()) setImportTitle(picked[0].name.replace(/\.[^.]+$/, ""));
+    } else if (picked.length > 0) {
+      setChatFiles((prev) => [...prev, ...picked].slice(0, 30));
+      if (!importTitle.trim()) setImportTitle(picked[0].name.replace(/\.[^.]+$/, ""));
+    }
+    if (skippedOversize.length > 0) {
+      setImportError(`已跳过 ${skippedOversize.length} 个超过 4MB 的对话文件。`);
+    }
     e.target.value = "";
   }
 
   async function handleSubmitWorkspaceImport() {
     if (importing) return;
     const title = importTitle.trim() || scannedFolderName || "外部导入项目";
-    if (scannedFiles.length === 0 && !chatRawText.trim()) {
+    const allChatEntries: Array<{ name: string; text: string }> = [
+      ...chatFiles,
+      ...(chatRawText.trim() ? [{ name: chatFileName || "粘贴对话.md", text: chatRawText.trim() }] : []),
+    ];
+    if (scannedFiles.length === 0 && allChatEntries.length === 0) {
       setImportError("请先选择一个本地项目文件夹，或导入一段 Codex / WorkBuddy 对话记录。");
       return;
     }
     setImporting(true);
     setImportError("");
+    setImportProgress("正在创建云端项目工作区…");
     try {
-      const serializedFiles = await serializeLocalFilesForUpload(scannedFiles);
-      const res = await api<{ projectId: string }>("/api/projects/import-workspace", {
+      // Split chat entries if total > 400KB so initial request never hits gateway 413
+      const inlineChats: Array<{ rawText: string; fileName?: string }> = [];
+      const deferredChats: Array<{ name: string; text: string }> = [];
+      let inlineBytes = 0;
+      for (const entry of allChatEntries) {
+        if (inlineBytes + entry.text.length <= 380_000 && inlineChats.length < 5) {
+          inlineChats.push({ rawText: entry.text, fileName: entry.name });
+          inlineBytes += entry.text.length;
+        } else {
+          deferredChats.push(entry);
+        }
+      }
+
+      // Step 1: Create project shell + inline chats (small, fast payload)
+      const res = await api<{ projectId: string; threadId: string }>("/api/projects/import-workspace", {
         title,
         sourceHint: importSource,
-        files: serializedFiles,
-        chatRawText: chatRawText.trim() || undefined,
-        chatFileName: chatFileName || undefined,
+        files: [],
+        expectedFileCount: scannedFiles.length,
+        chatItems: inlineChats.length > 0 ? inlineChats : undefined,
       });
+
+      const targetThreadId = res.threadId || res.projectId;
+
+      // Step 2: Upload any deferred large chat files individually
+      for (let i = 0; i < deferredChats.length; i++) {
+        const dc = deferredChats[i];
+        setImportProgress(`正在导入第 ${inlineChats.length + i + 1}/${allChatEntries.length} 份对话：${dc.name}…`);
+        await api("/api/agent-memory/import-chat", {
+          projectId: res.projectId,
+          threadId: targetThreadId,
+          rawText: dc.text,
+          fileName: dc.name,
+          sourceHint: importSource,
+        });
+      }
+
+      // Step 3: Chunk-upload all local folder files in gateway-safe batches (<= 16 files / <= 550KB)
+      if (scannedFiles.length > 0) {
+        setImportProgress(`正在读取本地 ${scannedFiles.length} 个源码文件…`);
+        const serializedFiles = await serializeLocalFilesForUpload(scannedFiles);
+        const batches = chunkSerializedFiles(serializedFiles, 16, 550_000);
+        let uploaded = 0;
+        for (let i = 0; i < batches.length; i++) {
+          const batch = batches[i];
+          const isLast = i === batches.length - 1;
+          setImportProgress(
+            `正在分批上传源码（${uploaded}/${serializedFiles.length} 个文件，第 ${i + 1}/${batches.length} 批）…`,
+          );
+          await api(`/api/sandbox/${encodeURIComponent(res.projectId)}/sync?thread=${encodeURIComponent(targetThreadId)}`, {
+            files: batch,
+            sourceLabel: scannedFolderName || title,
+            recordMemory: isLast,
+          });
+          uploaded += batch.length;
+        }
+      }
+
+      setImportProgress("导入完成，正在进入工作台…");
       onOpenProject(res.projectId);
     } catch (err) {
       setImportError(errorText(err));
     } finally {
       setImporting(false);
+      setImportProgress("");
     }
   }
 
@@ -1045,11 +1119,12 @@ export function WorkspaceAgentHub({
 
               <div className="ws-vid-section">
                 <div className="ws-vid-sec-head">
-                  <label className="ws-vid-sec-label">2. 导入 Codex / WorkBuddy 对话记录（可选）</label>
+                  <label className="ws-vid-sec-label">2. 批量导入 Codex / WorkBuddy 对话记录（可选，支持一次多选）</label>
                   <input
                     ref={chatInputRef}
                     type="file"
-                    accept=".jsonl,.json,.md,.txt"
+                    accept=".jsonl,.json,.md,.markdown,.txt"
+                    multiple
                     hidden
                     onChange={(e) => void handleChatFileUpload(e)}
                   />
@@ -1059,17 +1134,34 @@ export function WorkspaceAgentHub({
                     onClick={() => chatInputRef.current?.click()}
                   >
                     <Upload size={12} />
-                    上传 .jsonl / .json / .md
+                    批量选择 .jsonl / .json / .md
                   </button>
                 </div>
+                {chatFiles.length > 0 && (
+                  <div className="sbx-sync-files" style={{ marginBottom: 8 }}>
+                    {chatFiles.map((f, idx) => (
+                      <code key={`${f.name}-${idx}`}>
+                        {f.name}{" "}
+                        <button
+                          type="button"
+                          style={{ background: "none", border: 0, color: "inherit", cursor: "pointer", padding: 0 }}
+                          onClick={() => setChatFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          title="移除"
+                        >
+                          ×
+                        </button>
+                      </code>
+                    ))}
+                  </div>
+                )}
                 <textarea
                   className="ws-hub-textarea"
                   rows={5}
                   value={chatRawText}
                   onChange={(e) => setChatRawText(e.target.value)}
-                  placeholder="可直接上传 Codex 的 ~/.codex/sessions/*.jsonl、WorkBuddy 导出的 JSON/Markdown，或直接复制粘贴聊天内容…"
+                  placeholder="可直接批量上传 Codex 的 ~/.codex/sessions/*.jsonl、WorkBuddy 导出的 JSON/Markdown，或直接复制粘贴聊天内容…"
                 />
-                {chatFileName && <p className="ws-vid-model-desc">已载入对话文件：{chatFileName}</p>}
+                {chatFileName && chatFiles.length === 0 && <p className="ws-vid-model-desc">已载入对话文件：{chatFileName}</p>}
               </div>
 
               {importError && <p className="sbx-sync-err">{importError}</p>}
@@ -1077,13 +1169,13 @@ export function WorkspaceAgentHub({
               <button
                 type="button"
                 className="ws-vid-submit-btn"
-                disabled={importing || (scannedFiles.length === 0 && !chatRawText.trim())}
+                disabled={importing || (scannedFiles.length === 0 && chatFiles.length === 0 && !chatRawText.trim())}
                 onClick={() => void handleSubmitWorkspaceImport()}
               >
                 {importing ? (
                   <>
                     <LoaderCircle size={16} className="ws-spin" />
-                    正在上传源码与解析对话并创建工作区…
+                    {importProgress || "正在分批上传源码与解析对话…"}
                   </>
                 ) : (
                   <>

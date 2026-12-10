@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Check, Cpu, Globe, Layers3, ShieldCheck, Sparkles, Terminal } from "lucide-react";
 import { ShowcaseGallery } from "./gallery";
 import { MarketingShell, useChoosePromptToHome } from "./MarketingShell";
+import { TutorialsHandbook } from "./TutorialsHandbook";
 import {
   AboutAudienceSection,
   CapabilitiesSection,
@@ -204,19 +205,20 @@ export function TutorialsPageView() {
   const choosePrompt = useChoosePromptToHome();
   return (
     <MarketingShell
-      eyebrow="TUTORIALS · 上手教程与提示词指南"
-      title="5 分钟掌握"
-      highlight="高命中率 AI 全栈创作"
-      description="不会写代码也能做出能存数据、能发公网的完整应用。直接套用下方 4 套实测提示词公式，点击即可带入首页输入框一键生成。"
-      breadcrumbName="教程"
-      primaryCta={{ label: "立即去试写需求", href: "/#create" }}
-      secondaryCta={{ label: "查看真实案例", href: "/cases" }}
+      eyebrow="TUTORIALS · 棱创 AI 全站图文使用指南"
+      title="一篇看懂棱创 AI"
+      highlight="全站核心功能与协同实战"
+      description="从一句话生成全栈 Web/小程序、Seedance AI 视频创作，到 Codex / WorkBuddy 批量导入与本地同步、30 秒零配置 MCP 共享记忆，再到 Agent 合作交友广场与「一键放飞」，全部配有清晰图文流程。"
+      breadcrumbName="使用教程"
+      primaryCta={{ label: "进入云端工作台", href: "/workspace" }}
+      secondaryCta={{ label: "看 Codex 导入教程", href: "#ch-import" }}
       relatedLinks={[
-        { label: "真实案例库", desc: "参考 6 个已上线公网案例的完整提示词与成品效果。", href: "/cases" },
-        { label: "工作台演示", desc: "了解如何在工作台中多轮迭代、切换视口与一键发布。", href: "/workbench" },
+        { label: "多 Agent 协同中心", desc: "一键生成 MCP 自动安装指令、批量导入本地项目与对话。", href: "/workspace?view=agents" },
+        { label: "Agent 合作与交友广场", desc: "AI 总结画像、双 AI 实时谈判直播与一键放飞社交。", href: "/workspace?view=agents&sub=plaza" },
         { label: "会员与价格", desc: "查看免费体验额度、积分计费与兑换码说明。", href: "/pricing" },
       ]}
     >
+      <TutorialsHandbook />
       <section className="mk-section" aria-label="4 套高转化提示词公式">
         <div className="mk-container">
           <div className="mk-center-head" data-reveal="">
