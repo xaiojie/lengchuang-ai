@@ -231,7 +231,7 @@
 }
 .mk-nav-drop-panel {
   position: absolute;
-  top: calc(100% + 10px);
+  top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%) translateY(-4px);
   width: 380px;
@@ -247,6 +247,14 @@
   pointer-events: none;
   transition: opacity 150ms ease, transform 150ms ease;
   z-index: 60;
+}
+.mk-nav-drop-panel::before {
+  content: "";
+  position: absolute;
+  top: -16px;
+  left: 0;
+  right: 0;
+  height: 18px;
 }
 .mk-nav-dropdown.is-open .mk-nav-drop-panel {
   opacity: 1;

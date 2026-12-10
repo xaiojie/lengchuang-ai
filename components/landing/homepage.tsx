@@ -85,8 +85,31 @@ export function SiteHeader({
   const pathname = usePathname() || "/";
   const [open, setOpen] = useState(false);
   const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const header = useRef<HTMLElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
+
+  const openSolutionsMenu = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    setSolutionsOpen(true);
+  };
+
+  const scheduleCloseSolutionsMenu = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
+      setSolutionsOpen(false);
+      closeTimer.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    };
+  }, []);
   const accountLink = {
     next: hasDraft ? "/" : undefined,
     onSignedIn: hasDraft ? onSignedIn : undefined,
@@ -157,8 +180,8 @@ export function SiteHeader({
 
           <div
             className={`mk-nav-dropdown${solutionsOpen ? " is-open" : ""}`}
-            onMouseEnter={() => setSolutionsOpen(true)}
-            onMouseLeave={() => setSolutionsOpen(false)}
+            onMouseEnter={openSolutionsMenu}
+            onMouseLeave={scheduleCloseSolutionsMenu}
           >
             <button
               type="button"
