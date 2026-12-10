@@ -12,7 +12,6 @@ import {
   Rocket,
   RotateCcw,
   Smartphone,
-  Sparkles,
 } from "lucide-react";
 import { useState } from "react";
 import "./workbench-tour.css";
@@ -124,8 +123,9 @@ export function WorkbenchTour() {
       <div className="mk-container">
         <div className="mk-center-head" data-reveal="">
           <span className="mk-eyebrow">
-            <Sparkles size={13} aria-hidden="true" />
-            WEB WORKSPACE · 交互工作台
+            <span lang="en">WEB WORKSPACE</span>
+            <i aria-hidden="true">/</i>
+            <span>交互工作台</span>
           </span>
           <h2 id="wt-title" className="mk-heading">
             边聊边改，<span>所见即所得</span>

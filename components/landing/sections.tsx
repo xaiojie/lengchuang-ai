@@ -23,7 +23,6 @@ import {
   Network,
   Rocket,
   ShieldCheck,
-  Sparkles,
   Store,
   Terminal,
   Wallet,
@@ -93,9 +92,8 @@ const steps = [
 function Chapter({ code, title }: { code: string; title: string }) {
   return (
     <div className="mk-eyebrow" data-reveal="">
-      <Sparkles size={12} aria-hidden="true" />
       <span lang="en">{code}</span>
-      <i aria-hidden="true">·</i>
+      <i aria-hidden="true">/</i>
       <span>{title}</span>
     </div>
   );
@@ -336,7 +334,7 @@ const fallbackSubscriptions: PublicPricingPlan[] = [
 
 function planIconFor(tier: PublicPricingPlan["tier"]): LucideIcon {
   if (tier === "pro") return Wallet;
-  if (tier === "vip") return Sparkles;
+  if (tier === "vip") return Cpu;
   return Layers3;
 }
 

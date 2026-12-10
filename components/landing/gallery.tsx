@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ArrowUpRight, ExternalLink, Sparkles, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ExternalLink, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { withBasePath } from "@/lib/base-path";
 import { showcaseCases, type ShowcaseCase } from "./gallery-data";
@@ -97,9 +97,8 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
     <section id="cases" className="mk-cases" aria-labelledby="mk-cases-title">
       <div className="mk-container">
         <div className="mk-eyebrow mk-cases__eyebrow" data-reveal="">
-          <Sparkles size={12} aria-hidden="true" />
           <span lang="en">SHOWCASE</span>
-          <i aria-hidden="true">·</i>
+          <i aria-hidden="true">/</i>
           <span>真实可运行案例</span>
         </div>
         <div className="mk-cases__intro" data-reveal="">
@@ -197,7 +196,7 @@ export function ShowcaseGallery({ onChoose, disabled }: ShowcaseGalleryProps) {
                 <h3 id="mk-case-dialog-title">{selected.title}</h3>
                 <p id="mk-case-dialog-description">{selected.summary}</p>
                 <div className="mk-case-dialog__prompt">
-                  <span><Sparkles size={12} aria-hidden="true" /> 一句话需求示例</span>
+                  <span>一句话需求示例</span>
                   <blockquote>“{selected.prompt}”</blockquote>
                 </div>
                 {selected.previewUrl && (

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowRight, ArrowUpRight, Check, Cpu, Globe, Grid2X2, Layers3, ShieldCheck, Sparkles, Store, Terminal } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Cpu, Globe, Grid2X2, Layers3, ShieldCheck, Store, Terminal } from "lucide-react";
 import { withBasePath } from "@/lib/base-path";
 import { WorkspacePlaza } from "@/components/studio/WorkspacePlaza";
 import { ShowcaseGallery } from "./gallery";
@@ -135,8 +135,9 @@ export function WorkbenchPageView() {
         <div className="mk-container">
           <div className="mk-center-head" data-reveal="">
             <span className="mk-eyebrow">
-              <Sparkles size={12} aria-hidden="true" />
-              ARCHITECTURE · 沙箱底座
+              <span lang="en">ARCHITECTURE</span>
+              <i aria-hidden="true">/</i>
+              <span>沙箱底座</span>
             </span>
             <h2 className="mk-heading">
               为什么棱创工作台能产出<span>生产级应用</span>
@@ -365,8 +366,9 @@ export function AboutPageView() {
         <div className="mk-container">
           <div className="mk-center-head" data-reveal="">
             <span className="mk-eyebrow">
-              <Sparkles size={12} aria-hidden="true" />
-              VISION · 我们的坚持
+              <span lang="en">VISION</span>
+              <i aria-hidden="true">/</i>
+              <span>我们的坚持</span>
             </span>
             <h2 className="mk-heading">
               关于产品的<span>三个核心原则</span>

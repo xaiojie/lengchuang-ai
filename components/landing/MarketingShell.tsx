@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ArrowUpRight, ChevronRight, Sparkles } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ChevronRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useBrandTheme } from "@/lib/local-preference";
 import { withBasePath } from "@/lib/base-path";
@@ -84,7 +84,6 @@ export function MarketingShell({
               <span aria-current="page">{breadcrumbName}</span>
             </nav>
             <div className="mk-eyebrow">
-              <Sparkles size={12} aria-hidden="true" />
               <span>{eyebrow}</span>
             </div>
             <h1 className="mk-subhero-title">
@@ -110,7 +109,6 @@ export function MarketingShell({
             <div className="mk-container">
               <div className="mk-center-head" data-reveal="">
                 <span className="mk-eyebrow">
-                  <Sparkles size={12} aria-hidden="true" />
                   继续探索
                 </span>
                 <h2 className="mk-heading">

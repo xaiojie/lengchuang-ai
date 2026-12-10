@@ -12,7 +12,6 @@ import {
   Layers3,
   Network,
   Rocket,
-  Sparkles,
   Terminal,
 } from "lucide-react";
 import "./tutorials.css";
@@ -46,8 +45,8 @@ export function TutorialsHandbook() {
             ))}
             <div className="tut-toc-cta">
               <Link href="/workspace" className="tut-toc-btn">
-                <Sparkles size={13} />
                 立即打开云端工作台
+                <ArrowRight size={13} aria-hidden="true" />
               </Link>
             </div>
           </aside>

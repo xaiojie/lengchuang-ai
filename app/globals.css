@@ -1,68 +1,187 @@
-* { box-sizing: border-box; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Cross-document view transitions (progressive enhancement, respects reduced motion) */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}
+
 :root {
-  color-scheme: light;
-  --brand-indigo: #493bd6;
-  --brand-indigo-hover: #392bb5;
-  --brand-orchid: #754cc5;
-  --brand-mint: #65e5ce;
-  --brand-canvas: light-dark(#f5f7ff, #101327);
-  --brand-surface: light-dark(#fff, #1a2038);
-  --brand-tint: light-dark(#eef0fd, #242a46);
-  --brand-ink: light-dark(#171b36, #eff2ff);
-  --brand-muted: light-dark(#545f7a, #b6c0dc);
-  --brand-line: light-dark(#d9dfef, #37405d);
-  --brand-action: light-dark(var(--brand-indigo), #b7b2ff);
-  --brand-on-action: light-dark(#fff, #191436);
-  --brand-selected: light-dark(#6943ad, #d7baff);
-  --brand-selected-bg: light-dark(#efe9fc, #34284d);
-  --brand-success: light-dark(#08665d, #83ead3);
-  --brand-success-bg: light-dark(#dcf8f1, #173a37);
+  color-scheme: light dark;
+  interpolate-size: allow-keywords;
+
+  /* Tier 1: Editorial neutral & refined cobalt tokens (zero neon violet/cyan cast) */
+  --lc-paper-light: #fbfbf9;
+  --lc-paper-dark: #0b0c0e;
+  --lc-surface-light: #ffffff;
+  --lc-surface-dark: #131519;
+  --lc-tint-light: #f3f2ee;
+  --lc-tint-dark: #1a1d23;
+  --lc-ink-light: #111214;
+  --lc-ink-dark: #f2f3f5;
+  --lc-muted-light: #595e68;
+  --lc-muted-dark: #9ba1ae;
+  --lc-line-light: #e4e3dc;
+  --lc-line-dark: #262932;
+
+  /* Restrained single architectural brand accent (cobalt-ink) */
+  --brand-indigo: #1d4ed8;
+  --brand-indigo-hover: #1e40af;
+  --brand-orchid: #2563eb;
+  --brand-mint: #0e7a5f;
+
+  /* Tier 2: Semantic tokens with light-dark() + fallback */
+  --brand-canvas: var(--lc-paper-light);
+  --brand-surface: var(--lc-surface-light);
+  --brand-tint: var(--lc-tint-light);
+  --brand-ink: var(--lc-ink-light);
+  --brand-muted: var(--lc-muted-light);
+  --brand-line: var(--lc-line-light);
+  --brand-action: #1d4ed8;
+  --brand-on-action: #ffffff;
+  --brand-cta-bg: #111214;
+  --brand-cta-fg: #ffffff;
+  --brand-selected: #111214;
+  --brand-selected-bg: #ecebe5;
+  --brand-success: #0e7a5f;
+  --brand-success-bg: #e7f6f1;
+
+  --sb-track: transparent;
+  --sb-thumb: rgb(17 18 20 / 22%);
+  --sb-thumb-hover: rgb(17 18 20 / 42%);
+  --sb-thumb-active: rgb(17 18 20 / 62%);
+
+  @media (prefers-color-scheme: dark) {
+    --brand-canvas: var(--lc-paper-dark);
+    --brand-surface: var(--lc-surface-dark);
+    --brand-tint: var(--lc-tint-dark);
+    --brand-ink: var(--lc-ink-dark);
+    --brand-muted: var(--lc-muted-dark);
+    --brand-line: var(--lc-line-dark);
+    --brand-action: #6ea8fe;
+    --brand-on-action: #0b0c0e;
+    --brand-cta-bg: #f2f3f5;
+    --brand-cta-fg: #0b0c0e;
+    --brand-selected: #f2f3f5;
+    --brand-selected-bg: #222630;
+    --brand-success: #34d399;
+    --brand-success-bg: #112a24;
+    --sb-thumb: rgb(242 243 245 / 22%);
+    --sb-thumb-hover: rgb(242 243 245 / 40%);
+    --sb-thumb-active: rgb(242 243 245 / 58%);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --brand-canvas: light-dark(var(--lc-paper-light), var(--lc-paper-dark));
+    --brand-surface: light-dark(var(--lc-surface-light), var(--lc-surface-dark));
+    --brand-tint: light-dark(var(--lc-tint-light), var(--lc-tint-dark));
+    --brand-ink: light-dark(var(--lc-ink-light), var(--lc-ink-dark));
+    --brand-muted: light-dark(var(--lc-muted-light), var(--lc-muted-dark));
+    --brand-line: light-dark(var(--lc-line-light), var(--lc-line-dark));
+    --brand-action: light-dark(#1d4ed8, #6ea8fe);
+    --brand-on-action: light-dark(#ffffff, #0b0c0e);
+    --brand-cta-bg: light-dark(#111214, #f2f3f5);
+    --brand-cta-fg: light-dark(#ffffff, #0b0c0e);
+    --brand-selected: light-dark(#111214, #f2f3f5);
+    --brand-selected-bg: light-dark(#ecebe5, #222630);
+    --brand-success: light-dark(#0e7a5f, #34d399);
+    --brand-success-bg: light-dark(#e7f6f1, #112a24);
+    --sb-thumb: light-dark(rgb(17 18 20 / 22%), rgb(242 243 245 / 22%));
+    --sb-thumb-hover: light-dark(rgb(17 18 20 / 42%), rgb(242 243 245 / 40%));
+    --sb-thumb-active: light-dark(rgb(17 18 20 / 62%), rgb(242 243 245 / 58%));
+  }
+
+  /* Legacy aliases kept for workspace compatibility */
   --ink: var(--brand-ink);
   --muted: var(--brand-muted);
   --violet: var(--brand-action);
   --line: var(--brand-line);
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  color: var(--ink);
-  background: #fff;
+
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Noto Sans CJK SC",
+    sans-serif;
+  color: var(--brand-ink);
+  background: var(--brand-canvas);
+  accent-color: var(--brand-action);
   font-synthesis: none;
   -webkit-text-size-adjust: 100%;
 }
-body { margin: 0; line-height: 1.5; -webkit-font-smoothing: antialiased; }
-button, input, textarea { font: inherit; }
-button, a { -webkit-tap-highlight-color: transparent; }
-button { cursor: pointer; }
-button:disabled { cursor: default; }
-a { color: inherit; text-decoration: none; }
-img { max-width: 100%; }
-:focus-visible { outline: 3px solid var(--brand-selected); outline-offset: 4px; }
-::selection { background: #ded7ff; color: #27214d; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
-}
 
-
-/* === Custom Prism Scrollbars (Viewport + Modals + Inner Containers) === */
-:root {
-  --sb-track: transparent;
-  --sb-thumb: rgb(99 102 241 / 24%);
-  --sb-thumb-hover: rgb(99 102 241 / 52%);
-  --sb-thumb-active: rgb(79 70 229 / 76%);
+html[data-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
 }
 
 html[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
-  --sb-track: transparent;
-  --sb-thumb: rgb(148 163 214 / 26%);
-  --sb-thumb-hover: rgb(139 92 246 / 58%);
-  --sb-thumb-active: rgb(45 212 191 / 72%);
+}
+
+html[data-theme="light"] {
+  background: var(--lc-paper-light);
 }
 
 html[data-theme="dark"] {
-  background: #0d1122;
+  background: var(--lc-paper-dark);
 }
 
-/* Firefox thin scrollbar fallback */
+body {
+  margin: 0;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+img {
+  max-width: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand-action);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--brand-action) 20%, transparent);
+  color: var(--brand-ink);
+}
+
+/* Standard scrollbars (per Modern Web Guidance dark-mode & browser-ui-theming) */
 html,
 body,
 dialog,
@@ -76,58 +195,52 @@ pre,
   scrollbar-color: var(--sb-thumb) var(--sb-track);
 }
 
-/* Main viewport & general containers (Chrome / Edge / Safari) */
-::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
+/* Legacy WebKit scrollbar fallback ONLY when standard scrollbar-color is unsupported */
+@supports not (scrollbar-color: auto) {
+  html,
+  body,
+  dialog,
+  dialog *,
+  textarea,
+  pre,
+  .ws-pricing-sheet,
+  .mk-case-dialog,
+  .ws-dialog {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--sb-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--sb-thumb-hover);
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--sb-thumb-active);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 
-::-webkit-scrollbar-track {
-  background: var(--sb-track);
-}
-
-::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb);
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-  transition: background-color 180ms ease;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background-color: var(--sb-thumb-hover);
-}
-
-::-webkit-scrollbar-thumb:active {
-  background-color: var(--sb-thumb-active);
-}
-
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-/* Even slimmer floating pill scrollbar inside dialogs, modals & inputs */
-dialog::-webkit-scrollbar,
-dialog *::-webkit-scrollbar,
-textarea::-webkit-scrollbar,
-pre::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-dialog::-webkit-scrollbar-thumb,
-dialog *::-webkit-scrollbar-thumb,
-textarea::-webkit-scrollbar-thumb,
-pre::-webkit-scrollbar-thumb {
-  background-color: var(--sb-thumb);
-  border-radius: 999px;
-  border: 1.5px solid transparent;
-  background-clip: content-box;
-}
-
-dialog::-webkit-scrollbar-thumb:hover,
-dialog *::-webkit-scrollbar-thumb:hover,
-textarea::-webkit-scrollbar-thumb:hover,
-pre::-webkit-scrollbar-thumb:hover {
-  background-color: var(--sb-thumb-hover);
+/* Forced Colors Mode (Windows High Contrast) safe fallback */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
 }

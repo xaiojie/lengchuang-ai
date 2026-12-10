@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, Sparkles } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useBrandTheme } from "@/lib/local-preference";
 import { withBasePath } from "@/lib/base-path";
@@ -55,7 +55,6 @@ export function StandaloneAppShell({
         <header className="mk-standalone-banner">
           <div>
             <span className="mk-standalone-eyebrow">
-              <Sparkles size={12} aria-hidden="true" />
               {eyebrow}
             </span>
             <h1>{title}</h1>

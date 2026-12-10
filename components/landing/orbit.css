@@ -1,90 +1,23 @@
-/* Prism refraction backdrop & top scroll progress bar */
+/* Editorial architectural hairline backdrop & native CSS scroll progress bar */
 .mk-prism-bg {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
   pointer-events: none;
   z-index: 0;
 }
 
+/* Crisp understated architectural dot-and-hairline grid (zero neon aura blobs) */
 .mk-prism-grid {
   position: absolute;
-  inset: -12% -8% -8%;
+  inset: 0;
   background-image:
-    linear-gradient(to right, light-dark(rgb(79 70 229 / 6%), rgb(148 163 184 / 7%)) 1px, transparent 1px),
-    linear-gradient(to bottom, light-dark(rgb(79 70 229 / 6%), rgb(148 163 184 / 7%)) 1px, transparent 1px);
-  background-size: 64px 64px;
-  mask-image: radial-gradient(ellipse 76% 68% at 50% 34%, #000 18%, transparent 82%);
-  -webkit-mask-image: radial-gradient(ellipse 76% 68% at 50% 34%, #000 18%, transparent 82%);
-  transform: translate3d(0, calc(var(--hero-parallax, 0px) * 0.25), 0);
-  will-change: transform;
-}
-
-.mk-prism-beam {
-  position: absolute;
-  border-radius: 999px;
-  filter: blur(72px);
-  will-change: transform;
-}
-
-.mk-prism-beam--primary {
-  top: -18%;
-  left: 50%;
-  width: min(920px, 90vw);
-  height: 460px;
-  background: radial-gradient(
-    ellipse at center,
-    light-dark(rgb(99 102 241 / 20%), rgb(124 92 255 / 34%)) 0%,
-    light-dark(rgb(56 189 248 / 12%), rgb(45 212 191 / 14%)) 48%,
-    transparent 74%
-  );
-  transform: translate3d(-50%, calc(var(--hero-parallax, 0px) * 0.45), 0) rotate(-8deg);
-}
-
-.mk-prism-beam--cyan {
-  top: 10%;
-  right: -8%;
-  width: 520px;
-  height: 360px;
-  background: radial-gradient(
-    ellipse at center,
-    light-dark(rgb(14 165 233 / 16%), rgb(34 211 238 / 22%)) 0%,
-    transparent 72%
-  );
-  transform: translate3d(0, calc(var(--hero-parallax, 0px) * 0.65), 0) rotate(18deg);
-}
-
-.mk-prism-beam--violet {
-  top: 22%;
-  left: -10%;
-  width: 480px;
-  height: 340px;
-  background: radial-gradient(
-    ellipse at center,
-    light-dark(rgb(139 92 246 / 14%), rgb(139 92 246 / 24%)) 0%,
-    transparent 72%
-  );
-  transform: translate3d(0, calc(var(--hero-parallax, 0px) * 0.55), 0) rotate(-16deg);
-}
-
-/* Subtle diagonal prism light refraction shard */
-.mk-prism-facet {
-  position: absolute;
-  top: -24%;
-  left: 50%;
-  width: 1120px;
-  height: 540px;
-  transform: translate3d(-50%, calc(var(--hero-parallax, 0px) * 0.3), 0) skewX(-22deg);
-  background: linear-gradient(
-    105deg,
-    transparent 24%,
-    light-dark(rgb(99 102 241 / 6%), rgb(167 139 250 / 8%)) 42%,
-    light-dark(rgb(14 165 233 / 7%), rgb(45 212 191 / 9%)) 52%,
-    transparent 68%
-  );
-  mask-image: linear-gradient(to bottom, #000 35%, transparent 95%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent 95%);
-  will-change: transform;
+    linear-gradient(to right, color-mix(in oklab, var(--m-ink) 4.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklab, var(--m-ink) 4.5%, transparent) 1px, transparent 1px);
+  background-size: 56px 56px;
+  background-position: top center;
+  mask-image: radial-gradient(ellipse 72% 62% at 50% 24%, #000 0%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 24%, #000 0%, transparent 82%);
 }
 
 .mk-prism-vignette {
@@ -92,42 +25,45 @@
   inset: 0;
   background: linear-gradient(
     to bottom,
-    transparent 62%,
+    transparent 58%,
     var(--m-paper) 100%
   );
 }
 
-/* Top 2px prism scroll progress bar */
+/* Minimal 2px top scroll progress bar */
 .mk-scroll-progress {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
+  inset: 0 0 auto;
+  block-size: 2px;
   z-index: 60;
   pointer-events: none;
   background: transparent;
 }
 
 .mk-scroll-progress__bar {
-  height: 100%;
-  width: 100%;
+  block-size: 100%;
+  inline-size: 100%;
   transform-origin: 0 50%;
   transform: scaleX(var(--scroll-p, 0));
-  background: linear-gradient(90deg, #6366f1 0%, #8b5cf6 52%, #2dd4bf 100%);
-  will-change: transform;
+  background: var(--m-ink);
+  opacity: 0.72;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .mk-prism-grid,
-  .mk-prism-beam,
-  .mk-prism-facet {
-    transform: none !important;
-  }
-  .mk-prism-beam--primary {
-    transform: translateX(-50%) rotate(-8deg) !important;
-  }
-  .mk-prism-facet {
-    transform: translateX(-50%) skewX(-22deg) !important;
+/* Native CSS Scroll-Driven Animation (compositor-only, zero JS overhead) */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    @keyframes mk-reading-progress {
+      from {
+        transform: scaleX(0);
+      }
+      to {
+        transform: scaleX(1);
+      }
+    }
+
+    .mk-scroll-progress__bar {
+      animation: mk-reading-progress linear both;
+      animation-timeline: scroll(root block);
+    }
   }
 }

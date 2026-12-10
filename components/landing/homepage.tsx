@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { encodeShortUuid } from "@/lib/short-id";
 import { withBasePath } from "@/lib/base-path";
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, Menu, Moon, Sun, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -83,59 +83,166 @@ export function SiteHeader({
   toggleTheme: () => void;
 }) {
   const pathname = usePathname() || "/";
-  const [open, setOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [solutionsOpen, setSolutionsOpen] = useState(false);
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const header = useRef<HTMLElement>(null);
-  const menu = useRef<HTMLButtonElement>(null);
+  const [isWide, setIsWide] = useState(true);
+  const hoverPreview = useRef(false);
+  const headerRef = useRef<HTMLElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const solutionsWrapRef = useRef<HTMLDivElement>(null);
+  const solutionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const solutionsPanelRef = useRef<HTMLDivElement>(null);
 
-  const openSolutionsMenu = () => {
-    if (closeTimer.current) {
-      clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-    }
-    setSolutionsOpen(true);
-  };
+  const supportsPopover = () =>
+    typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
 
-  const scheduleCloseSolutionsMenu = () => {
-    if (closeTimer.current) clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => {
-      setSolutionsOpen(false);
-      closeTimer.current = null;
-    }, 180);
-  };
-
+  // Track narrow vs wide layout so Solutions is a top-layer popover on desktop and inline disclosure on mobile.
   useEffect(() => {
-    return () => {
-      if (closeTimer.current) clearTimeout(closeTimer.current);
+    const mq = window.matchMedia("(min-width: 901px)");
+    const syncLayout = () => {
+      const wide = mq.matches;
+      setIsWide(wide);
+      const panel = solutionsPanelRef.current;
+      if (!panel) return;
+      if (wide && supportsPopover()) {
+        panel.setAttribute("popover", "auto");
+        panel.hidden = false;
+      } else {
+        if (supportsPopover() && panel.matches(":popover-open")) {
+          try {
+            (panel as HTMLElement & { hidePopover?: () => void }).hidePopover?.();
+          } catch {}
+        }
+        panel.removeAttribute("popover");
+      }
+      hoverPreview.current = false;
+      setSolutionsOpen(false);
     };
+    syncLayout();
+    mq.addEventListener("change", syncLayout);
+    return () => mq.removeEventListener("change", syncLayout);
   }, []);
-  const accountLink = {
-    next: hasDraft ? "/" : undefined,
-    onSignedIn: hasDraft ? onSignedIn : undefined,
-    onOpen: () => {
-      setOpen(false);
-      setSolutionsOpen(false);
-    },
+
+  // Sync native popover toggle events + fallback positioning when CSS Anchor Positioning isn't supported
+  useEffect(() => {
+    const panel = solutionsPanelRef.current;
+    if (!panel) return;
+    const onToggle = (event: Event) => {
+      const toggleEvent = event as ToggleEvent;
+      const opening = toggleEvent.newState === "open";
+      setSolutionsOpen(opening);
+      if (!opening) {
+        hoverPreview.current = false;
+        return;
+      }
+      const trigger = solutionsTriggerRef.current;
+      const supportsAnchor =
+        typeof CSS !== "undefined" &&
+        typeof CSS.supports === "function" &&
+        CSS.supports("position-area", "block-end");
+      if (!supportsAnchor && trigger) {
+        const tRect = trigger.getBoundingClientRect();
+        const pRect = panel.getBoundingClientRect();
+        const top =
+          tRect.bottom + 8 + pRect.height > window.innerHeight
+            ? Math.max(8, tRect.top - pRect.height - 8)
+            : tRect.bottom + 8;
+        const left = Math.min(
+          Math.max(12, tRect.left + tRect.width / 2 - pRect.width / 2),
+          window.innerWidth - pRect.width - 12,
+        );
+        panel.style.top = `${top}px`;
+        panel.style.left = `${left}px`;
+      }
+    };
+    panel.addEventListener("toggle", onToggle);
+    return () => panel.removeEventListener("toggle", onToggle);
+  }, []);
+
+  const hideSolutions = useCallback(() => {
+    hoverPreview.current = false;
+    const panel = solutionsPanelRef.current;
+    if (panel && isWide && supportsPopover()) {
+      try {
+        if (panel.matches(":popover-open")) {
+          (panel as HTMLElement & { hidePopover?: () => void }).hidePopover?.();
+        }
+      } catch {}
+    }
+    setSolutionsOpen(false);
+  }, [isWide]);
+
+  const handleSolutionsPointerEnter = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!isWide || event.pointerType === "touch") return;
+    if (!window.matchMedia("(hover: hover)").matches) return;
+    const panel = solutionsPanelRef.current;
+    if (panel && supportsPopover()) {
+      if (!panel.matches(":popover-open")) {
+        hoverPreview.current = true;
+        try {
+          (panel as HTMLElement & { showPopover?: (opts?: { source?: HTMLElement }) => void }).showPopover?.({
+            source: solutionsTriggerRef.current ?? undefined,
+          });
+        } catch {
+          try {
+            (panel as HTMLElement & { showPopover?: () => void }).showPopover?.();
+          } catch {}
+        }
+      }
+    } else {
+      hoverPreview.current = true;
+      setSolutionsOpen(true);
+    }
   };
 
-  const isSolutionActive = solutionLinks.some(
-    (s) => s.href !== "/agent-plaza" && (pathname === s.href || pathname.startsWith(`${s.href}/`)),
-  );
+  const handleSolutionsPointerLeave = () => {
+    if (!isWide || !hoverPreview.current) return;
+    hideSolutions();
+  };
 
+  const handleSolutionsTriggerClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (!isWide) {
+      setSolutionsOpen((v) => !v);
+      return;
+    }
+    if (supportsPopover()) {
+      // If currently open only via hover preview, clicking pins it open instead of closing it (per navbar guide).
+      if (hoverPreview.current && solutionsPanelRef.current?.matches(":popover-open")) {
+        hoverPreview.current = false;
+        event.preventDefault();
+        return;
+      }
+      hoverPreview.current = false;
+      return;
+    }
+    event.preventDefault();
+    hoverPreview.current = false;
+    setSolutionsOpen((v) => !v);
+  };
+
+  const handleSolutionsBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (!isWide) return;
+    const next = event.relatedTarget as Node | null;
+    if (next && !solutionsWrapRef.current?.contains(next) && !solutionsPanelRef.current?.contains(next)) {
+      hideSolutions();
+    }
+  };
+
+  // Mobile nav Escape & outside dismiss (desktop popover handles Escape/light-dismiss natively)
   useEffect(() => {
-    if (!open && !solutionsOpen) return;
+    if (!mobileNavOpen && (isWide && supportsPopover())) return;
+    if (!mobileNavOpen && !solutionsOpen) return;
     const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !header.current?.contains(event.target)) {
-        setOpen(false);
-        setSolutionsOpen(false);
+      if (event.target instanceof Node && !headerRef.current?.contains(event.target)) {
+        setMobileNavOpen(false);
+        if (!supportsPopover() || !isWide) setSolutionsOpen(false);
       }
     };
     const dismissEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
-        setSolutionsOpen(false);
-        menu.current?.focus();
+        setMobileNavOpen(false);
+        if (!supportsPopover() || !isWide) setSolutionsOpen(false);
+        menuBtnRef.current?.focus();
       }
     };
     document.addEventListener("pointerdown", dismissOutside);
@@ -144,25 +251,38 @@ export function SiteHeader({
       document.removeEventListener("pointerdown", dismissOutside);
       document.removeEventListener("keydown", dismissEscape);
     };
-  }, [open, solutionsOpen]);
+  }, [mobileNavOpen, solutionsOpen, isWide]);
+
+  const accountLink = {
+    next: hasDraft ? "/" : undefined,
+    onSignedIn: hasDraft ? onSignedIn : undefined,
+    onOpen: () => {
+      setMobileNavOpen(false);
+      hideSolutions();
+    },
+  };
+
+  const isSolutionActive = solutionLinks.some(
+    (s) => s.href !== "/agent-plaza" && (pathname === s.href || pathname.startsWith(`${s.href}/`)),
+  );
 
   return (
-    <header className="mk-header" ref={header}>
-      <Link href="/pricing" className="mk-announcement mk-announcement-promo">
-        <span>限时特惠</span>
-        <strong>3折用 Claude Code</strong>
-        <i>直连旗舰编程模型，立即省 70%</i>
-        <ArrowRight size={14} />
+    <header className="mk-header" ref={headerRef}>
+      <Link href="/pricing" className="mk-announcement">
+        <span>限时 3 折</span>
+        <strong>Claude Code 旗舰编程模型直连</strong>
+        <i>立即省 70% · 透明按量计费</i>
+        <ArrowRight size={13} aria-hidden="true" />
       </Link>
       <div className="mk-navline">
         <Brand />
-        <nav id="lc-main-nav" data-open={open} aria-label="主导航">
+        <nav id="lc-main-nav" data-open={mobileNavOpen} aria-label="主导航">
           <Link
             href="/"
             aria-current={pathname === "/" ? "page" : undefined}
             onClick={() => {
-              setOpen(false);
-              setSolutionsOpen(false);
+              setMobileNavOpen(false);
+              hideSolutions();
             }}
           >
             首页
@@ -171,38 +291,48 @@ export function SiteHeader({
             href="/cases"
             aria-current={pathname === "/cases" || pathname.startsWith("/cases/") ? "page" : undefined}
             onClick={() => {
-              setOpen(false);
-              setSolutionsOpen(false);
+              setMobileNavOpen(false);
+              hideSolutions();
             }}
           >
             应用与案例
           </Link>
 
           <div
+            ref={solutionsWrapRef}
             className={`mk-nav-dropdown${solutionsOpen ? " is-open" : ""}`}
-            onMouseEnter={openSolutionsMenu}
-            onMouseLeave={scheduleCloseSolutionsMenu}
+            onPointerEnter={handleSolutionsPointerEnter}
+            onPointerLeave={handleSolutionsPointerLeave}
+            onBlur={handleSolutionsBlur}
           >
             <button
+              ref={solutionsTriggerRef}
               type="button"
               className="mk-nav-drop-trigger"
               aria-expanded={solutionsOpen}
+              aria-controls="lc-solutions-popover"
               aria-current={isSolutionActive ? "page" : undefined}
-              onClick={() => setSolutionsOpen((v) => !v)}
+              {...(isWide ? ({ popoverTarget: "lc-solutions-popover" } as Record<string, string>) : {})}
+              onClick={handleSolutionsTriggerClick}
             >
               解决方案
-              <ChevronDown size={14} className={solutionsOpen ? "is-rotated" : ""} />
+              <ChevronDown size={14} aria-hidden="true" className={solutionsOpen ? "is-rotated" : ""} />
             </button>
-            <div className="mk-nav-drop-panel" role="menu" aria-label="解决方案导航">
+            <div
+              ref={solutionsPanelRef}
+              id="lc-solutions-popover"
+              className="mk-nav-drop-panel"
+              aria-label="解决方案导航"
+              hidden={!isWide && !solutionsOpen}
+            >
               {solutionLinks.map((item) => (
                 <Link
                   key={item.href}
                   href={item.href}
-                  role="menuitem"
                   className="mk-nav-drop-item"
                   onClick={() => {
-                    setOpen(false);
-                    setSolutionsOpen(false);
+                    setMobileNavOpen(false);
+                    hideSolutions();
                   }}
                 >
                   <div className="mk-nav-drop-top">
@@ -223,8 +353,8 @@ export function SiteHeader({
                 href={href}
                 aria-current={active ? "page" : undefined}
                 onClick={() => {
-                  setOpen(false);
-                  setSolutionsOpen(false);
+                  setMobileNavOpen(false);
+                  hideSolutions();
                 }}
               >
                 {title}
@@ -239,11 +369,11 @@ export function SiteHeader({
             aria-label={dark ? "切换浅色模式" : "切换深色模式"}
             onClick={toggleTheme}
           >
-            {dark ? <Sun size={17} /> : <Moon size={17} />}
+            {dark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
           </button>
           {user ? (
             <Link href="/workspace" className="mk-join">
-              {user.membershipTier && <MembershipBadge tier={user.membershipTier} />} 我的工作台 <ArrowUpRight size={15} />
+              {user.membershipTier && <MembershipBadge tier={user.membershipTier} />} 我的工作台 <ArrowUpRight size={14} aria-hidden="true" />
             </Link>
           ) : (
             <>
@@ -251,20 +381,20 @@ export function SiteHeader({
                 登录
               </AccountLink>
               <AccountLink className="mk-join" mode="register" {...accountLink}>
-                注册 <ArrowUpRight size={14} />
+                开始使用 <ArrowUpRight size={14} aria-hidden="true" />
               </AccountLink>
             </>
           )}
           <button
             type="button"
             className="mk-menu"
-            onClick={() => setOpen(!open)}
-            ref={menu}
-            aria-expanded={open}
+            onClick={() => setMobileNavOpen(!mobileNavOpen)}
+            ref={menuBtnRef}
+            aria-expanded={mobileNavOpen}
             aria-controls="lc-main-nav"
-            aria-label={open ? "收起导航" : "打开导航"}
+            aria-label={mobileNavOpen ? "收起导航" : "打开导航"}
           >
-            {open ? <X size={20} /> : <Menu size={20} />}
+            {mobileNavOpen ? <X size={19} aria-hidden="true" /> : <Menu size={19} aria-hidden="true" />}
           </button>
         </div>
       </div>
@@ -459,23 +589,16 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
         <section className="mk-hero" aria-labelledby="lc-hero-title">
           <OrbitBackdrop />
           <div className="mk-hero-content">
-            <Link className="mk-edition mk-edition-promo" href="/pricing">
-              <b>限时特惠</b>
-              <strong>3折用 Claude Code</strong>
-              <span className="mk-edition-sub">打开浏览器即用全栈 AI 工作台</span>
-              <ArrowUpRight size={14} />
-            </Link>
-            <div className="mk-wordmark" aria-hidden="true">
-              <BrandMark className="mk-hero-mark" />
-              <strong>棱创<span>AI</span></strong>
-            </div>
+            <p className="mk-hero-kicker">
+              <span lang="en">PRISM STUDIO</span>
+              <i aria-hidden="true">/</i>
+              <span>全栈云端开发 · 视频创作 · 多 Agent 协同</span>
+            </p>
             <h1 id="lc-hero-title">
-              把想法，<em>做成网页。</em>
+              写下你的想法，<em>几分钟做成能跑的应用。</em>
             </h1>
             <p className="mk-lead">
-              全栈 Web 应用、微信小程序、Seedance AI 视频、多 Agent MCP 协同与双 AI 谈判广场一站打通。
-              <br />
-              不用配环境，打开浏览器用中文说清需求，几分钟交付能存数据、能发公网的完整作品。
+              无需配置本地环境或服务器。用中文描述页面与逻辑，在独立云沙箱中完成前后端编写、真浏览器实测与一键公网发布。
             </p>
             <div className="mk-prompt-area">
               <form
@@ -559,28 +682,28 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                     disabled={creating}
                     onClick={() => chooseExample(item.prompt, false)}
                   >
-                    <Sparkles size={12} aria-hidden="true" />
                     <span>{item.label}</span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
                 ))}
               </div>
               <div className="mk-hero-links">
                 <a href="#cases">
-                  找点灵感 <ArrowDown size={13} />
+                  浏览真实案例 <ArrowDown size={13} aria-hidden="true" />
                 </a>
-                <i />
+                <i aria-hidden="true" />
                 <Link href="/workspace" prefetch={false}>
-                  打开工作台 <ArrowUpRight size={13} />
+                  直接进入工作台 <ArrowUpRight size={13} aria-hidden="true" />
                 </Link>
               </div>
             </div>
           </div>
           <div className="mk-hero-baseline">
             <span>
-              <i /> 由棱创AI 全栈云沙箱驱动 · 写下想法即可实时运行与发布
+              独立 Docker 云沙箱 · SQLite 持久化 · 源码随时导出
             </span>
             <a href="#how">
-              向下探索 <ArrowDown size={14} />
+              向下了解工作流 <ArrowDown size={13} aria-hidden="true" />
             </a>
           </div>
         </section>
