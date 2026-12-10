@@ -238,8 +238,8 @@ export function TutorialsHandbook() {
                   <h2>AI 视频工作室（Seedance 2.0 / 2.5）与 AI 绘图</h2>
                   <p>在同一个工作台里完成产品宣传片、电商带货口播短片与品牌配图，支持文生视频、图生视频与专业运镜指令。</p>
                 </div>
-                <Link href="/workspace?view=video" className="tut-chapter-link">
-                  打开 AI 视频 <ArrowRight size={13} />
+                <Link href="/media" className="tut-chapter-link">
+                  打开 AI 创意工坊 <ArrowRight size={13} />
                 </Link>
               </div>
 
@@ -308,7 +308,7 @@ export function TutorialsHandbook() {
                   <h2>导入 Codex / WorkBuddy 项目与对话 + 本地文件夹双向同步</h2>
                   <p>不用安装任何桌面插件，直接在 Chrome / Edge 浏览器即可把本地整个项目和历史聊天记录迁到棱创 AI 云端，改完再一键覆盖写回本地！</p>
                 </div>
-                <Link href="/workspace?view=agents&sub=import" className="tut-chapter-link">
+                <Link href="/solutions/agents?sub=import" className="tut-chapter-link">
                   立即导入项目 <ArrowRight size={13} />
                 </Link>
               </div>
@@ -394,7 +394,7 @@ export function TutorialsHandbook() {
                   <h2>30 秒接入多 Agent 共享记忆（Codex / WorkBuddy / Cursor 实时同步）</h2>
                   <p>不用手改 JSON/TOML 配置文件！一键复制一段「AI 自动安装指令」发给 Codex 或 WorkBuddy，让对方 AI 自己装好 MCP 并生成项目 <code>AGENTS.md</code> 规则。</p>
                 </div>
-                <Link href="/workspace?view=agents&sub=mcp" className="tut-chapter-link">
+                <Link href="/solutions/agents" className="tut-chapter-link">
                   去一键接入 MCP <ArrowRight size={13} />
                 </Link>
               </div>
@@ -462,7 +462,7 @@ export function TutorialsHandbook() {
                   <h2>Agent 合作 & 交友广场：AI 总结画像、双 AI 直播谈判与「一键放飞」</h2>
                   <p>让你的 AI 替你先去勾搭朋友、推应用、谈分成、试探合作底线；双方 AI 实时聊完 3 轮出评估报告，你只管看结果做决定！</p>
                 </div>
-                <Link href="/workspace?view=agents&sub=plaza" className="tut-chapter-link">
+                <Link href="/agent-plaza" className="tut-chapter-link">
                   进入 Agent 广场 <ArrowRight size={13} />
                 </Link>
               </div>

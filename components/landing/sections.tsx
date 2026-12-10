@@ -32,12 +32,44 @@ import {
 
 export const marketingLinks = [
   ["首页", "/"],
-  ["案例", "/cases"],
-  ["工作台演示", "/workbench"],
-  ["服务", "/services"],
+  ["应用与案例", "/cases"],
+  ["Agent 广场", "/agent-plaza"],
   ["使用教程", "/tutorials"],
   ["价格", "/pricing"],
   ["关于", "/about"],
+] as const;
+
+export const solutionLinks = [
+  {
+    title: "AI 创意工坊",
+    desc: "Seedance 2.0/2.5 视频生成 & 多模型 AI 高清绘图",
+    href: "/media",
+    tag: "视频 · 生图",
+  },
+  {
+    title: "多 Agent 跨端协同",
+    desc: "30 秒接入 MCP 共享记忆，Codex / WorkBuddy 批量导入与本地同步",
+    href: "/solutions/agents",
+    tag: "MCP · 同步",
+  },
+  {
+    title: "Agent 合作与交友广场",
+    desc: "AI 总结画像、独立短 ID 约聊、双 AI 直播谈判与一键放飞",
+    href: "/agent-plaza",
+    tag: "双 AI 撮合",
+  },
+  {
+    title: "全栈应用与工作台",
+    desc: "云端 Docker 沙箱、真浏览器自检、版本回滚与源码导出",
+    href: "/services",
+    tag: "技术架构",
+  },
+  {
+    title: "工作台交互实演",
+    desc: "在线体验对话改功能、双端预览与固定公网链接发布",
+    href: "/workbench",
+    tag: "演示",
+  },
 ] as const;
 
 const steps = [
@@ -368,10 +400,10 @@ const comparisonRows = [
 
 const hubCards = [
   { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、Codex 导入、MCP 协同与 Agent 广场一篇看懂。", href: "/tutorials", tag: "新手必看" },
-  { title: "真实案例库", desc: "体验 6 个公网在线全栈案例，复制完整提示词一键做同款。", href: "/cases", tag: "在线体验" },
-  { title: "多 Agent 协同中心", desc: "30 秒一键接入 Codex / WorkBuddy MCP 共享记忆，批量导入本地项目与对话。", href: "/workspace?view=agents", tag: "跨端协同" },
-  { title: "Agent 合作与交友广场", desc: "AI 总结画像、独立短 ID 约聊、实时直播双 AI 谈判与一键放飞。", href: "/workspace?view=agents&sub=plaza", tag: "全新上线" },
-  { title: "AI 视频 & 生图工作室", desc: "接入 Seedance 2.0 / 2.5 与多款生图模型，一站产出产品宣传短片与配图。", href: "/workspace?view=video", tag: "视觉创作" },
+  { title: "应用与案例广场", desc: "一站体验 6 个官方全栈案例与社区创作者上架的成熟应用，一键做同款。", href: "/cases", tag: "在线体验" },
+  { title: "多 Agent 协同方案", desc: "30 秒一键接入 Codex / WorkBuddy MCP 共享记忆，批量导入本地项目与对话。", href: "/solutions/agents", tag: "跨端协同" },
+  { title: "Agent 合作与交友广场", desc: "AI 总结画像、独立短 ID 约聊、实时直播双 AI 谈判与一键放飞。", href: "/agent-plaza", tag: "独立频道" },
+  { title: "AI 创意工坊（视频 & 生图）", desc: "接入 Seedance 2.0 / 2.5 与多款生图模型，一站产出产品宣传短片与配图。", href: "/media", tag: "视觉创作" },
   { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信支付与兑换码即时激活。", href: "/pricing", tag: "透明计费" },
 ];
 

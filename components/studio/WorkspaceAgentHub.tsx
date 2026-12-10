@@ -211,14 +211,17 @@ http_headers = { Authorization = "Bearer ${tokenValue}" }`;
 export function WorkspaceAgentHub({
   onOpenProject,
   onRequireSignIn,
+  hidePlazaTab = false,
 }: {
   onOpenProject: (projectId: string) => void;
   onRequireSignIn?: () => void;
+  hidePlazaTab?: boolean;
 }) {
   const [tab, setTab] = useState<HubTab>(() => {
     if (typeof window !== "undefined") {
       const sub = new URLSearchParams(window.location.search).get("sub");
-      if (sub === "plaza" || sub === "import" || sub === "timeline" || sub === "mcp") return sub;
+      if (sub === "import" || sub === "timeline" || sub === "mcp") return sub;
+      if (sub === "plaza" && !hidePlazaTab) return "plaza";
     }
     return "mcp";
   });
@@ -691,16 +694,18 @@ export function WorkspaceAgentHub({
             <KeyRound size={14} />
             一键接入 AI
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "plaza"}
-            className={tab === "plaza" ? "is-active" : ""}
-            onClick={() => setTab("plaza")}
-          >
-            <Handshake size={14} />
-            Agent 合作广场
-          </button>
+          {!hidePlazaTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "plaza"}
+              className={tab === "plaza" ? "is-active" : ""}
+              onClick={() => setTab("plaza")}
+            >
+              <Handshake size={14} />
+              Agent 合作广场
+            </button>
+          )}
           <button
             type="button"
             role="tab"

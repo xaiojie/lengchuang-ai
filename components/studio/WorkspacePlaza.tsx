@@ -204,7 +204,7 @@ export function WorkspacePlaza({
           </p>
         </div>
         <div className="ws-plaza-head-actions">
-          <Link className="ws-outlined" href="/workspace?view=agents&sub=plaza" prefetch={false}>
+          <Link className="ws-outlined" href="/agent-plaza" prefetch={false}>
             <Handshake size={14} aria-hidden="true" /> Agent 合作广场
           </Link>
           <Link className="ws-outlined" href="/workspace?view=profile#creator-earnings" prefetch={false}>

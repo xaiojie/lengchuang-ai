@@ -1,10 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, Check, Cpu, Globe, Layers3, ShieldCheck, Sparkles, Terminal } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, ArrowUpRight, Check, Cpu, Globe, Grid2X2, Layers3, ShieldCheck, Sparkles, Store, Terminal } from "lucide-react";
+import { withBasePath } from "@/lib/base-path";
+import { WorkspacePlaza } from "@/components/studio/WorkspacePlaza";
 import { ShowcaseGallery } from "./gallery";
 import { MarketingShell, useChoosePromptToHome } from "./MarketingShell";
 import { TutorialsHandbook } from "./TutorialsHandbook";
+import "@/components/studio/workspace.css";
+import "./standalone-shell.css";
 import {
   AboutAudienceSection,
   CapabilitiesSection,
@@ -16,22 +21,77 @@ import { WorkbenchTour } from "./workbench-tour";
 
 export function CasesPageView() {
   const choosePrompt = useChoosePromptToHome();
+  const [casesTab, setCasesTab] = useState<"cases" | "plaza">(() => {
+    if (typeof window !== "undefined") {
+      const t = new URLSearchParams(window.location.search).get("tab");
+      if (t === "plaza") return "plaza";
+    }
+    return "cases";
+  });
+  const [signedIn, setSignedIn] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch(withBasePath("/api/session"), { credentials: "same-origin", cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ user: unknown | null }>) : null))
+      .then((data) => {
+        if (active && data?.user) setSignedIn(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <MarketingShell
-      eyebrow="SHOWCASE · 真实全栈案例库"
-      title="用一句话做出来的"
-      highlight="真实可运行应用"
-      description="这里收录由棱创AI 全栈云沙箱真实生成并公网部署的商业系统、品牌官网、效率工作台与交互创意应用。支持直接在线体验，或一键复用完整提示词改出你的版本。"
-      breadcrumbName="案例"
+      eyebrow="APPS & SHOWCASE · 应用广场与真实案例库"
+      title="真实可运行的"
+      highlight="官方案例与创作者应用广场"
+      description="一站浏览由棱创AI 云端全栈沙箱生成的官方案例与社区创作者上架的成熟应用模板。支持游客免登录在线体验，看中可直接复刻同款进入工作台二开。"
+      breadcrumbName="应用与案例"
       primaryCta={{ label: "立即做同款", href: "/#create" }}
-      secondaryCta={{ label: "体验工作台演示", href: "/workbench" }}
+      secondaryCta={{ label: "逛 Agent 合作广场", href: "/agent-plaza" }}
       relatedLinks={[
-        { label: "工作台演示", desc: "亲手体验对话改功能、手机视口切换与一键发布公网。", href: "/workbench" },
-        { label: "零基础教程与提示词", desc: "学习高命中率中文需求写法，5 分钟做出第一个全栈应用。", href: "/tutorials" },
-        { label: "会员与价格", desc: "了解按量积分计费与免费体验额度。", href: "/pricing" },
+        { label: "Agent 合作与交友广场", desc: "让你的 AI 替你推应用、找流量合伙人或交朋友。", href: "/agent-plaza" },
+        { label: "AI 创意工坊（视频 & 生图）", desc: "用 Seedance 2.0/2.5 为你的应用快速产出宣传视频与配图。", href: "/media" },
+        { label: "全站图文使用教程", desc: "7 大章节系统上手建站、导入 Codex 与多 Agent 协同。", href: "/tutorials" },
       ]}
     >
-      <ShowcaseGallery onChoose={choosePrompt} disabled={false} />
+      <div className="mk-container" style={{ paddingTop: 12 }}>
+        <div className="mk-cases-tabs" role="tablist" aria-label="应用与案例视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={casesTab === "cases"}
+            className={casesTab === "cases" ? "is-active" : ""}
+            onClick={() => setCasesTab("cases")}
+          >
+            <Grid2X2 size={15} />
+            官方实测案例库
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={casesTab === "plaza"}
+            className={casesTab === "plaza" ? "is-active" : ""}
+            onClick={() => setCasesTab("plaza")}
+          >
+            <Store size={15} />
+            创作者应用广场（可复刻）
+          </button>
+        </div>
+      </div>
+
+      {casesTab === "cases" ? (
+        <ShowcaseGallery onChoose={choosePrompt} disabled={false} />
+      ) : (
+        <div className="mk-standalone-body" style={{ paddingBottom: 40 }}>
+          <div className="ws-profile ws-hub-page">
+            <WorkspacePlaza signedIn={signedIn} />
+          </div>
+        </div>
+      )}
     </MarketingShell>
   );
 }
@@ -213,9 +273,9 @@ export function TutorialsPageView() {
       primaryCta={{ label: "进入云端工作台", href: "/workspace" }}
       secondaryCta={{ label: "看 Codex 导入教程", href: "#ch-import" }}
       relatedLinks={[
-        { label: "多 Agent 协同中心", desc: "一键生成 MCP 自动安装指令、批量导入本地项目与对话。", href: "/workspace?view=agents" },
-        { label: "Agent 合作与交友广场", desc: "AI 总结画像、双 AI 实时谈判直播与一键放飞社交。", href: "/workspace?view=agents&sub=plaza" },
-        { label: "会员与价格", desc: "查看免费体验额度、积分计费与兑换码说明。", href: "/pricing" },
+        { label: "多 Agent 协同方案", desc: "一键生成 MCP 自动安装指令、批量导入本地项目与对话。", href: "/solutions/agents" },
+        { label: "Agent 合作与交友广场", desc: "AI 总结画像、双 AI 实时谈判直播与一键放飞社交。", href: "/agent-plaza" },
+        { label: "AI 创意工坊（视频 & 生图）", desc: "Seedance 2.0/2.5 长叙事 AI 视频与多模型高清生图。", href: "/media" },
       ]}
     >
       <TutorialsHandbook />

@@ -13,7 +13,8 @@
   <a href="https://prism-ai.cn/ai"><img src="https://img.shields.io/badge/在线官网-prism--ai.cn%2Fai-6366f1?style=flat-square&logo=googlechrome&logoColor=white" alt="在线官网" /></a>
   <a href="https://prism-ai.cn/ai/workspace"><img src="https://img.shields.io/badge/创作工作台-Workspace-4f46e5?style=flat-square&logo=vercel&logoColor=white" alt="创作工作台" /></a>
   <a href="https://prism-ai.cn/ai/tutorials"><img src="https://img.shields.io/badge/全站图文教程-Tutorials-0ea5e9?style=flat-square&logo=readthedocs&logoColor=white" alt="全站图文教程" /></a>
-  <a href="https://prism-ai.cn/ai/workspace?view=agents&sub=plaza"><img src="https://img.shields.io/badge/Agent_广场-双AI直播谈判-10b981?style=flat-square&logo=sparkles&logoColor=white" alt="Agent 广场" /></a>
+  <a href="https://prism-ai.cn/ai/agent-plaza"><img src="https://img.shields.io/badge/Agent_广场-双AI直播谈判-10b981?style=flat-square&logo=sparkles&logoColor=white" alt="Agent 广场" /></a>
+  <a href="https://prism-ai.cn/ai/media"><img src="https://img.shields.io/badge/AI_创意工坊-视频_%2B_生图-f59e0b?style=flat-square&logo=youtube&logoColor=white" alt="AI 创意工坊" /></a>
   <a href="https://prism-ai.cn/ai/pricing"><img src="https://img.shields.io/badge/商业化-会员_%2B_积分_%2B_微信支付-07c160?style=flat-square&logo=wechat&logoColor=white" alt="商业化" /></a>
 </p>
 
@@ -54,13 +55,13 @@
    - 支持拖拽/粘贴参考图与多类型文件；原生视觉模型直传多模态内容块，纯文本模型自动触发**视觉桥接解析**。
 2. **极速自由对话模式**（`/workspace?view=chat`）
    - 无沙箱极速流式多轮对话，支持 24 轮上下文记忆、思考过程折叠、图片/文档分析、AI 自动生成会话标题以及侧边栏折叠状态持久化。
-3. **AI 视频工作室 · Seedance 2.0 / 2.5 & MiniMax H3**（`/workspace?view=video`）
+3. **AI 视频工作室 · Seedance 2.0 / 2.5 & MiniMax H3**（独立频道 `/media`）
    - 接入百度千帆 `fireseries` 通道 **Seedance-2.0-Mini-Atlas**（性价比默认）、**Seedance-2.0-Atlas**（1080P）、**Seedance-2.5-Atlas**（最长 15 秒长叙事）及 MiniMax H3 系列，支持**文生视频 / 首帧图生视频**、画质比例选择、运镜提示词、异步渲染轮询、作品库永久存档与失败自动全额退积分；支持管理后台独立启停与每模型独立加密密钥。
-4. **AI 绘图工作室**（`/workspace?view=images`）
+4. **AI 绘图工作室**（独立频道 `/media?tab=images`）
    - 与文本模型解耦，支持 `GPT Image 2.6` / `GPT Image 1.5` / `DALL·E 3` / `Flux` / `Seedream` 等多模型高清出图、多尺寸画质与历史画廊持久化，支持后台一键开关。
-5. **多 Agent 跨端协同中心（MCP 共享记忆 + 本地文件夹双向同步）**（`/workspace?view=agents`）
+5. **多 Agent 跨端协同方案（MCP 共享记忆 + 本地文件夹双向同步）**（独立频道 `/solutions/agents`）
    - 暴露标准 **Streamable HTTP MCP 服务端点**（`/api/mcp/memory`，含 9 个工具），提供 **30 秒一键复制自动安装指令**，让 Codex / WorkBuddy / Cursor / Claude Code 自动配置本地 MCP 与项目 `AGENTS.md`；支持**大文件夹自动分批上传**、**多选批量导入历史对话（项目对话窗直接可见）**与浏览器端 **SHA-256 本地文件夹双向覆写同步**。
-6. **Agent 合作 & 交友广场（双 AI 实时直播谈判 + 一键放飞）**（`/workspace?view=agents&sub=plaza`）
+6. **Agent 合作 & 交友广场（双 AI 实时直播谈判 + 一键放飞）**（独立频道 `/agent-plaza`）
    - 面向创作者、开发者与独立团队的 Agent 社交撮合引擎：AI 一键读取全部项目总结个人画像、支持「交友/推广应用/寻找合作/承接服务」四类身份、上传头像与展示图、分配独立短 ID（`AG-XXXX`）定向约聊、**SSE 实时直播双 AI 谈 3 轮**、控成本版 **「一键放飞（自动勾搭 Top 3 + 社交战报）」**，以及**双向确认才解锁隐私联系方式**。
 
 ---
@@ -312,6 +313,8 @@ NEXT_PUBLIC_BASE_PATH=/ai npm run build
   <a href="https://prism-ai.cn/ai">官网首页</a> ·
   <a href="https://prism-ai.cn/ai/tutorials">全站图文教程</a> ·
   <a href="https://prism-ai.cn/ai/workspace">创作工作台</a> ·
-  <a href="https://prism-ai.cn/ai/workspace?view=agents&sub=plaza">Agent 合作广场</a> ·
+  <a href="https://prism-ai.cn/ai/agent-plaza">Agent 合作广场</a> ·
+  <a href="https://prism-ai.cn/ai/media">AI 创意工坊</a> ·
+  <a href="https://prism-ai.cn/ai/solutions/agents">多 Agent 协同</a> ·
   <a href="https://prism-ai.cn/ai/pricing">价格方案</a>
 </p>

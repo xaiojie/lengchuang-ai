@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { encodeShortUuid } from "@/lib/short-id";
 import { withBasePath } from "@/lib/base-path";
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChevronDown, LoaderCircle, Menu, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -34,7 +34,7 @@ import { ShowcaseGallery } from "./gallery";
 import { OrbitBackdrop, ReadingRail } from "./orbit";
 import { WorkbenchTour } from "./workbench-tour";
 import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
-import { HowItWorks, MarketingDetails, marketingLinks } from "./sections";
+import { HowItWorks, MarketingDetails, marketingLinks, solutionLinks } from "./sections";
 
 type SessionUser = { email: string; membershipTier?: MembershipTier };
 type Session = { user: SessionUser | null };
@@ -84,22 +84,34 @@ export function SiteHeader({
 }) {
   const pathname = usePathname() || "/";
   const [open, setOpen] = useState(false);
+  const [solutionsOpen, setSolutionsOpen] = useState(false);
   const header = useRef<HTMLElement>(null);
   const menu = useRef<HTMLButtonElement>(null);
   const accountLink = {
     next: hasDraft ? "/" : undefined,
     onSignedIn: hasDraft ? onSignedIn : undefined,
-    onOpen: () => setOpen(false),
+    onOpen: () => {
+      setOpen(false);
+      setSolutionsOpen(false);
+    },
   };
 
+  const isSolutionActive = solutionLinks.some(
+    (s) => s.href !== "/agent-plaza" && (pathname === s.href || pathname.startsWith(`${s.href}/`)),
+  );
+
   useEffect(() => {
-    if (!open) return;
+    if (!open && !solutionsOpen) return;
     const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !header.current?.contains(event.target)) setOpen(false);
+      if (event.target instanceof Node && !header.current?.contains(event.target)) {
+        setOpen(false);
+        setSolutionsOpen(false);
+      }
     };
     const dismissEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setOpen(false);
+        setSolutionsOpen(false);
         menu.current?.focus();
       }
     };
@@ -109,7 +121,7 @@ export function SiteHeader({
       document.removeEventListener("pointerdown", dismissOutside);
       document.removeEventListener("keydown", dismissEscape);
     };
-  }, [open]);
+  }, [open, solutionsOpen]);
 
   return (
     <header className="mk-header" ref={header}>
@@ -122,14 +134,75 @@ export function SiteHeader({
       <div className="mk-navline">
         <Brand />
         <nav id="lc-main-nav" data-open={open} aria-label="主导航">
-          {marketingLinks.map(([title, href]) => {
-            const active = href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+          <Link
+            href="/"
+            aria-current={pathname === "/" ? "page" : undefined}
+            onClick={() => {
+              setOpen(false);
+              setSolutionsOpen(false);
+            }}
+          >
+            首页
+          </Link>
+          <Link
+            href="/cases"
+            aria-current={pathname === "/cases" || pathname.startsWith("/cases/") ? "page" : undefined}
+            onClick={() => {
+              setOpen(false);
+              setSolutionsOpen(false);
+            }}
+          >
+            应用与案例
+          </Link>
+
+          <div
+            className={`mk-nav-dropdown${solutionsOpen ? " is-open" : ""}`}
+            onMouseEnter={() => setSolutionsOpen(true)}
+            onMouseLeave={() => setSolutionsOpen(false)}
+          >
+            <button
+              type="button"
+              className="mk-nav-drop-trigger"
+              aria-expanded={solutionsOpen}
+              aria-current={isSolutionActive ? "page" : undefined}
+              onClick={() => setSolutionsOpen((v) => !v)}
+            >
+              解决方案
+              <ChevronDown size={14} className={solutionsOpen ? "is-rotated" : ""} />
+            </button>
+            <div className="mk-nav-drop-panel" role="menu" aria-label="解决方案导航">
+              {solutionLinks.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  role="menuitem"
+                  className="mk-nav-drop-item"
+                  onClick={() => {
+                    setOpen(false);
+                    setSolutionsOpen(false);
+                  }}
+                >
+                  <div className="mk-nav-drop-top">
+                    <strong>{item.title}</strong>
+                    <span>{item.tag}</span>
+                  </div>
+                  <p>{item.desc}</p>
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          {marketingLinks.slice(2).map(([title, href]) => {
+            const active = pathname === href || pathname.startsWith(`${href}/`);
             return (
               <Link
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setOpen(false);
+                  setSolutionsOpen(false);
+                }}
               >
                 {title}
               </Link>

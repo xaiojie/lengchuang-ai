@@ -326,33 +326,17 @@ export function Sidebar({
           </button>
         </div>
         <nav className="ws-nav">
-          <Link href="/workspace?view=plaza" prefetch={false} title="应用广场" aria-current={activeView === "plaza" ? "page" : undefined} onClick={() => onOpen(false)}>
-            <Store /> <span>应用广场</span>
-          </Link>
-          <Link href="/workspace?view=cases" prefetch={false} title="案例库" aria-current={activeView === "cases" ? "page" : undefined} onClick={() => onOpen(false)}>
-            <Grid2X2 /> <span>案例库</span>
-          </Link>
           <Link href="/workspace" prefetch={false} title="新建应用" aria-current={activeView === "new" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Plus /> <span>新建应用</span>
           </Link>
           <Link href="/workspace?view=chat" prefetch={false} title="自由对话" aria-current={activeView === "chat" && !activeChatId ? "page" : undefined} onClick={() => onOpen(false)}>
             <MessageSquare /> <span>自由对话</span>
           </Link>
-          {showImageStudio && (
-            <Link href="/workspace?view=images" prefetch={false} title="AI 生图" aria-current={activeView === "images" ? "page" : undefined} onClick={() => onOpen(false)}>
-              <ImageIcon /> <span>AI 生图</span>
-            </Link>
-          )}
-          {showVideoStudio && (
-            <Link href="/workspace?view=videos" prefetch={false} title="AI 视频" aria-current={activeView === "videos" ? "page" : undefined} onClick={() => onOpen(false)}>
-              <Film /> <span>AI 视频</span>
-            </Link>
-          )}
-          <Link href="/workspace?view=agents" prefetch={false} title="多 Agent 协同" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
-            <Network /> <span>多 Agent 协同</span>
-          </Link>
           <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
+          </Link>
+          <Link href="/workspace?view=agents&sub=import" prefetch={false} title="导入本地 / Codex 项目与 MCP 协同" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Network /> <span>导入 / MCP 协同</span>
           </Link>
         </nav>
         <div className="ws-recent">
@@ -657,6 +641,20 @@ export function Sidebar({
               <Link href="/workspace?view=billing&tab=plans" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
                 <Wallet />
                 会员方案
+              </Link>
+              <Link href="/agent-plaza" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
+                <Store />
+                Agent 合作与交友广场
+              </Link>
+              {(showVideoStudio || showImageStudio) && (
+                <Link href="/media" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
+                  <Film />
+                  AI 创意工坊（视频 / 生图）
+                </Link>
+              )}
+              <Link href="/cases" prefetch={false} onClick={() => { setAccountReturn(null); onOpen(false); }}>
+                <Grid2X2 />
+                应用与案例广场
               </Link>
               <Link href="/" prefetch={false}>
                 <Globe />
