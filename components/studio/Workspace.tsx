@@ -150,6 +150,7 @@ export function Workspace({
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
     [name, setName] = useState(""),
+    [avatarUrl, setAvatarUrl] = useState<string | null>(null),
     [projects, setProjects] = useState<ProjectSummary[]>([]),
     [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]),
     [chatModelsById, setChatModelsById] = useState<Record<string, { provider: string; model: string; reasoningEffort: string | null }>>({}),
@@ -577,9 +578,12 @@ export function Workspace({
             if (!cancelled) setVideoStudioState({ loaded: true, enabled: false });
           });
         if (session.user) {
-          void api<{ account: { displayName: string | null } | null }>("/api/account/model")
+          void api<{ account: { displayName: string | null; avatarUrl?: string | null } | null }>("/api/account/model")
             .then((x) => {
-              if (!cancelled) setName(x.account?.displayName || "");
+              if (!cancelled) {
+                setName(x.account?.displayName || "");
+                setAvatarUrl(x.account?.avatarUrl || null);
+              }
             })
             .catch(() => {});
         }
@@ -1256,6 +1260,7 @@ export function Workspace({
         user={user}
         membershipTier={user?.membershipTier ?? null}
         name={name}
+        avatarUrl={avatarUrl}
         appearance={appearance}
         onAppearance={manageAppearance}
         open={drawer}
@@ -1289,7 +1294,7 @@ export function Workspace({
             </div>
           </section>
         ) : !projectId && view === "profile" ? (
-          <ProfilePage onName={setName} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => router.push("/workspace?view=billing&tab=plans")} />
+          <ProfilePage onName={setName} onAvatar={setAvatarUrl} projects={displayProjects} initialProvider={keyProvider} onOpenPricing={() => router.push("/workspace?view=billing&tab=plans")} />
         ) : !projectId && view === "billing" ? (
           <WorkspaceBilling
             initialTab={billingTab}

@@ -1,7 +1,55 @@
+import nodeCrypto from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { PlatformDatabase } from "@/db";
 import { isLaunchProvider, isProvider, type Provider } from "@/lib/models";
 import { ApiError } from "./http";
 import { requestTokenHash } from "./sessions";
+
+const AVATAR_DATA_ROOT = process.env.LC_SANDBOX_DATA_DIR
+  ? resolve(process.env.LC_SANDBOX_DATA_DIR)
+  : process.cwd();
+const ACCOUNT_AVATARS_DIR = join(AVATAR_DATA_ROOT, ".account-avatars");
+
+export function saveAccountAvatarFile(buffer: Buffer, mimeType: string): { fileName: string; avatarUrl: string } {
+  if (buffer.byteLength === 0 || buffer.byteLength > 3 * 1024 * 1024) {
+    throw new ApiError(400, "头像图片大小需在 3MB 以内。");
+  }
+  const cleanMime = mimeType.toLowerCase().split(";")[0].trim();
+  const ext =
+    cleanMime === "image/jpeg" || cleanMime === "image/jpg"
+      ? "jpg"
+      : cleanMime === "image/webp"
+        ? "webp"
+        : cleanMime === "image/gif"
+          ? "gif"
+          : cleanMime === "image/png"
+            ? "png"
+            : null;
+  if (!ext) {
+    throw new ApiError(400, "仅支持 PNG / JPG / WEBP / GIF 格式的头像图片。");
+  }
+  mkdirSync(ACCOUNT_AVATARS_DIR, { recursive: true });
+  const fileName = `av_${Date.now().toString(36)}_${nodeCrypto.randomBytes(6).toString("hex")}.${ext}`;
+  writeFileSync(join(ACCOUNT_AVATARS_DIR, fileName), buffer);
+  return { fileName, avatarUrl: `/api/account/avatar/${fileName}` };
+}
+
+export function readAccountAvatarFile(fileName: string): { buffer: Buffer; mimeType: string } | null {
+  if (!/^av_[a-zA-Z0-9_-]{8,64}\.(png|jpg|jpeg|webp|gif)$/.test(fileName)) return null;
+  const fullPath = join(ACCOUNT_AVATARS_DIR, fileName);
+  if (!existsSync(fullPath)) return null;
+  const lower = fileName.toLowerCase();
+  const mimeType =
+    lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+      ? "image/jpeg"
+      : lower.endsWith(".webp")
+        ? "image/webp"
+        : lower.endsWith(".gif")
+          ? "image/gif"
+          : "image/png";
+  return { buffer: readFileSync(fullPath), mimeType };
+}
 
 const bytes = new TextEncoder();
 
@@ -45,14 +93,21 @@ export async function accountInfo(db: PlatformDatabase, request: Request) {
   if (!token) return null;
   const account = await db
     .prepare(
-      `SELECT a.id, a.email, a.display_name AS displayName, a.membership_tier AS membershipTier, a.created_at AS createdAt
+      `SELECT a.id, a.email, a.display_name AS displayName, a.avatar_url AS avatarUrl, a.membership_tier AS membershipTier, a.created_at AS createdAt
          FROM sessions s
          JOIN owners o ON o.id = s.owner_id
          JOIN accounts a ON a.id = o.account_id
         WHERE s.token_hash = ? AND s.expires_at > ?`,
     )
     .bind(token, Date.now())
-    .first<{ id: string; email: string; displayName: string | null; membershipTier: "free" | "vip" | "pro"; createdAt: string }>();
+    .first<{
+      id: string;
+      email: string;
+      displayName: string | null;
+      avatarUrl: string | null;
+      membershipTier: "free" | "vip" | "pro";
+      createdAt: string;
+    }>();
   if (!account) return null;
   const keys = await db
     .prepare("SELECT provider FROM model_keys WHERE identity = ?")

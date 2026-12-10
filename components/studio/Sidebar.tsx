@@ -78,6 +78,7 @@ export function Sidebar({
   showVideoStudio = false,
   user,
   name,
+  avatarUrl,
   appearance,
   onAppearance,
   onLogout,
@@ -106,6 +107,7 @@ export function Sidebar({
   showVideoStudio?: boolean;
   user: { email: string } | null;
   name: string;
+  avatarUrl?: string | null;
   appearance: Appearance;
   onAppearance: (v: Appearance) => void;
   onLogout: () => void;
@@ -723,7 +725,13 @@ export function Sidebar({
             onClick={() => setAccountReturn(accountReturn ? null :
               validDestination(window.location.pathname + window.location.search + window.location.hash) || "/workspace")}
           >
-            <span className="ws-avatar">{label.slice(0, 1).toUpperCase()}</span>
+            <span className="ws-avatar">
+              {avatarUrl ? (
+                <img src={avatarUrl.startsWith("/") ? withBasePath(avatarUrl) : avatarUrl} alt={label} />
+              ) : (
+                label.slice(0, 1).toUpperCase()
+              )}
+            </span>
             <span>
               {label}
               <small>{user && membershipTier ? <MembershipBadge tier={membershipTier} /> : user ? "已登录" : "访客体验"}</small>

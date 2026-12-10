@@ -3,11 +3,12 @@
 import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
 import Link from "next/link";
 import {
-  ArrowRight, CalendarDays, ChartNoAxesColumn, Check, ChevronDown, ChevronUp, CircleAlert,
-  CircleUserRound, Coins, Gift, HardDrive, KeyRound, Pencil, ReceiptText, Wallet,
+  ArrowRight, CalendarDays, Camera, ChartNoAxesColumn, Check, ChevronDown, ChevronUp, CircleAlert,
+  CircleUserRound, Coins, Gift, HardDrive, KeyRound, LoaderCircle, Pencil, ReceiptText, Wallet,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { api, errorText } from "@/lib/browser-api";
+import { withBasePath } from "@/lib/base-path";
 import { keySettingsLink } from "@/lib/destination";
 import { defaultSelection, launchGroups, isLaunchProvider, type Provider } from "@/lib/models";
 import { PricingDialog, type PricingView } from "./PricingDialog";
@@ -22,6 +23,7 @@ type Account = {
   id: string;
   email: string;
   displayName: string | null;
+  avatarUrl?: string | null;
   createdAt: string;
   keyProviders: Provider[];
   membershipTier: MembershipTier;
@@ -121,12 +123,13 @@ function ProjectStats({ counts }: { counts?: Counts }) {
 
 type ProfilePageProps = {
   onName: (name: string) => void;
+  onAvatar?: (avatarUrl: string | null) => void;
   onOpenPricing: () => void;
   projects: { id: string; title: string }[];
   initialProvider?: Provider;
 };
 
-export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }: ProfilePageProps) {
+export function ProfilePage({ onName, onAvatar, onOpenPricing, projects, initialProvider }: ProfilePageProps) {
   const [info, setInfo] = useState<Profile | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -134,8 +137,9 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<Provider>(isLaunchProvider(initialProvider) ? initialProvider : defaultSelection.provider);
   const [filter, setFilter] = useState("");
-  const [busy, setBusy] = useState<"identity" | "verify" | "remove" | null>(null);
+  const [busy, setBusy] = useState<"identity" | "avatar" | "verify" | "remove" | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
+  const avatarFileRef = useRef<HTMLInputElement>(null);
   const [walletData, setWalletData] = useState<WalletResponse | null>(null);
   const [ledgerExpanded, setLedgerExpanded] = useState(false);
   const [ledgerMoreBusy, setLedgerMoreBusy] = useState(false);
@@ -231,6 +235,62 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
     }
   }
 
+  async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || busy || !account) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setMessage({ area: "identity", kind: "error", text: "头像图片大小请控制在 3MB 以内。" });
+      return;
+    }
+    setBusy("avatar");
+    setMessage(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const resp = await fetch(withBasePath("/api/account/avatar"), {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+      const data = (await resp.json().catch(() => null)) as { avatarUrl?: string; error?: string } | null;
+      if (!resp.ok || !data?.avatarUrl) {
+        throw new Error(data?.error || `上传头像失败（HTTP ${resp.status}）`);
+      }
+      setInfo((previous) =>
+        previous?.account ? { ...previous, account: { ...previous.account, avatarUrl: data.avatarUrl } } : previous,
+      );
+      onAvatar?.(data.avatarUrl);
+      setMessage({ area: "identity", kind: "success", text: "头像已更新。" });
+    } catch (err) {
+      setMessage({ area: "identity", kind: "error", text: err instanceof Error ? err.message : errorText(err) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleResetAvatar() {
+    if (busy || !account?.avatarUrl) return;
+    setBusy("avatar");
+    setMessage(null);
+    try {
+      const resp = await fetch(withBasePath("/api/account/avatar"), {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!resp.ok) throw new Error("恢复默认头像失败，请稍后重试。");
+      setInfo((previous) =>
+        previous?.account ? { ...previous, account: { ...previous.account, avatarUrl: null } } : previous,
+      );
+      onAvatar?.(null);
+      setMessage({ area: "identity", kind: "success", text: "已恢复默认头像。" });
+    } catch (err) {
+      setMessage({ area: "identity", kind: "error", text: err instanceof Error ? err.message : errorText(err) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function selectProvider(next: Provider) {
     if (provider === next) return;
     setProvider(next);
@@ -271,7 +331,33 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
           <div className="profile-overview">
             <section className="profile-identity" aria-label="账号资料">
               <div className="profile-person">
-                <span className="profile-avatar" aria-hidden="true">{Array.from(displayName)[0]?.toUpperCase()}</span>
+                <input
+                  ref={avatarFileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  hidden
+                  onChange={(event) => void handleAvatarChange(event)}
+                />
+                <button
+                  type="button"
+                  className={`profile-avatar profile-avatar-btn${account.avatarUrl ? " has-photo" : ""}`}
+                  disabled={Boolean(busy)}
+                  onClick={() => avatarFileRef.current?.click()}
+                  title="点击上传或更换头像（支持 PNG / JPG / WEBP / GIF，3MB 以内）"
+                  aria-label="上传或更换头像"
+                >
+                  {account.avatarUrl ? (
+                    <img
+                      src={account.avatarUrl.startsWith("/") ? withBasePath(account.avatarUrl) : account.avatarUrl}
+                      alt={displayName}
+                    />
+                  ) : (
+                    Array.from(displayName)[0]?.toUpperCase()
+                  )}
+                  <span className="profile-avatar-overlay" aria-hidden="true">
+                    {busy === "avatar" ? <LoaderCircle size={15} className="ws-spin" /> : <Camera size={15} />}
+                  </span>
+                </button>
                 <div className="profile-person-text">
                   <h2>{displayName} <MembershipBadge tier={account.membershipTier} /></h2>
                   <p>{account.email}</p>
@@ -279,10 +365,30 @@ export function ProfilePage({ onName, onOpenPricing, projects, initialProvider }
               </div>
               <div className="profile-identity-meta">
                 {Number.isFinite(registrationTime) && <span><CalendarDays size={14} aria-hidden="true" /><time dateTime={account.createdAt}>注册于 {dateFormat.format(registrationTime)}</time></span>}
-                <button type="button" className="profile-text-action" aria-expanded={editing} disabled={Boolean(busy)}
-                  onClick={() => { setName(displayName); setEditing(!editing); if (message?.area === "identity") setMessage(null); }}>
-                  <Pencil size={13} aria-hidden="true" />编辑资料
-                </button>
+                <div className="profile-identity-actions">
+                  <button
+                    type="button"
+                    className="profile-text-action"
+                    disabled={Boolean(busy)}
+                    onClick={() => avatarFileRef.current?.click()}
+                  >
+                    <Camera size={13} aria-hidden="true" />{busy === "avatar" ? "上传中…" : account.avatarUrl ? "更换头像" : "上传头像"}
+                  </button>
+                  {account.avatarUrl && (
+                    <button
+                      type="button"
+                      className="profile-text-action is-muted"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handleResetAvatar()}
+                    >
+                      恢复默认
+                    </button>
+                  )}
+                  <button type="button" className="profile-text-action" aria-expanded={editing} disabled={Boolean(busy)}
+                    onClick={() => { setName(displayName); setEditing(!editing); if (message?.area === "identity") setMessage(null); }}>
+                    <Pencil size={13} aria-hidden="true" />编辑资料
+                  </button>
+                </div>
               </div>
               {editing && (
                 <form className="profile-edit" onSubmit={event => { event.preventDefault(); void save({ displayName: name.trim() }); }}>
