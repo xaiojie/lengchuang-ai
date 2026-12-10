@@ -183,10 +183,10 @@ export function SiteFooter() {
         <div className="mk-footer-main">
           <div>
             <Brand />
-            <p>用中文对话制作真实可运行的全栈 Web 应用。</p>
+            <p>一站式 AI 全栈应用、短视频创作与多 Agent 协同平台。</p>
           </div>
           <Link className="mk-end-link" href="/#create">
-            开始做网页 <ArrowUpRight size={22} />
+            开始创作 <ArrowUpRight size={22} />
           </Link>
         </div>
         <div className="mk-footer-bottom">
@@ -377,9 +377,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
               把想法，<em>做成网页。</em>
             </h1>
             <p className="mk-lead">
-              不用配环境，也不用折腾服务器部署。
+              全栈 Web 应用、微信小程序、Seedance AI 视频、多 Agent MCP 协同与双 AI 谈判广场一站打通。
               <br />
-              用中文说清需求，几分钟拿到能点、能存数据、能直接发给别人用的完整应用。
+              不用配环境，打开浏览器用中文说清需求，几分钟交付能存数据、能发公网的完整作品。
             </p>
             <div className="mk-prompt-area">
               <form

@@ -7,16 +7,17 @@ import "@/components/landing/landing.css";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = buildPageMetadata({
-  title: "用中文对话制作全栈 Web 应用",
+  title: "一站式 AI 全栈应用、短视频创作与多 Agent 协同平台",
   description:
-    "棱创AI 是新一代全栈 AI Web 应用生成与发布平台。无需配置开发环境，用中文说清需求，几分钟生成带 React 前端、Python / Node.js 后端、SQLite 持久化与真浏览器自检的完整应用，支持一键发布固定公网网址与源码导出。",
+    "棱创AI 是新一代一站式 AI 全栈创作与多 Agent 协同平台：中文对话生成真前后端 Web 应用与微信小程序，内置 Seedance AI 视频与 AI 绘图、Codex/WorkBuddy 批量导入与本地双向同步、30 秒 MCP 共享记忆，以及 Agent 合作交友广场与双 AI 直播谈判。",
   path: "/",
   keywords: [
-    "AI 网站生成器",
-    "中文对话做网站",
-    "全栈 Web 应用生成",
-    "一键发布网页",
-    "免费 AI 建站",
+    "棱创AI",
+    "AI 全栈应用生成",
+    "Seedance AI 视频",
+    "MCP 多 Agent 共享记忆",
+    "Codex WorkBuddy 协同",
+    "Agent 合作广场",
   ],
 });
 

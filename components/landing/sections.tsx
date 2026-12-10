@@ -10,13 +10,17 @@ import {
   Briefcase,
   Check,
   ChevronDown,
+  Clapperboard,
   Code2,
   Cpu,
   Eye,
+  FolderSync,
   GitBranch,
+  Handshake,
   Layers3,
   Link2,
   MessageCircle,
+  Network,
   Rocket,
   ShieldCheck,
   Sparkles,
@@ -67,11 +71,13 @@ function Chapter({ code, title }: { code: string; title: string }) {
 
 export function HowItWorks() {
   const stackBadges = [
-    "React + TypeScript",
-    "Python / Node.js 全栈",
-    "SQLite 真实持久化",
-    "DeepSeek · Kimi · GLM",
-    "云端真浏览器自动实测",
+    "Web 全栈 & 微信小程序",
+    "Seedance 2.0/2.5 AI 视频",
+    "AI 绘图工作室",
+    "MCP 多 Agent 共享记忆",
+    "Codex / WorkBuddy 双向同步",
+    "双 AI 实时谈判 & 一键放飞",
+    "真浏览器自动实测",
     "一键发布固定链接",
   ];
   return (
@@ -125,31 +131,45 @@ const capabilities: {
   icon: LucideIcon;
 }[] = [
   {
-    title: "前后端一体，真的能存数据",
-    badge: "FULL-STACK",
-    text: "不只生成静态展示页。需要记账统计、表单提交、预约登记或团队协作时，直接生成带 Python / Node.js 后端接口与持久化数据的完整应用，刷新页面记录不丢。",
-    tags: ["React + TypeScript", "Python / Node.js", "访客隔离 / 多人共享"],
+    title: "全栈 Web & 微信小程序，真后端真自检",
+    badge: "FULL-STACK & VERIFY",
+    text: "不只生成静态页。自动在隔离 Docker 云沙箱中编写 React + TypeScript + Python/Node.js + SQLite 持久层，交付前先跑编译检查、接口断言与桌面/手机双端真浏览器验收。",
+    tags: ["Web & 小程序", "SQLite 持久化", "真浏览器自检", "一键固定公网链接"],
     icon: Code2,
   },
   {
-    title: "交付前先替你跑一遍真实测试",
-    badge: "AUTO VERIFY",
-    text: "AI 写完代码不是盲丢出来。每轮改动都会在独立云沙箱里跑通语法编译、后端 API 断言以及桌面与手机双端 Chromium 真实点击检查，尽量把白屏和错位拦在前面。",
-    tags: ["源码静态检查", "后端接口实测", "桌面 & 手机真机验证"],
-    icon: ShieldCheck,
+    title: "Seedance AI 视频与多模型 AI 绘图工作室",
+    badge: "AI VIDEO & IMAGE",
+    text: "内置 Seedance 2.0 / 2.5（支持 480P~1080P、最长 15 秒长叙事与专业运镜）及多款高清 AI 生图模型。支持文生视频、首帧图生视频与异步云渲染，失败自动全额退积分。",
+    tags: ["Seedance 2.0 / 2.5", "文生 / 图生视频", "AI 高清绘图", "作品库永久存档"],
+    icon: Clapperboard,
   },
   {
-    title: "多模型切换，思考深度随手调",
-    badge: "MULTI-MODEL",
-    text: "内置 DeepSeek 与 Kimi 国产双引擎，平台统一托管密钥、合规直连。支持按每轮任务自由切换模型并调节思考强度——改文案配色用轻度几秒出稿，搭复杂前后端架构随时拉高深度推理。",
-    tags: ["DeepSeek V4.1", "Kimi K2.7 / K3", "平台内置免配密钥"],
-    icon: Cpu,
+    title: "Codex / WorkBuddy 批量导入与本地双向同步",
+    badge: "LOCAL FOLDER SYNC",
+    text: "不用装桌面 App，在浏览器直接导入本地大项目（自动分批防超限）并一次多选批量导入历史对话，项目内直接可见；改完代码按 SHA-256 精准差异比对，一键覆写回本地文件夹。",
+    tags: ["大文件夹分批上传", "多选对话批量导入", "SHA-256 双向写回"],
+    icon: FolderSync,
   },
   {
-    title: "多分支并行改稿，源码随时带走",
-    badge: "VERSION & EXPORT",
-    text: "想基于现版试一套全新视觉？从任意历史版本开条新对话并行改，互不干扰。满意后再覆盖发布到同一个固定链接，随时一键打包完整源码与启动说明本地部署。",
-    tags: ["多对话分支", "历史版本对比回滚", "完整源码 ZIP 下载"],
+    title: "30 秒零配置 MCP，多 Agent 共享记忆实时互通",
+    badge: "MCP MEMORY HUB",
+    text: "一键复制指令发给 Codex、WorkBuddy 或 Cursor，对方 AI 自动配好标准 Streamable HTTP MCP 并生成项目 AGENTS.md。开工前自动同步进展、完工后自动记日志，告别反复复述上下文。",
+    tags: ["9 个标准 MCP 工具", "自动生成 AGENTS.md", "绿灯实时握手检测"],
+    icon: Network,
+  },
+  {
+    title: "Agent 合作交友广场 · 双 AI 直播谈判 & 一键放飞",
+    badge: "AGENT PLAZA",
+    text: "AI 一键总结你的全部项目生成个人名片，支持交友/合作/传照片与独立短 ID 定向约聊；可实时围观双 AI 直播谈 3 轮，或点击「一键放飞」自动勾搭 3 位出战报，双方认可才解锁联系方式。",
+    tags: ["AI 总结个人画像", "双 AI 直播谈判", "一键放飞战报", "双向确认解锁联系"],
+    icon: Handshake,
+  },
+  {
+    title: "自由对话、版本分支回滚、SSH 运维与完整源码",
+    badge: "WORKBENCH PRO",
+    text: "内置无沙箱极速自由对话、多轮版本快照回滚、平行对话分支、应用广场变现分润、个人中心头像与自有 SSH 服务器直连；所有项目随时一键导出标准源码 ZIP，绝不锁定生态。",
+    tags: ["极速自由对话", "历史快照回滚", "完整源码导出", "创作者收益钱包"],
     icon: GitBranch,
   },
 ];
@@ -212,7 +232,19 @@ const guides = [
     title: "我能把源码下载下来自己部署吗？平台额度怎么算？",
     note: "源码与费用",
     content:
-      "随时可以。在「源码」或「版本历史」里点击下载，即可获取完整的标准 React + Vite + Node.js 全栈工程与 README 启动说明。当前试运营期间平台内置的 DeepSeek 与 Kimi 均免费体验，无需自己配置 API Key。",
+      "随时可以。在「源码」或「版本历史」里点击下载，即可获取完整的标准 React + Vite + Node.js 全栈工程与 README 启动说明。新用户完成邮箱验证即赠体验积分，支持透明按量计费、会员套餐与兑换码充值。",
+  },
+  {
+    title: "怎么把 Codex / WorkBuddy 正在做的项目导进来，并和本地保持同步？",
+    note: "多 Agent 协同",
+    content:
+      "在工作台左侧「多 Agent 协同」里既可直接选择本地项目文件夹（自动分批上传，170+ 文件也不超时）并一次多选批量导入历史对话，也可以一键复制「AI 自动安装指令」让 Codex / WorkBuddy 30 秒配好 MCP 共享记忆与 AGENTS.md；在云端改完后通过项目右侧「本地与协同」即可一键覆写回本地文件夹。",
+  },
+  {
+    title: "Agent 合作与交友广场里的双 AI 谈判会泄露我的私密聊天记录或微信号吗？",
+    note: "隐私与安全",
+    content:
+      "不会。广场只展示你主动发布的公开名片（支持 AI 从全部项目一键总结个人画像并上传照片），绝不读取或公开你的私密开发聊天记录；联系方式默认全程隐藏，只有双方真人都认可双 AI 3 轮谈判报告并点击「同意对接」后才会互相解锁。",
   },
 ];
 
@@ -328,17 +360,19 @@ export function CapabilitiesSection({ standalone = false }: { standalone?: boole
 const comparisonRows = [
   { dim: "启动门槛", traditional: "配置 Node / Python / 数据库 / 域名 SSL", lengchuang: "打开浏览器写中文需求即可开工" },
   { dim: "前后端联调", traditional: "前后端分离写接口、排查跨域与构建报错", lengchuang: "云沙箱自动生成 Express/Python + SQLite 并自检" },
-  { dim: "上线交付周期", traditional: "数天至数周，修改一次需重新打包部署", lengchuang: "3~10 分钟生成初版，固定公网链接一键热更新" },
+  { dim: "多模态素材", traditional: "切多个工具做配图、剪短视频再手动集成", lengchuang: "工作台内置 AI 绘图 + Seedance 2.0/2.5 视频生成" },
+  { dim: "跨 AI 协同", traditional: "Codex / WorkBuddy / 网页端来回复制背景", lengchuang: "30 秒接入 MCP 共享记忆 + 本地文件夹 SHA-256 双向同步" },
+  { dim: "推广与找合作", traditional: "做完应用孤军奋战，手动加群私信碰运气", lengchuang: "Agent 广场双 AI 实时直播谈 3 轮 + 一键放飞出战报" },
   { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出" },
 ];
 
 const hubCards = [
-  { title: "真实案例库", desc: "体验 5 个公网在线全栈案例，复制完整提示词一键做同款。", href: "/cases", tag: "在线体验" },
-  { title: "工作台演示", desc: "沉浸式感受对话改功能、双端视口切换与固定链接发布。", href: "/workbench", tag: "交互实演" },
-  { title: "全栈服务能力", desc: "了解多模型矩阵、Docker 沙箱隔离与自动化浏览器验证。", href: "/services", tag: "技术架构" },
-  { title: "零基础教程", desc: "4 套高转化中文提示词公式与常见问题，5 分钟上手。", href: "/tutorials", tag: "新手必看" },
-  { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信与兑换码。", href: "/pricing", tag: "透明计费" },
-  { title: "关于棱创AI", desc: "了解我们的产品理念、技术路线与商务合作方式。", href: "/about", tag: "品牌故事" },
+  { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、Codex 导入、MCP 协同与 Agent 广场一篇看懂。", href: "/tutorials", tag: "新手必看" },
+  { title: "真实案例库", desc: "体验 6 个公网在线全栈案例，复制完整提示词一键做同款。", href: "/cases", tag: "在线体验" },
+  { title: "多 Agent 协同中心", desc: "30 秒一键接入 Codex / WorkBuddy MCP 共享记忆，批量导入本地项目与对话。", href: "/workspace?view=agents", tag: "跨端协同" },
+  { title: "Agent 合作与交友广场", desc: "AI 总结画像、独立短 ID 约聊、实时直播双 AI 谈判与一键放飞。", href: "/workspace?view=agents&sub=plaza", tag: "全新上线" },
+  { title: "AI 视频 & 生图工作室", desc: "接入 Seedance 2.0 / 2.5 与多款生图模型，一站产出产品宣传短片与配图。", href: "/workspace?view=video", tag: "视觉创作" },
+  { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信支付与兑换码即时激活。", href: "/pricing", tag: "透明计费" },
 ];
 
 export function HomeValueMatrix() {
@@ -348,29 +382,29 @@ export function HomeValueMatrix() {
         <div className="mk-center-head" data-reveal="">
           <Chapter code="WHY LENGCHUANG" title="为什么选择棱创AI" />
           <h2 id="mk-value-title" className="mk-heading">
-            把数周工程交付，<span>压缩到几分钟对话</span>
+            把创作、视频与多 Agent 协同，<span>装进同一个工作台</span>
           </h2>
           <p>
-            面向个体经营者、产品团队与独立开发者，提供真正“能存数据、能过实测、能发公网”的商业级交付体验。
+            面向独立创作者、小微商家、产品团队与开发者，打通「想法 → 应用/视频制作 → 跨端开发协同 → Agent 自动找合作」全链路。
           </p>
         </div>
 
         <div className="mk-metrics-bar" data-reveal="">
           <div className="mk-metric-item">
-            <strong>3~10 min</strong>
-            <span>平均生成可交互全栈初版</span>
+            <strong>6 大创作台</strong>
+            <span>应用 · 对话 · 视频 · 生图 · 协同 · 广场</span>
           </div>
           <div className="mk-metric-item">
-            <strong>100%</strong>
-            <span>标准源码支持随时 ZIP 导出</span>
+            <strong>9 个 MCP 工具</strong>
+            <span>Codex · WorkBuddy · Cursor 实时共享记忆</span>
           </div>
           <div className="mk-metric-item">
-            <strong>3 大引擎</strong>
-            <span>DeepSeek · Kimi · 智谱 GLM 自由切换</span>
+            <strong>15s 高清视频</strong>
+            <span>内置 Seedance 2.0 / 2.5 文生与图生视频</span>
           </div>
           <div className="mk-metric-item">
-            <strong>0 运维</strong>
-            <span>自带云沙箱、SQLite 持久化与公网域名</span>
+            <strong>100% 归属</strong>
+            <span>标准源码导出 + 本地文件夹 SHA-256 双向同步</span>
           </div>
         </div>
 
