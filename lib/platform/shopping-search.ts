@@ -742,28 +742,63 @@ export async function compareShoppingAcrossPlatforms(
   const jdConfigured = isJdUnionConfigured();
   const taobaoConfigured = isTaobaoUnionConfigured();
 
-  const [mallExact, jdUnion, tbUnion, smzdm, bocha] = await Promise.all([
+  const [mallExact, jdUnionExact, tbUnionExact] = await Promise.all([
     searchPrismMallProducts({ q: query, limit: 8 }),
     jdConfigured ? fetchJdUnionOffers(query, options?.budgetMaxYuan) : Promise.resolve([]),
     taobaoConfigured ? fetchTaobaoUnionOffers(query, options?.budgetMaxYuan) : Promise.resolve([]),
-    !jdConfigured || !taobaoConfigured ? fetchSmzdmReferenceOffers(query) : Promise.resolve({ jd: [], taobao: [] }),
-    !jdConfigured || !taobaoConfigured ? fetchBochaShoppingOffers(query) : Promise.resolve({ jd: [], taobao: [] }),
   ]);
 
-  let mallResult = mallExact;
-  if (mallResult.items.length === 0) {
-    const candidates = [
-      ...(options?.fallbackKeywords ?? []),
-      ...(query.length >= 4 ? [query.slice(-3), query.slice(-2)] : []),
-    ].filter((w) => w && w.trim() && w.trim() !== query);
-    for (const kw of candidates.slice(0, 3)) {
-      const broader = await searchPrismMallProducts({ q: kw.trim(), limit: 8 });
-      if (broader.items.length > 0) {
-        mallResult = broader;
-        break;
+  const fallbackCandidates = Array.from(
+    new Set(
+      [
+        ...(options?.fallbackKeywords ?? []),
+        ...(query.length >= 4 ? [query.slice(-3), query.slice(-2)] : []),
+      ]
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 2 && w !== query),
+    ),
+  ).slice(0, 3);
+
+  const [mallResultInit, jdUnion, tbUnion] = await Promise.all([
+    (async () => {
+      if (mallExact.items.length > 0 || fallbackCandidates.length === 0) return mallExact;
+      for (const kw of fallbackCandidates) {
+        const broader = await searchPrismMallProducts({ q: kw, limit: 8 });
+        if (broader.items.length > 0) return broader;
       }
-    }
-  }
+      return mallExact;
+    })(),
+    (async () => {
+      if (!jdConfigured || jdUnionExact.length > 0 || fallbackCandidates.length === 0) return jdUnionExact;
+      for (const kw of fallbackCandidates) {
+        const broader = await fetchJdUnionOffers(kw, options?.budgetMaxYuan);
+        if (broader.length > 0) {
+          return broader.map((o) => ({ ...o, priceNote: `京东联盟相近词「${kw}」实时价` }));
+        }
+      }
+      return jdUnionExact;
+    })(),
+    (async () => {
+      if (!taobaoConfigured || tbUnionExact.length > 0 || fallbackCandidates.length === 0) return tbUnionExact;
+      for (const kw of fallbackCandidates) {
+        const broader = await fetchTaobaoUnionOffers(kw, options?.budgetMaxYuan);
+        if (broader.length > 0) {
+          return broader.map((o) => ({ ...o, priceNote: `淘宝联盟相近词「${kw}」实时价` }));
+        }
+      }
+      return tbUnionExact;
+    })(),
+  ]);
+
+  const needWebFallback = jdUnion.length === 0 || tbUnion.length === 0;
+  const [smzdm, bocha] = needWebFallback
+    ? await Promise.all([fetchSmzdmReferenceOffers(query), fetchBochaShoppingOffers(query)])
+    : [
+        { jd: [] as ExternalCompareOffer[], taobao: [] as ExternalCompareOffer[] },
+        { jd: [] as ExternalCompareOffer[], taobao: [] as ExternalCompareOffer[] },
+      ];
+
+  let mallResult = mallResultInit;
 
   // Filter by max budget if requested and at least one item fits
   if (options?.budgetMaxYuan && options.budgetMaxYuan > 0 && mallResult.items.length > 0) {
