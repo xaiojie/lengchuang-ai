@@ -35,35 +35,37 @@ import {
 } from "@/lib/agent/attachments";
 import { api, errorText } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
+import type { AutoRouteDecision } from "@/lib/agent/auto-router";
 import type { ModelSelection } from "@/lib/models";
 import type { ActiveChatRunSnapshot } from "@/lib/platform/chat-run-manager";
 import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import { readBrowserAttachmentFile } from "./attachment-reader";
-import { MessageText } from "./MessageText";
+import { RichMessageContent } from "./ChatRichCards";
 import { ModelPicker, type ModelCatalog } from "./ModelPicker";
 import type { PricingView } from "./PricingDialog";
 
 const CHAT_STARTERS = [
   {
-    label: "拆解产品 PRD 方案",
-    prompt: "帮我拆解一个面向独立设计师的「作品集 + 在线预约咨询」网站需求，列出核心页面、数据字段和 MVP 优先级。",
+    label: "三平台购物比价",
+    prompt: "我想买一件男士轻薄羽绒服，请帮我同时查棱创商城现货，并对比京东和淘宝的价格与链接，给我最优推荐。",
   },
   {
-    label: "润色商业推广文案",
-    prompt: "帮我写一段适合发在朋友圈和即刻的产品介绍文案：主打用中文对话 5 分钟生成全栈 Web 应用，突出真实后端与一键上线。",
+    label: "今日棱视资讯速览",
+    prompt: "帮我看看今日棱视资讯有哪些值得关注的全球热点新闻，并提炼 3 个对科技/商业最有启发的观点。",
   },
   {
-    label: "排查前端/后端报错",
-    prompt: "帮我解释一下 Next.js App Router 里 Server Component 和 Client Component 传递数据时常见的坑，以及最佳实践。",
+    label: "Orca 多 Agent 协同调研",
+    prompt: "启动多 Agent 并行协同：一边查今天棱视资讯的最新科技热点，一边去棱创商城和京东/淘宝比价一款适合送礼的数码耳机，最后汇总给我一份报告。",
   },
   {
-    label: "多轮头脑风暴",
-    prompt: "我想做一个适合小微实体店（烘焙/咖啡/花店）的轻量经营工具，先和我讨论 3 个最容易让老板愿意付费的痛点场景。",
+    label: "15 秒商品带货视频脚本",
+    prompt: "帮我写一段 15 秒人物讲解商品的短视频提示词（含镜头运动与光影细节），方便我直接去 AI 视频工坊生成。",
   },
 ];
 
 interface LiveMessage extends ChatMessageRecord {
   streaming?: boolean;
+  routeDecision?: AutoRouteDecision;
 }
 
 export function WorkspaceChat({
@@ -100,6 +102,20 @@ export function WorkspaceChat({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [totalCredits, setTotalCredits] = useState(0);
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({});
+  const [autoRoute, setAutoRoute] = useState(true);
+  const [showManualPicker, setShowManualPicker] = useState(false);
+
+  useEffect(() => {
+    try {
+      const prefill = sessionStorage.getItem("lc-prefill-chat-prompt");
+      if (prefill) {
+        sessionStorage.removeItem("lc-prefill-chat-prompt");
+        setPrompt(prefill);
+      }
+    } catch {
+      // ignore
+    }
+  }, [sessionId]);
   const activeSessionRef = useRef<string | undefined>(sessionId);
   const sseAbortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -156,6 +172,7 @@ export function WorkspaceChat({
             provider?: string;
             model?: string;
             createdAt?: string;
+            route?: AutoRouteDecision;
           }
           let payload: StreamPayload;
           try {
@@ -165,6 +182,21 @@ export function WorkspaceChat({
           }
           if (evt === "meta" && payload.sessionId) {
             boundSessionId = payload.sessionId;
+            if (payload.route) {
+              const decision = payload.route;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === opts.placeholderId
+                    ? {
+                        ...m,
+                        provider: decision.provider,
+                        model: decision.model,
+                        routeDecision: decision,
+                      }
+                    : m,
+                ),
+              );
+            }
             if (payload.isNew) {
               activeSessionRef.current = payload.sessionId;
               skipNextFetchRef.current = payload.sessionId;
@@ -518,6 +550,7 @@ export function WorkspaceChat({
           provider: sentModel.provider,
           model: sentModel.model,
           reasoningEffort: sentModel.reasoningEffort,
+          autoRoute,
         }),
         signal: controller.signal,
       });
@@ -573,7 +606,9 @@ export function WorkspaceChat({
         <div className="ws-chat-mode-title">
           <MessageSquare size={16} aria-hidden="true" />
           <h1 title={title}>{title}</h1>
-          <span className="ws-chat-mode-badge">多轮记忆对话 · 无沙箱极速响应</span>
+          <span className="ws-chat-mode-badge">
+            {autoRoute ? "智能选模型 · 比价 / 资讯 / 多 Agent 一站式总台" : "手动模型 · 多轮记忆对话"}
+          </span>
         </div>
         <button type="button" className="ws-outlined" onClick={onStartNewChat}>
           <Plus size={14} aria-hidden="true" />
@@ -591,11 +626,11 @@ export function WorkspaceChat({
           <div className="ws-chat-mode-empty">
             <span className="ws-welcome-pill">
               <Sparkles size={13} aria-hidden="true" />
-              纯对话模式 · 上下文连续记忆
+              棱创AI 智能总台 · 自动匹配最优模型与工具
             </span>
-            <h2>有什么想聊的或需要思考的？</h2>
+            <h2>想干什么？直接说需求就行</h2>
             <p>
-              不启动代码沙箱与构建工具，直接与 Claude 等旗舰模型进行极速多轮问答、文案润色、方案拆解与看图分析，支持后台持续回复与会话自动命名。
+              无需纠结选模型或切换平台：买东西自动对比棱创商城、京东与淘宝；看热点直连棱视资讯；复杂任务自动拉起多 Agent 并行协调，写代码和生视频在后台跑完随时提醒你。
             </p>
             <div className="ws-chat-starters">
               {CHAT_STARTERS.map((item) => (
@@ -637,12 +672,20 @@ export function WorkspaceChat({
                       {reasoningOpen && <pre className="ws-chat-reasoning-body">{m.reasoning}</pre>}
                     </div>
                   )}
+                  {m.role === "assistant" && m.routeDecision && (
+                    <div className="ws-route-banner">
+                      <Sparkles size={11} aria-hidden="true" />
+                      <span>
+                        {m.routeDecision.intentLabel} · {m.routeDecision.reason}
+                      </span>
+                    </div>
+                  )}
                   {m.role === "assistant" ? (
                     <>
                       {m.content ? (
-                        <MessageText text={m.content} />
+                        <RichMessageContent text={m.content} />
                       ) : m.streaming ? (
-                        <p className="ws-chat-typing">正在组织回复…</p>
+                        <p className="ws-chat-typing">正在智能匹配模型并调度子 Agent…</p>
                       ) : null}
                       {!m.streaming && m.content && (
                         <div className="ws-chat-msg-foot">
@@ -751,7 +794,25 @@ export function WorkspaceChat({
                 </span>
               )}
             </div>
-            <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
+            <button
+              type="button"
+              className={`ws-autoroute-toggle${autoRoute ? " is-on" : ""}`}
+              disabled={streaming}
+              title={autoRoute ? "当前自动根据需求选择最佳模型与工具，点击切换手动指定" : "点击恢复自动智能选模型"}
+              onClick={() => {
+                setAutoRoute((prev) => {
+                  const next = !prev;
+                  setShowManualPicker(!next);
+                  return next;
+                });
+              }}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{autoRoute ? "Auto 智能选模型" : "手动模型"}</span>
+            </button>
+            {(!autoRoute || showManualPicker) && (
+              <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
+            )}
             {streaming ? (
               <button
                 type="button"

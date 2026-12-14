@@ -65,6 +65,10 @@ import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
 import { WorkspaceVideoStudio } from "./WorkspaceVideoStudio";
 import { WorkspaceAgentHub } from "./WorkspaceAgentHub";
+import { WorkspaceMall } from "./WorkspaceMall";
+import { WorkspaceNews } from "./WorkspaceNews";
+import { WorkspaceTokenCenter } from "./WorkspaceTokenCenter";
+import { BackgroundTasksCapsule } from "./BackgroundTasksCapsule";
 import type { ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import type { ShowcaseCase } from "@/components/landing/gallery-data";
 import { ProfilePage } from "./Profile";
@@ -77,6 +81,7 @@ import { PanelDivider, useWorkspaceWidths } from "./PanelDivider";
 import "./workspace.css";
 import "./workspace-models.css";
 import "./workspace-activity.css";
+import "./ecosystem-hub.css";
 
 const SSH_QUICK_PROMPTS: Array<{ label: string; text: string }> = [
   {
@@ -137,15 +142,17 @@ export function Workspace({
   billingTab = "credits",
   plazaBuyProjectId,
   plazaPurchasedProjectId,
+  initialQuery,
 }: {
   projectId?: string;
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing";
+  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing" | "mall" | "news" | "tokens";
   billingTab?: BillingTab;
   plazaBuyProjectId?: string;
   plazaPurchasedProjectId?: string;
+  initialQuery?: string;
 }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
@@ -1372,6 +1379,37 @@ export function Workspace({
             }}
             onRequireSignIn={() => router.push("/login?next=/workspace?view=agents")}
           />
+        ) : !projectId && view === "mall" ? (
+          <WorkspaceMall
+            initialQuery={initialQuery ?? ""}
+            signedIn={Boolean(user)}
+            onRequireSignIn={() => router.push("/login?next=/workspace?view=mall")}
+            onAskAiCompare={(prefill) => {
+              try {
+                sessionStorage.setItem("lc-prefill-chat-prompt", prefill);
+              } catch {
+                // ignore
+              }
+              router.push("/workspace?view=chat");
+            }}
+          />
+        ) : !projectId && view === "news" ? (
+          <WorkspaceNews
+            signedIn={Boolean(user)}
+            onRequireSignIn={() => router.push("/login?next=/workspace?view=news")}
+            onAskAiAnalyze={(prefill) => {
+              try {
+                sessionStorage.setItem("lc-prefill-chat-prompt", prefill);
+              } catch {
+                // ignore
+              }
+              router.push("/workspace?view=chat");
+            }}
+          />
+        ) : !projectId && view === "tokens" ? (
+          <WorkspaceTokenCenter
+            onRequireSignIn={() => router.push("/login?next=/workspace?view=tokens")}
+          />
         ) : !projectId && view === "projects" ? (
           <section className="ws-profile ws-projects">
             <div className="ws-projects-head">
@@ -1685,6 +1723,7 @@ export function Workspace({
           onClose={() => setDeleteTarget(null)}
         />
       )}
+      <BackgroundTasksCapsule currentView={projectId ? "project" : view} />
     </main>
   );
 }

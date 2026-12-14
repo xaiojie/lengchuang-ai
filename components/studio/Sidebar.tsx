@@ -24,6 +24,7 @@ import {
   Globe,
   Grid2X2,
   Image as ImageIcon,
+  KeyRound,
   Coins,
   LogOut,
   Menu,
@@ -33,6 +34,7 @@ import {
   Moon,
   MoreHorizontal,
   Network,
+  Newspaper,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -93,7 +95,7 @@ export function Sidebar({
   chatSessions?: ChatSessionItem[];
   id?: string;
   activeChatId?: string;
-  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing";
+  activeView?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing" | "mall" | "news" | "tokens";
   activeThreadId?: string;
   threadsByProject: Record<string, ThreadSummary[]>;
   loadingThreads: Record<string, boolean>;
@@ -326,17 +328,38 @@ export function Sidebar({
           </button>
         </div>
         <nav className="ws-nav">
+          <Link href="/workspace?view=chat" prefetch={false} title="智能对话（自动选模型 / 比价 / 资讯 / 多 Agent）" aria-current={activeView === "chat" && !activeChatId ? "page" : undefined} onClick={() => onOpen(false)}>
+            <MessageSquare /> <span>智能对话</span>
+          </Link>
           <Link href="/workspace" prefetch={false} title="新建应用" aria-current={activeView === "new" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Plus /> <span>新建应用</span>
-          </Link>
-          <Link href="/workspace?view=chat" prefetch={false} title="自由对话" aria-current={activeView === "chat" && !activeChatId ? "page" : undefined} onClick={() => onOpen(false)}>
-            <MessageSquare /> <span>自由对话</span>
           </Link>
           <Link href="/workspace?view=projects" prefetch={false} title="项目列表" aria-current={activeView === "projects" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Folders /> <span>项目列表</span>
           </Link>
-          <Link href="/workspace?view=agents&sub=import" prefetch={false} title="导入本地 / Codex 项目与 MCP 协同" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
-            <Network /> <span>导入 / MCP 协同</span>
+          {showVideoStudio && (
+            <Link href="/workspace?view=videos" prefetch={false} title="AI 视频生成" aria-current={activeView === "videos" ? "page" : undefined} onClick={() => onOpen(false)}>
+              <Film /> <span>AI 视频</span>
+            </Link>
+          )}
+          {showImageStudio && (
+            <Link href="/workspace?view=images" prefetch={false} title="AI 生图" aria-current={activeView === "images" ? "page" : undefined} onClick={() => onOpen(false)}>
+              <ImageIcon /> <span>AI 生图</span>
+            </Link>
+          )}
+          {!collapsed && <div className="ws-sidebar-divider">等 AI 干活随手逛</div>}
+          <Link href="/workspace?view=mall" prefetch={false} title="棱创商城 · 同域免登与三平台比价" aria-current={activeView === "mall" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Store /> <span>棱创商城</span>
+          </Link>
+          <Link href="/workspace?view=news" prefetch={false} title="棱视资讯 · 共享积分与 AI 摘要" aria-current={activeView === "news" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Newspaper /> <span>棱视资讯</span>
+          </Link>
+          {!collapsed && <div className="ws-sidebar-divider">开发者与协同</div>}
+          <Link href="/workspace?view=tokens" prefetch={false} title="一键申请免费 1 额度 API Token 与 MCP 令牌" aria-current={activeView === "tokens" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <KeyRound /> <span>申请 Token</span>
+          </Link>
+          <Link href="/workspace?view=agents&sub=mcp" prefetch={false} title="多 Agent 协同（Codex / WorkBuddy / Orca / 广场）" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
+            <Network /> <span>多 Agent 协同</span>
           </Link>
         </nav>
         <div className="ws-recent">

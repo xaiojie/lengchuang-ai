@@ -1,4 +1,6 @@
 import { getDb } from "@/db";
+import type { AutoRouteDecision, LcCardPayload } from "@/lib/agent/auto-router";
+import { serializeLcCardsMarkdown } from "@/lib/agent/auto-router";
 import type { UploadedAttachmentInput } from "@/lib/agent/attachments";
 import { streamChatCompletion } from "@/lib/agent/llm-client";
 import type { Provider, ReasoningEffort } from "@/lib/models";
@@ -27,7 +29,7 @@ export interface ActiveChatRunSnapshot {
 }
 
 export type ChatRunEvent =
-  | { event: "meta"; data: { sessionId: string; title: string; isNew: boolean; userMessageId: string; assistantMessageId: string } }
+  | { event: "meta"; data: { sessionId: string; title: string; isNew: boolean; userMessageId: string; assistantMessageId: string; route?: AutoRouteDecision } }
   | { event: "snapshot"; data: ActiveChatRunSnapshot }
   | { event: "reasoning"; data: { chunk: string } }
   | { event: "delta"; data: { chunk: string } }
@@ -64,6 +66,9 @@ export interface StartChatRunParams {
   accountId: string | null;
   effectiveTier: MembershipTier;
   shouldAutoName: boolean;
+  routeDecision?: AutoRouteDecision;
+  systemAddendum?: string;
+  cards?: LcCardPayload[];
 }
 
 class ChatRunManager {
@@ -175,6 +180,7 @@ class ChatRunManager {
         isNew: params.isNew,
         userMessageId: params.userMessageId,
         assistantMessageId,
+        route: params.routeDecision,
       },
     });
 
@@ -203,6 +209,15 @@ class ChatRunManager {
         signal: run.controller.signal,
       });
 
+      if (params.systemAddendum && llmMessages.length > 0 && llmMessages[0].role === "system") {
+        llmMessages[0] = {
+          ...llmMessages[0],
+          content: `${typeof llmMessages[0].content === "string" ? llmMessages[0].content : ""}\n\n${params.systemAddendum}`,
+        };
+      }
+
+      const cardsMarkdown = params.cards?.length ? serializeLcCardsMarkdown(params.cards) : "";
+
       const turn = await streamChatCompletion({
         provider: params.provider,
         model: params.model,
@@ -219,8 +234,17 @@ class ChatRunManager {
         },
       });
 
+      if (cardsMarkdown) {
+        run.snapshot.content += cardsMarkdown;
+        this.broadcast(run, { event: "delta", data: { chunk: cardsMarkdown } });
+      }
+
       const doneIso = new Date().toISOString();
-      const replyContent = turn.content.trim() || run.snapshot.content.trim() || "（模型未返回正文内容）";
+      const baseContent = turn.content.trim() || run.snapshot.content.trim() || "（模型未返回正文内容）";
+      const replyContent =
+        cardsMarkdown && !baseContent.includes("```lc-card")
+          ? `${baseContent}${cardsMarkdown}`
+          : baseContent;
       const reasoningText = turn.reasoning.trim() || run.snapshot.reasoning.trim() || null;
 
       await db

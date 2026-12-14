@@ -31,7 +31,10 @@ export function WorkspaceShell() {
     rawView === "videos" ||
     rawView === "agents" ||
     rawView === "chat" ||
-    rawView === "billing"
+    rawView === "billing" ||
+    rawView === "mall" ||
+    rawView === "news" ||
+    rawView === "tokens"
       ? rawView
       : "new";
   const rawTab = search.get("tab");
@@ -44,6 +47,7 @@ export function WorkspaceShell() {
   const keyProvider = isProvider(rawProvider) ? rawProvider : undefined;
   const plazaBuyProjectId = search.get("buy") ?? undefined;
   const plazaPurchasedProjectId = search.get("purchased") ?? undefined;
+  const initialQuery = search.get("q") ?? undefined;
   return (
     <Workspace
       projectId={projectId}
@@ -54,6 +58,7 @@ export function WorkspaceShell() {
       keyProvider={keyProvider}
       plazaBuyProjectId={plazaBuyProjectId}
       plazaPurchasedProjectId={plazaPurchasedProjectId}
+      initialQuery={initialQuery}
     />
   );
 }
