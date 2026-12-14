@@ -20,6 +20,10 @@ export interface PrismNewsDigest {
 const NEWS_CACHE_TTL_MS = 60_000;
 let cachedDigest: { expiresAt: number; data: PrismNewsDigest } | null = null;
 
+export function invalidatePrismNewsCache(): void {
+  cachedDigest = null;
+}
+
 function newsPublicUrl(): string {
   return (process.env.LC_PRISM_NEWS_PUBLIC_URL?.trim() || "https://www.prism-ai.cn/prism_news/").replace(/\/+$/, "/");
 }
