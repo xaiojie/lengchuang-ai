@@ -93,10 +93,7 @@ export function WorkspaceMall({
     }
     setSsoLoading(true);
     try {
-      const res = await api<{ ssoUrl: string }>("/api/ecosystem/sso-ticket", {
-        method: "POST",
-        body: JSON.stringify({ target: "mall" }),
-      });
+      const res = await api<{ ssoUrl: string }>("/api/ecosystem/sso-ticket", { target: "mall" });
       const base = new URL(res.ssoUrl);
       if (sku) base.searchParams.set("sku", sku);
       setEmbeddedUrl(base.toString());

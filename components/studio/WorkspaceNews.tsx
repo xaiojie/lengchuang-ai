@@ -23,6 +23,7 @@ export function WorkspaceNews({
 }) {
   const [mode, setMode] = useState<"digest" | "portal">("digest");
   const [digest, setDigest] = useState<PrismNewsDigest | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [portalUrl, setPortalUrl] = useState("https://www.prism-ai.cn/prism_news/");
@@ -50,12 +51,11 @@ export function WorkspaceNews({
     setMode("portal");
     if (!signedIn) return;
     try {
-      const res = await api<{ ssoUrl: string }>("/api/ecosystem/sso-ticket", {
-        method: "POST",
-        body: JSON.stringify({ target: "prism_news" }),
-      });
-      setPortalUrl(res.ssoUrl);
-      setSsoReady(true);
+      const res = await api<{ ssoUrl: string }>("/api/ecosystem/sso-ticket", { target: "prism_news" });
+      if (res.ssoUrl) {
+        setPortalUrl(res.ssoUrl);
+        setSsoReady(true);
+      }
     } catch {
       setSsoReady(false);
     }
@@ -129,9 +129,33 @@ export function WorkspaceNews({
               </div>
             )}
 
+            {digest?.categories && digest.categories.length > 0 && (
+              <div className="eco-cats" aria-label="资讯分类">
+                <button
+                  type="button"
+                  className={`eco-cat-chip${selectedCategory === "" ? " is-active" : ""}`}
+                  onClick={() => setSelectedCategory("")}
+                >
+                  全部热点 ({digest.items.length})
+                </button>
+                {digest.categories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`eco-cat-chip${selectedCategory === cat ? " is-active" : ""}`}
+                    onClick={() => setSelectedCategory(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {digest && digest.items.length > 0 ? (
               <div className="eco-news-grid">
-                {digest.items.map((item) => (
+                {digest.items
+                  .filter((item) => !selectedCategory || item.category === selectedCategory)
+                  .map((item) => (
                   <article key={item.id} className="eco-news-card">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <span className="eco-pill">{item.category}</span>

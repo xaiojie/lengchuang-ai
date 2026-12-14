@@ -58,7 +58,7 @@ export function WorkspaceTokenCenter({
     setClaiming(true);
     setError("");
     try {
-      const res = await api<TokenStatusResp>("/api/ecosystem/api-token", { method: "POST" });
+      const res = await api<TokenStatusResp>("/api/ecosystem/api-token", {});
       setData(res);
       setRevealKey(true);
     } catch (err) {
