@@ -336,18 +336,26 @@ export function WorkspaceMall({
                   </h4>
                   {aiResult.jdOffers.map((offer, i) => (
                     <div key={`jd-${i}`} className="lc-compare-item">
-                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
-                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
-                      </a>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                          <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
-                          {offer.originalPriceText && (
-                            <s className="lc-compare-note">{offer.originalPriceText}</s>
-                          )}
-                          {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
-                        </span>
-                        <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                      <div style={{ display: "flex", gap: 9, alignItems: "center" }}>
+                        {offer.imageUrl && (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={offer.imageUrl} alt={offer.title} className="eco-mini-thumb" loading="lazy" />
+                        )}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                            {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                          </a>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 3, flexWrap: "wrap" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
+                              {offer.originalPriceText && (
+                                <s className="lc-compare-note">{offer.originalPriceText}</s>
+                              )}
+                              {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
+                            </span>
+                            <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -362,18 +370,26 @@ export function WorkspaceMall({
                   </h4>
                   {aiResult.taobaoOffers.map((offer, i) => (
                     <div key={`tb-${i}`} className="lc-compare-item">
-                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
-                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
-                      </a>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                          <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
-                          {offer.originalPriceText && (
-                            <s className="lc-compare-note">{offer.originalPriceText}</s>
-                          )}
-                          {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
-                        </span>
-                        <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                      <div style={{ display: "flex", gap: 9, alignItems: "center" }}>
+                        {offer.imageUrl && (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={offer.imageUrl} alt={offer.title} className="eco-mini-thumb" loading="lazy" />
+                        )}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                            {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                          </a>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 3, flexWrap: "wrap" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
+                              {offer.originalPriceText && (
+                                <s className="lc-compare-note">{offer.originalPriceText}</s>
+                              )}
+                              {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
+                            </span>
+                            <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ))}
