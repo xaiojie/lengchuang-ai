@@ -18,6 +18,12 @@ export type AutoRouteIntent =
   | "reasoning"
   | "general";
 
+export interface AutoRouteCandidate {
+  provider: Provider;
+  model: string;
+  reasoningEffort: ReasoningEffort | null;
+}
+
 export interface AutoRouteDecision {
   intent: AutoRouteIntent;
   intentLabel: string;
@@ -27,6 +33,7 @@ export interface AutoRouteDecision {
   reasoningEffort: ReasoningEffort | null;
   autoSelected: boolean;
   agentsDispatched: string[];
+  fallbackCandidates?: AutoRouteCandidate[];
 }
 
 export interface MultiAgentSubtaskResult {
@@ -100,14 +107,26 @@ const INTENT_LABELS: Record<AutoRouteIntent, string> = {
 };
 
 export function extractShoppingQuery(prompt: string): string {
-  const cleaned = prompt
-    .replace(
-      /(请|帮我|我想|我要|能不能|麻烦|查一下|找一下|搜一下|对比一下|比较一下|顺便|看看|有没有|推荐|买一件|买个|买点|买|购买|下单|比价|价格|多少钱|京东|淘宝|天猫|和|与|在|的|吗|呢|啊|吧|？|\?|，|,|。|！|!)/gi,
-      " ",
-    )
-    .replace(/\s+/g, " ")
-    .trim();
-  return (cleaned || prompt.trim()).slice(0, 48);
+  // 1. Prefer explicitly quoted product name: 「...」 / “...” / "..."
+  const quoted = prompt.match(/[「“"《]([^」”"》]{2,40})[」”"》]/);
+  if (quoted?.[1]?.trim()) {
+    return quoted[1].trim();
+  }
+  // 2. Strip trailing comparison / instruction clauses before removing stopwords
+  const primaryClause = prompt.split(/[，,。！？!?\n]/)[0] || prompt;
+  const stripStopwords = (text: string) =>
+    text
+      .replace(
+        /(请|帮我|我想|我要|能不能|麻烦|同时|分别|一下|查一下|找一下|搜一下|检索|查询|对比|比较|顺便|看看|有没有|推荐|给出|提供|最优|最佳|购买|选购|建议|方案|买一件|买一条|买一双|买个|买点|买|下单|比价|价格|参考价|多少钱|棱创商城|棱创|商城|现货|商品|京东|淘宝|天猫|拼多多|链接|网址|以及|或者|和|与|在|的|吗|呢|啊|吧|一款|几款|一件|一条|「|」|“|”|"|'|\?|？|，|,|。|！|!)/gi,
+        " ",
+      )
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const fromFirst = stripStopwords(primaryClause);
+  if (fromFirst.length >= 2) return fromFirst.slice(0, 42);
+  const fromFull = stripStopwords(prompt);
+  return (fromFull || prompt.trim()).slice(0, 42);
 }
 
 export function classifyIntent(prompt: string): { intent: AutoRouteIntent; subIntents: AutoRouteIntent[] } {
@@ -135,57 +154,100 @@ export async function pickOptimalModelForIntent(
   intent: AutoRouteIntent,
   attachments: UploadedAttachmentInput[],
   fallback: { provider: Provider; model: string; reasoningEffort: ReasoningEffort | null },
-): Promise<{ provider: Provider; model: string; reasoningEffort: ReasoningEffort | null; reason: string }> {
+): Promise<{
+  provider: Provider;
+  model: string;
+  reasoningEffort: ReasoningEffort | null;
+  reason: string;
+  fallbackCandidates: AutoRouteCandidate[];
+}> {
   try {
     const config = await getCommercialConfig(db);
     const enabled = config.models.filter((m) => m.enabled);
-    if (enabled.length === 0) {
-      return { ...fallback, reason: "使用当前默认模型" };
+    const hasImage = attachments.some((a) => a.kind === "image");
+    const wantDeep = intent === "reasoning" || intent === "coding";
+
+    // Build fast-first healthy candidate pool (also include DB-keyed domestic fast providers for non-vision fast intents)
+    const configuredProviders = new Set(
+      config.providers
+        .filter((p) => p.enabled && Boolean(p.encryptedApiKey))
+        .map((p) => p.id.toLowerCase()),
+    );
+    if (process.env.DEEPSEEK_API_KEY?.trim()) configuredProviders.add("deepseek");
+
+    const candidates: AutoRouteCandidate[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (c: AutoRouteCandidate) => {
+      const k = `${c.provider}/${c.model}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      candidates.push(c);
+    };
+
+    // For fast interactive intents (shopping / news / general / multi_agent / video / image scripts) without image attachments,
+    // prioritize low-latency reliable providers so users get answers in 2–5s instead of waiting on saturated upstream queues.
+    if (!hasImage && !wantDeep) {
+      if (configuredProviders.has("deepseek")) {
+        pushUnique({ provider: "deepseek", model: "deepseek-chat", reasoningEffort: null });
+      }
+      if (configuredProviders.has("zhipu")) {
+        pushUnique({ provider: "zhipu" as Provider, model: "glm-4-flash", reasoningEffort: null });
+      }
     }
 
-    const hasImage = attachments.some((a) => a.kind === "image");
-    const wantDeep = intent === "reasoning" || intent === "coding" || intent === "multi_agent";
-
-    // Prefer fast/stable models for shopping/news/general; flagship models for reasoning/coding/vision
     const scoreModel = (m: (typeof enabled)[number]): number => {
       const id = `${m.providerId}/${m.modelId}`.toLowerCase();
-      let score = m.isDefault ? 40 : 10;
+      let score = m.isDefault ? 30 : 10;
       if (hasImage) {
         if (/claude|gpt-4|gemini|kimi|qwen.*vl|glm-4v/.test(id)) score += 60;
       }
       if (wantDeep) {
-        if (/sonnet|opus|deepseek-reasoner|r1|fable|pro/.test(id)) score += 50;
-        if (/flash|mini|haiku/.test(id)) score -= 10;
+        if (/sonnet|fable|deepseek-reasoner|r1|pro/.test(id)) score += 50;
+        if (/opus/.test(id)) score += 20;
       } else {
-        if (/deepseek-chat|glm-4-flash|flash|mini|sonnet|haiku|fable/.test(id)) score += 45;
-        if (/opus/.test(id)) score -= 20;
+        // claude-fable-5-2 is much faster than saturated sonnet-4-6/opus-4-7 groups
+        if (/deepseek-chat|glm-4-flash|fable|flash|mini|haiku/.test(id)) score += 55;
+        if (/sonnet/.test(id)) score += 20;
+        if (/opus/.test(id)) score -= 25;
       }
       return score;
     };
 
     const sorted = [...enabled].sort((a, b) => scoreModel(b) - scoreModel(a) || a.sortOrder - b.sortOrder);
-    const picked = sorted[0];
-    if (!picked) {
-      return { ...fallback, reason: "使用默认模型" };
+    for (const m of sorted) {
+      pushUnique({
+        provider: m.providerId as Provider,
+        model: m.modelId,
+        reasoningEffort: wantDeep ? ((m.defaultEffort as ReasoningEffort) || "medium") : null,
+      });
     }
 
-    const effort: ReasoningEffort | null = wantDeep
-      ? ((picked.defaultEffort as ReasoningEffort) || "medium")
-      : null;
+    // Also add domestic fast models as fallback for deep intents in case upstream Claude group stalls
+    if (!hasImage && wantDeep) {
+      if (configuredProviders.has("deepseek")) {
+        pushUnique({ provider: "deepseek", model: "deepseek-chat", reasoningEffort: null });
+      }
+      if (configuredProviders.has("zhipu")) {
+        pushUnique({ provider: "zhipu" as Provider, model: "glm-4-flash", reasoningEffort: null });
+      }
+    }
+
+    const picked = candidates[0] ?? fallback;
     const reason = hasImage
-      ? `识别到图片附件，自动调度多模态模型 ${picked.displayName || picked.modelId}`
+      ? `识别到图片附件，自动调度多模态模型 ${picked.model}`
       : wantDeep
-        ? `识别为「${INTENT_LABELS[intent]}」，自动匹配高阶推理模型 ${picked.displayName || picked.modelId}`
-        : `识别为「${INTENT_LABELS[intent]}」，自动匹配极速高性价比模型 ${picked.displayName || picked.modelId}`;
+        ? `识别为「${INTENT_LABELS[intent]}」，自动匹配高阶模型 ${picked.model}`
+        : `识别为「${INTENT_LABELS[intent]}」，自动匹配极速稳定模型 ${picked.model}`;
 
     return {
-      provider: picked.providerId as Provider,
-      model: picked.modelId,
-      reasoningEffort: effort,
+      provider: picked.provider,
+      model: picked.model,
+      reasoningEffort: picked.reasoningEffort,
       reason,
+      fallbackCandidates: candidates.slice(1, 4),
     };
   } catch {
-    return { ...fallback, reason: "智能路由默认匹配" };
+    return { ...fallback, reason: "智能路由默认匹配", fallbackCandidates: [] };
   }
 }
 
@@ -212,6 +274,7 @@ export async function prepareChatOrchestration(
         model: params.requestedModel,
         reasoningEffort: params.requestedEffort,
         reason: "用户手动指定模型",
+        fallbackCandidates: [] as AutoRouteCandidate[],
       };
 
   const cards: LcCardPayload[] = [];
@@ -446,6 +509,7 @@ export async function prepareChatOrchestration(
       reasoningEffort: picked.reasoningEffort,
       autoSelected: params.autoRoute,
       agentsDispatched,
+      fallbackCandidates: picked.fallbackCandidates,
     },
     systemAddendum: systemParts.join("\n\n"),
     cards,

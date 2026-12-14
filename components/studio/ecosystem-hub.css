@@ -853,6 +853,14 @@
   padding-top: 4px;
 }
 
+@media (max-width: 720px) {
+  .eco-task-capsule-region {
+    top: 56px;
+    bottom: auto;
+    right: 12px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .eco-product-card,
   .eco-tab,

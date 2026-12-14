@@ -295,11 +295,25 @@ async function fetchBochaShoppingOffers(query: string): Promise<{
 
 export async function compareShoppingAcrossPlatforms(rawQuery: string): Promise<ShoppingCompareResult> {
   const query = rawQuery.trim().slice(0, 80);
-  const [mallResult, smzdm, bocha] = await Promise.all([
+  const [mallExact, smzdm, bocha] = await Promise.all([
     searchPrismMallProducts({ q: query, limit: 6 }),
     fetchSmzdmReferenceOffers(query),
     fetchBochaShoppingOffers(query),
   ]);
+
+  let mallResult = mallExact;
+  // If exact multi-word phrase had 0 hits in Prism Mall, try a broader trailing category keyword (last 2-3 chars)
+  if (mallResult.items.length === 0 && query.length >= 4) {
+    const shortKeyword = query.slice(-3);
+    const broader = await searchPrismMallProducts({ q: shortKeyword, limit: 6 });
+    if (broader.items.length > 0) {
+      mallResult = broader;
+    } else {
+      const twoChar = query.slice(-2);
+      const broader2 = await searchPrismMallProducts({ q: twoChar, limit: 6 });
+      if (broader2.items.length > 0) mallResult = broader2;
+    }
+  }
 
   const jdOffers: ExternalCompareOffer[] = [...bocha.jd, ...smzdm.jd].slice(0, 4);
   const taobaoOffers: ExternalCompareOffer[] = [...bocha.taobao, ...smzdm.taobao].slice(0, 4);
