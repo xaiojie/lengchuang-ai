@@ -131,6 +131,102 @@
   gap: 8px;
 }
 
+.eco-cats-scroll {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.eco-cats-scroll .eco-cat-chip {
+  flex: none;
+  white-space: nowrap;
+}
+
+.eco-ai-shop-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--eco-accent) 42%, var(--eco-line));
+  background: var(--eco-surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.eco-ai-shop-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eco-ai-shop-icon {
+  color: var(--eco-accent);
+  flex: none;
+}
+
+.eco-ai-shop-input-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 40px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--eco-ink);
+  font-size: 14.5px;
+}
+
+.eco-ai-shop-submit {
+  height: 38px;
+  padding: 0 16px;
+  white-space: nowrap;
+}
+
+.eco-icon-clear {
+  border: 0;
+  background: transparent;
+  color: var(--eco-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+}
+
+.eco-quick-prompts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--eco-muted);
+}
+
+.eco-quick-chip {
+  border: 1px solid var(--eco-line);
+  background: var(--eco-soft);
+  color: var(--eco-ink);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.eco-quick-chip:hover {
+  border-color: var(--eco-accent);
+  color: var(--eco-accent);
+}
+
+.eco-mini-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+  background: var(--eco-soft);
+}
+
 .eco-cat-chip {
   border: 1px solid var(--eco-line);
   background: var(--eco-surface);
@@ -854,6 +950,15 @@
 }
 
 @media (max-width: 720px) {
+  .eco-page {
+    padding: 58px 16px 64px;
+  }
+  .eco-head h1 {
+    font-size: 19px;
+  }
+  .eco-ai-shop-submit {
+    width: 100%;
+  }
   .eco-task-capsule-region {
     top: 56px;
     bottom: auto;

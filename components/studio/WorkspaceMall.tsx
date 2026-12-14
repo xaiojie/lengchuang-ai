@@ -2,17 +2,18 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  ArrowLeft,
   ExternalLink,
   LoaderCircle,
   Package,
   Scale,
-  Search,
   ShoppingBag,
   Sparkles,
   Store,
+  X,
 } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
-import type { MallProductItem, ShoppingCompareResult } from "@/lib/platform/shopping-search";
+import type { AiShopCompareResult, MallProductItem } from "@/lib/platform/shopping-search";
 
 interface MallCatalogResp {
   items: MallProductItem[];
@@ -22,10 +23,16 @@ interface MallCatalogResp {
   mallUrl: string;
 }
 
+const QUICK_SHOP_PROMPTS = [
+  "150元以内高腰垂坠阔腿西装裤",
+  "实用耐摔的保温杯或水杯",
+  "厨房好用收纳盒，预算50元以内",
+  "男士轻薄羽绒服，对比京东和淘宝",
+];
+
 export function WorkspaceMall({
   initialQuery = "",
   signedIn,
-  onAskAiCompare,
   onRequireSignIn,
 }: {
   initialQuery?: string;
@@ -33,25 +40,26 @@ export function WorkspaceMall({
   onAskAiCompare?: (prompt: string) => void;
   onRequireSignIn?: () => void;
 }) {
-  const [mode, setMode] = useState<"browse" | "compare" | "embedded">("browse");
-  const [query, setQuery] = useState(initialQuery);
+  const [prompt, setPrompt] = useState(initialQuery);
   const [category, setCategory] = useState("");
   const [items, setItems] = useState<MallProductItem[]>([]);
   const [categories, setCategories] = useState<Array<{ name: string; count: number }>>([]);
   const [shippingCents, setShippingCents] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [error, setError] = useState("");
-  const [compareResult, setCompareResult] = useState<ShoppingCompareResult | null>(null);
-  const [comparing, setComparing] = useState(false);
+
+  const [aiResult, setAiResult] = useState<AiShopCompareResult | null>(null);
+  const [searchingAi, setSearchingAi] = useState(false);
+
+  const [embeddedOpen, setEmbeddedOpen] = useState(false);
   const [embeddedUrl, setEmbeddedUrl] = useState("https://www.prism-ai.cn/mall/");
   const [ssoLoading, setSsoLoading] = useState(false);
 
-  const loadProducts = useCallback(async (q: string, cat: string) => {
-    setLoading(true);
+  const loadProducts = useCallback(async (cat: string) => {
+    setLoadingCatalog(true);
     setError("");
     try {
       const qs = new URLSearchParams();
-      if (q.trim()) qs.set("q", q.trim());
       if (cat.trim()) qs.set("category", cat.trim());
       qs.set("limit", "24");
       const data = await api<MallCatalogResp>(`/api/ecosystem/mall/products?${qs.toString()}`);
@@ -61,34 +69,43 @@ export function WorkspaceMall({
     } catch (err) {
       setError(errorText(err));
     } finally {
-      setLoading(false);
+      setLoadingCatalog(false);
+    }
+  }, []);
+
+  const runAiShop = useCallback(async (text: string) => {
+    const clean = text.trim();
+    if (!clean) {
+      setAiResult(null);
+      return;
+    }
+    setEmbeddedOpen(false);
+    setSearchingAi(true);
+    setError("");
+    try {
+      const res = await api<AiShopCompareResult>("/api/ecosystem/mall/ai-shop", { prompt: clean });
+      setAiResult(res);
+      setShippingCents(res.shippingCents || 0);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSearchingAi(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadProducts(initialQuery, "");
-  }, [initialQuery, loadProducts]);
-
-  async function runCompare(targetQuery: string) {
-    const q = targetQuery.trim();
-    if (!q) return;
-    setMode("compare");
-    setComparing(true);
-    setError("");
-    try {
-      const res = await api<ShoppingCompareResult>(`/api/ecosystem/mall/compare?q=${encodeURIComponent(q)}`);
-      setCompareResult(res);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setComparing(false);
+    void loadProducts("");
+    if (initialQuery.trim()) {
+      void runAiShop(initialQuery);
     }
-  }
+  }, [initialQuery, loadProducts, runAiShop]);
 
   async function openEmbeddedMall(sku?: string) {
-    setMode("embedded");
+    setEmbeddedOpen(true);
     if (!signedIn) {
-      setEmbeddedUrl(sku ? `https://www.prism-ai.cn/mall/?sku=${encodeURIComponent(sku)}` : "https://www.prism-ai.cn/mall/");
+      setEmbeddedUrl(
+        sku ? `https://www.prism-ai.cn/mall/?sku=${encodeURIComponent(sku)}` : "https://www.prism-ai.cn/mall/",
+      );
       return;
     }
     setSsoLoading(true);
@@ -98,329 +115,63 @@ export function WorkspaceMall({
       if (sku) base.searchParams.set("sku", sku);
       setEmbeddedUrl(base.toString());
     } catch {
-      setEmbeddedUrl(sku ? `https://www.prism-ai.cn/mall/?sku=${encodeURIComponent(sku)}` : "https://www.prism-ai.cn/mall/");
+      setEmbeddedUrl(
+        sku ? `https://www.prism-ai.cn/mall/?sku=${encodeURIComponent(sku)}` : "https://www.prism-ai.cn/mall/",
+      );
     } finally {
       setSsoLoading(false);
     }
   }
 
-  function handleSearchSubmit(e: FormEvent) {
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (mode === "compare") {
-      void runCompare(query);
-    } else {
-      setMode("browse");
-      void loadProducts(query, category);
-    }
+    void runAiShop(prompt);
   }
 
   return (
-    <section className="eco-page" aria-label="棱创商城">
+    <section className="eco-page eco-mall-page" aria-label="棱创商城 AI 比价购">
       <header className="eco-head">
         <div>
           <h1>
             <Store size={20} />
             棱创商城
-            <span className="eco-pill">同域免登 · 边等 AI 边逛</span>
+            <span className="eco-pill">AI 自然语言选品 · 三平台同屏比价</span>
           </h1>
           <p>
-            实时直连自有渠道现货库存（单笔快递费 ¥{(shippingCents / 100).toFixed(2)}），支持与京东/淘宝一键同屏比价；无需跳出工作台，后台 AI 任务持续运行不中断。
+            直接说出你想买的东西和预算，AI 自动匹配棱创商城现货（运费 ¥{(shippingCents / 100).toFixed(0)}，免登直购）并同步列出京东与淘宝价格供决策。
           </p>
         </div>
-        <div className="eco-tabs" role="tablist" aria-label="商城视图切换">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "browse"}
-            className={`eco-tab${mode === "browse" ? " is-active" : ""}`}
-            onClick={() => setMode("browse")}
-          >
-            <ShoppingBag size={14} /> 现货严选
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "compare"}
-            className={`eco-tab${mode === "compare" ? " is-active" : ""}`}
-            onClick={() => {
-              setMode("compare");
-              if (query.trim() && !compareResult) void runCompare(query);
-            }}
-          >
-            <Scale size={14} /> 三平台比价
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "embedded"}
-            className={`eco-tab${mode === "embedded" ? " is-active" : ""}`}
-            onClick={() => void openEmbeddedMall()}
-          >
-            <Package size={14} /> 完整商城 & 订单
-          </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {embeddedOpen ? (
+            <button type="button" className="eco-btn-ghost" onClick={() => setEmbeddedOpen(false)}>
+              <ArrowLeft size={14} /> 返回 AI 比价购
+            </button>
+          ) : (
+            <button type="button" className="eco-btn-ghost" onClick={() => void openEmbeddedMall()}>
+              <Package size={14} /> 我的订单 / 完整商城
+            </button>
+          )}
         </div>
       </header>
 
-      <form className="eco-searchbar" onSubmit={handleSearchSubmit}>
-        <label className="eco-search-input">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜商品名称、货号，或输入想买的东西（如：男士轻薄羽绒服）对比京东/淘宝…"
-          />
-        </label>
-        <button type="submit" className="eco-btn-primary">
-          搜索现货
-        </button>
-        <button
-          type="button"
-          className="eco-btn-ghost"
-          disabled={!query.trim() || comparing}
-          onClick={() => void runCompare(query)}
-        >
-          <Scale size={14} /> 对比京东 / 淘宝
-        </button>
-        {onAskAiCompare && query.trim() && (
-          <button
-            type="button"
-            className="eco-btn-ghost"
-            onClick={() =>
-              onAskAiCompare(
-                `我想买「${query.trim()}」，请帮我同时检索棱创商城现货以及京东、淘宝的参考价格和链接，给出最优购买建议。`,
-              )
-            }
-          >
-            <Sparkles size={14} /> 让 AI 深度帮选
-          </button>
-        )}
-      </form>
-
-      {error && (
-        <p role="alert" className="ws-error" style={{ margin: 0 }}>
-          {error}
-        </p>
-      )}
-
-      {mode === "browse" && (
-        <>
-          {categories.length > 0 && (
-            <div className="eco-cats" aria-label="商品分类">
-              <button
-                type="button"
-                className={`eco-cat-chip${category === "" ? " is-active" : ""}`}
-                onClick={() => {
-                  setCategory("");
-                  void loadProducts(query, "");
-                }}
-              >
-                全部分类
-              </button>
-              {categories.slice(0, 14).map((c) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  className={`eco-cat-chip${category === c.name ? " is-active" : ""}`}
-                  onClick={() => {
-                    setCategory(c.name);
-                    void loadProducts(query, c.name);
-                  }}
-                >
-                  {c.name} ({c.count})
-                </button>
-              ))}
-            </div>
-          )}
-
-          {loading ? (
-            <div className="ws-chat-mode-empty" style={{ minHeight: 240 }}>
-              <LoaderCircle size={22} className="ws-spin" />
-              <p>正在同步棱创商城实时商品目录…</p>
-            </div>
-          ) : items.length === 0 ? (
-            <div className="eco-card" style={{ alignItems: "center", textAlign: "center", padding: 36 }}>
-              <p style={{ margin: 0, color: "var(--muted)" }}>
-                未在棱创商城找到「{query || category}」对应现货，你可以试试切换关键词，或直接点「对比京东 / 淘宝」查看全网参考价。
-              </p>
-              <div style={{ display: "flex", gap: 10 }}>
-                <button
-                  type="button"
-                  className="eco-btn-ghost"
-                  onClick={() => {
-                    setQuery("");
-                    setCategory("");
-                    void loadProducts("", "");
-                  }}
-                >
-                  查看全部现货
-                </button>
-                {query.trim() && (
-                  <button type="button" className="eco-btn-primary" onClick={() => void runCompare(query)}>
-                    全网三平台比价
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="eco-product-grid">
-              {items.map((item) => (
-                <article key={item.sku} className="eco-product-card">
-                  {item.imageUrl ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img src={item.imageUrl} alt={item.name} className="eco-product-thumb" loading="lazy" />
-                  ) : (
-                    <div className="eco-product-thumb">
-                      <ShoppingBag size={28} />
-                    </div>
-                  )}
-                  <div className="eco-product-body">
-                    <div className="eco-product-name" title={item.name}>{item.name}</div>
-                    <div className="eco-product-meta">
-                      <span>{item.category}</span>
-                      <span>货号 {item.sku}</span>
-                    </div>
-                    <div className="eco-product-meta">
-                      <span className="eco-price">¥{item.priceYuan}</span>
-                      <span>{item.stock !== null ? `库存 ${item.stock}` : "现货可拍"}</span>
-                    </div>
-                    {item.sizes.length > 0 && (
-                      <div className="lc-compare-note">尺码：{item.sizes.slice(0, 6).join(" / ")}</div>
-                    )}
-                    <div className="eco-product-actions">
-                      <button
-                        type="button"
-                        className="eco-btn-primary"
-                        style={{ flex: 1 }}
-                        onClick={() => void openEmbeddedMall(item.sku)}
-                      >
-                        站内免登下单
-                      </button>
-                      <button
-                        type="button"
-                        className="eco-btn-ghost"
-                        title="对比京东与淘宝同款价格"
-                        onClick={() => {
-                          setQuery(item.name.slice(0, 24));
-                          void runCompare(item.name.slice(0, 24));
-                        }}
-                      >
-                        比价
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
-      {mode === "compare" && (
-        <div className="eco-card">
-          {comparing ? (
-            <div className="ws-chat-mode-empty" style={{ minHeight: 200 }}>
-              <LoaderCircle size={22} className="ws-spin" />
-              <p>正在并行查询棱创商城、京东与淘宝比价数据…</p>
-            </div>
-          ) : !compareResult ? (
-            <p style={{ margin: 0, color: "var(--muted)" }}>
-              在上方输入你想买的商品名称（例如：雪中飞轻薄羽绒服、降噪耳机、咖啡豆），点击「对比京东 / 淘宝」即可同屏比价。
-            </p>
-          ) : (
-            <>
-              <div className="lc-rich-card-head">
-                <div className="lc-rich-card-title">
-                  <Scale size={16} />
-                  <span>「{compareResult.query}」三平台比价结果</span>
-                </div>
-                <span className="eco-pill">棱创商城运费 ¥{(compareResult.shippingCents / 100).toFixed(2)}</span>
-              </div>
-
-              <div className="lc-compare-cols">
-                <div className="lc-compare-col is-highlight">
-                  <h4>
-                    <span>棱创商城（真实库存）</span>
-                    <span className="eco-pill">{compareResult.mallItems.length} 款</span>
-                  </h4>
-                  {compareResult.mallItems.length === 0 ? (
-                    <p className="lc-compare-note">暂无同名现货，可返回现货严选按分类挑选。</p>
-                  ) : (
-                    compareResult.mallItems.map((item) => (
-                      <div key={item.sku} className="lc-compare-item">
-                        <strong style={{ color: "var(--ink)" }}>{item.name}</strong>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                          <span className="eco-price" style={{ fontSize: 15 }}>¥{item.priceYuan}</span>
-                          <button
-                            type="button"
-                            className="eco-btn-primary"
-                            style={{ padding: "4px 9px", fontSize: 11.5 }}
-                            onClick={() => void openEmbeddedMall(item.sku)}
-                          >
-                            免登直购
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="lc-compare-col">
-                  <h4>
-                    <span>京东参考</span>
-                    <span className="lc-compare-note">{compareResult.jdOffers.length} 条</span>
-                  </h4>
-                  {compareResult.jdOffers.map((offer, i) => (
-                    <div key={`jd-${i}`} className="lc-compare-item">
-                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
-                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
-                      </a>
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <strong>{offer.priceText}</strong>
-                        <span className="lc-compare-note">{offer.priceNote}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="lc-compare-col">
-                  <h4>
-                    <span>淘宝 / 天猫参考</span>
-                    <span className="lc-compare-note">{compareResult.taobaoOffers.length} 条</span>
-                  </h4>
-                  {compareResult.taobaoOffers.map((offer, i) => (
-                    <div key={`tb-${i}`} className="lc-compare-item">
-                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
-                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
-                      </a>
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <strong>{offer.priceText}</strong>
-                        <span className="lc-compare-note">{offer.priceNote}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <p className="lc-compare-note" style={{ margin: 0 }}>{compareResult.disclaimer}</p>
-            </>
-          )}
-        </div>
-      )}
-
-      {mode === "embedded" && (
+      {embeddedOpen ? (
         <div className="eco-iframe-wrap">
           <div className="eco-iframe-bar">
             <span>
               {ssoLoading
                 ? "正在同步棱创统一账号免登态…"
                 : signedIn
-                  ? "已通过棱创 AI 统一账号同步免登票据，直接在工作台完成加购与支付"
-                  : "当前为访客浏览模式，登录棱创 AI 账号即可免登下单"}
+                  ? "已免登接入棱创商城，可直接加购结算与查看订单"
+                  : "访客浏览模式，登录棱创 AI 账号即可免登下单"}
             </span>
             <div style={{ display: "flex", gap: 8 }}>
               {!signedIn && onRequireSignIn && (
-                <button type="button" className="eco-btn-primary" style={{ padding: "4px 10px", fontSize: 12 }} onClick={onRequireSignIn}>
+                <button
+                  type="button"
+                  className="eco-btn-primary"
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                  onClick={onRequireSignIn}
+                >
                   登录同步免登
                 </button>
               )}
@@ -437,6 +188,292 @@ export function WorkspaceMall({
           </div>
           <iframe src={embeddedUrl} title="棱创商城完整版" className="eco-iframe" />
         </div>
+      ) : (
+        <>
+          {/* Single unified natural-language shopping bar */}
+          <form className="eco-ai-shop-box" onSubmit={handleSubmit}>
+            <div className="eco-ai-shop-input-row">
+              <Sparkles size={17} className="eco-ai-shop-icon" aria-hidden="true" />
+              <input
+                type="text"
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="直接说需求，例如：想买 150 元以内适合送人的保温杯 / 男士轻薄羽绒服…"
+                maxLength={500}
+              />
+              {prompt && !searchingAi && (
+                <button
+                  type="button"
+                  className="eco-icon-clear"
+                  aria-label="清空输入"
+                  onClick={() => {
+                    setPrompt("");
+                    setAiResult(null);
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              )}
+              <button type="submit" className="eco-btn-primary eco-ai-shop-submit" disabled={searchingAi || !prompt.trim()}>
+                {searchingAi ? (
+                  <>
+                    <LoaderCircle size={14} className="ws-spin" /> AI 比价中…
+                  </>
+                ) : (
+                  <>
+                    <Scale size={14} /> AI 查货比价
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="eco-quick-prompts" aria-label="快捷需求示例">
+              <span>试试这样问：</span>
+              {QUICK_SHOP_PROMPTS.map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  className="eco-quick-chip"
+                  disabled={searchingAi}
+                  onClick={() => {
+                    setPrompt(sample);
+                    void runAiShop(sample);
+                  }}
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+          </form>
+
+          {error && (
+            <p role="alert" className="ws-error" style={{ margin: 0 }}>
+              {error}
+            </p>
+          )}
+
+          {/* Unified AI Analysis + 3-Platform Comparison Result */}
+          {searchingAi ? (
+            <div className="eco-card" style={{ alignItems: "center", padding: 36 }}>
+              <LoaderCircle size={24} className="ws-spin" />
+              <p style={{ margin: 0, color: "var(--eco-muted)" }}>
+                AI 正在解析你的购物需求，并同步检索棱创商城现货、京东与淘宝报价…
+              </p>
+            </div>
+          ) : aiResult ? (
+            <div className="eco-card">
+              <div className="lc-rich-card-head">
+                <div className="lc-rich-card-title">
+                  <Sparkles size={16} />
+                  <span>AI 选品与三平台比价 · 「{aiResult.intent.keyword}」</span>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {aiResult.intent.preferences.map((tag) => (
+                    <span key={tag} className="eco-pill">{tag}</span>
+                  ))}
+                  <button
+                    type="button"
+                    className="eco-btn-ghost"
+                    style={{ padding: "4px 9px", fontSize: 11.5 }}
+                    onClick={() => setAiResult(null)}
+                  >
+                    收起结果，浏览全站现货
+                  </button>
+                </div>
+              </div>
+
+              <div className="eco-news-summary" style={{ padding: "12px 14px" }}>
+                <strong style={{ display: "block", marginBottom: 4, fontSize: 12.5 }}>AI 买手决策建议</strong>
+                <div>{aiResult.aiAdvice}</div>
+              </div>
+
+              <div className="lc-compare-cols">
+                <div className="lc-compare-col is-highlight">
+                  <h4>
+                    <span>棱创商城（自有现货 · 免登直购）</span>
+                    <span className="eco-pill">{aiResult.mallItems.length} 款</span>
+                  </h4>
+                  {aiResult.mallItems.length === 0 ? (
+                    <p className="lc-compare-note">
+                      当前未在自有商城找到同名现货，可参考右侧京东/淘宝报价，或下方切换分类逛逛其他好物。
+                    </p>
+                  ) : (
+                    aiResult.mallItems.map((item) => (
+                      <div key={item.sku} className="lc-compare-item">
+                        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                          {item.imageUrl && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img src={item.imageUrl} alt={item.name} className="eco-mini-thumb" loading="lazy" />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <strong style={{ color: "var(--eco-ink)", display: "block" }}>{item.name}</strong>
+                            <span className="lc-compare-note">
+                              货号 {item.sku}{item.stock !== null ? ` · 余 ${item.stock}` : ""}
+                            </span>
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
+                          <span className="eco-price" style={{ fontSize: 15.5 }}>¥{item.priceYuan}</span>
+                          <button
+                            type="button"
+                            className="eco-btn-primary"
+                            style={{ padding: "4px 10px", fontSize: 11.5 }}
+                            onClick={() => void openEmbeddedMall(item.sku)}
+                          >
+                            站内免登下单
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="lc-compare-col">
+                  <h4>
+                    <span>京东价格参考</span>
+                    <span className="eco-pill">
+                      {aiResult.unionStatus.jdConfigured ? "京东联盟实时" : "公开比价"}
+                    </span>
+                  </h4>
+                  {aiResult.jdOffers.map((offer, i) => (
+                    <div key={`jd-${i}`} className="lc-compare-item">
+                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                      </a>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
+                          {offer.originalPriceText && (
+                            <s className="lc-compare-note">{offer.originalPriceText}</s>
+                          )}
+                          {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
+                        </span>
+                        <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="lc-compare-col">
+                  <h4>
+                    <span>淘宝 / 天猫价格参考</span>
+                    <span className="eco-pill">
+                      {aiResult.unionStatus.taobaoConfigured ? "淘宝联盟实时" : "公开比价"}
+                    </span>
+                  </h4>
+                  {aiResult.taobaoOffers.map((offer, i) => (
+                    <div key={`tb-${i}`} className="lc-compare-item">
+                      <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                        {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                      </a>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
+                          {offer.originalPriceText && (
+                            <s className="lc-compare-note">{offer.originalPriceText}</s>
+                          )}
+                          {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
+                        </span>
+                        <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <p className="lc-compare-note" style={{ margin: 0 }}>{aiResult.disclaimer}</p>
+            </div>
+          ) : null}
+
+          {/* Clean single-row scrollable categories + Prism Mall in-stock shelf */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <strong style={{ fontSize: 14.5 }}>棱创商城精选现货</strong>
+              <small style={{ color: "var(--eco-muted)" }}>点「比价」可一键对比京东/淘宝同款</small>
+            </div>
+
+            {categories.length > 0 && (
+              <div className="eco-cats eco-cats-scroll" aria-label="商品分类">
+                <button
+                  type="button"
+                  className={`eco-cat-chip${category === "" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setCategory("");
+                    void loadProducts("");
+                  }}
+                >
+                  全部现货
+                </button>
+                {categories.slice(0, 16).map((c) => (
+                  <button
+                    key={c.name}
+                    type="button"
+                    className={`eco-cat-chip${category === c.name ? " is-active" : ""}`}
+                    onClick={() => {
+                      setCategory(c.name);
+                      void loadProducts(c.name);
+                    }}
+                  >
+                    {c.name.split(",").pop()} ({c.count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {loadingCatalog ? (
+              <div className="ws-chat-mode-empty" style={{ minHeight: 200 }}>
+                <LoaderCircle size={22} className="ws-spin" />
+                <p>正在加载棱创商城精选现货…</p>
+              </div>
+            ) : (
+              <div className="eco-product-grid">
+                {items.map((item) => (
+                  <article key={item.sku} className="eco-product-card">
+                    {item.imageUrl ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img src={item.imageUrl} alt={item.name} className="eco-product-thumb" loading="lazy" />
+                    ) : (
+                      <div className="eco-product-thumb">
+                        <ShoppingBag size={28} />
+                      </div>
+                    )}
+                    <div className="eco-product-body">
+                      <div className="eco-product-name" title={item.name}>{item.name}</div>
+                      <div className="eco-product-meta">
+                        <span>{item.category.split(",").pop()}</span>
+                        <span>货号 {item.sku}</span>
+                      </div>
+                      <div className="eco-product-meta">
+                        <span className="eco-price">¥{item.priceYuan}</span>
+                        <span>{item.stock !== null ? `库存 ${item.stock}` : "现货可拍"}</span>
+                      </div>
+                      <div className="eco-product-actions">
+                        <button
+                          type="button"
+                          className="eco-btn-primary"
+                          style={{ flex: 1 }}
+                          onClick={() => void openEmbeddedMall(item.sku)}
+                        >
+                          站内免登下单
+                        </button>
+                        <button
+                          type="button"
+                          className="eco-btn-ghost"
+                          onClick={() => {
+                            const q = item.name.slice(0, 24);
+                            setPrompt(q);
+                            void runAiShop(q);
+                          }}
+                        >
+                          比价
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
       )}
     </section>
   );

@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto";
+import type { PlatformDatabase } from "@/db";
+import { streamChatCompletion } from "@/lib/agent/llm-client";
+import type { Provider } from "@/lib/models";
+import { getCommercialConfig } from "./commercial-config";
+
 export interface MallProductItem {
   sku: string;
   name: string;
@@ -16,6 +22,9 @@ export interface ExternalCompareOffer {
   platformLabel: string;
   title: string;
   priceText: string;
+  originalPriceText?: string;
+  couponText?: string;
+  imageUrl?: string | null;
   priceType: "official_api" | "deal_reference" | "search_entry";
   priceNote: string;
   url: string;
@@ -28,9 +37,26 @@ export interface ShoppingCompareResult {
   mallItems: MallProductItem[];
   jdOffers: ExternalCompareOffer[];
   taobaoOffers: ExternalCompareOffer[];
-  compareMode: "union_api" | "web_reference";
+  compareMode: "union_api" | "hybrid" | "web_reference";
+  unionStatus: {
+    jdConfigured: boolean;
+    taobaoConfigured: boolean;
+  };
   disclaimer: string;
   fetchedAt: string;
+}
+
+export interface ParsedShoppingIntent {
+  rawInput: string;
+  keyword: string;
+  fallbackKeywords: string[];
+  budgetMaxYuan: number | null;
+  preferences: string[];
+}
+
+export interface AiShopCompareResult extends ShoppingCompareResult {
+  intent: ParsedShoppingIntent;
+  aiAdvice: string;
 }
 
 function mallInternalBase(): string {
@@ -41,11 +67,31 @@ function mallPublicOrigin(): string {
   return (process.env.LC_MALL_PUBLIC_ORIGIN?.trim() || "https://www.prism-ai.cn/mall").replace(/\/+$/, "");
 }
 
+function md5Upper(input: string): string {
+  return createHash("md5").update(input, "utf8").digest("hex").toUpperCase();
+}
+
+function formatChinaTimestamp(date = new Date()): string {
+  // Format as YYYY-MM-DD HH:mm:ss in Asia/Shanghai (UTC+8) required by JD & Taobao Union APIs
+  const cn = new Date(date.getTime() + 8 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${cn.getUTCFullYear()}-${pad(cn.getUTCMonth() + 1)}-${pad(cn.getUTCDate())} ${pad(cn.getUTCHours())}:${pad(cn.getUTCMinutes())}:${pad(cn.getUTCSeconds())}`;
+}
+
+function signTopOrJdParams(params: Record<string, string>, appSecret: string): string {
+  const keys = Object.keys(params).sort();
+  let joined = appSecret;
+  for (const k of keys) {
+    if (params[k] !== undefined && params[k] !== "") {
+      joined += `${k}${params[k]}`;
+    }
+  }
+  joined += appSecret;
+  return md5Upper(joined);
+}
+
 async function fetchMallJson<T>(path: string, timeoutMs = 6000): Promise<T | null> {
-  const candidates = [
-    `${mallInternalBase()}${path}`,
-    `${mallPublicOrigin()}/api${path}`,
-  ];
+  const candidates = [`${mallInternalBase()}${path}`, `${mallPublicOrigin()}/api${path}`];
   for (const url of candidates) {
     try {
       const res = await fetch(url, {
@@ -55,7 +101,7 @@ async function fetchMallJson<T>(path: string, timeoutMs = 6000): Promise<T | nul
       if (!res.ok) continue;
       return (await res.json()) as T;
     } catch {
-      // Try fallback URL (useful during local Mac dev when 172.17.0.1:6116 is unreachable)
+      // Fallback to public URL during local dev
     }
   }
   return null;
@@ -64,7 +110,8 @@ async function fetchMallJson<T>(path: string, timeoutMs = 6000): Promise<T | nul
 function normalizeMallProduct(raw: Record<string, unknown>): MallProductItem {
   const sku = String(raw.sku ?? raw.code ?? raw.id ?? "").trim();
   const name = String(raw.name ?? raw.title ?? "棱创严选商品").trim();
-  const category = String(raw.category ?? raw.category_path ?? raw.cat ?? "严选").trim();
+  const rawCat = raw.category ?? raw.category_path ?? raw.cat ?? "严选";
+  const category = Array.isArray(rawCat) ? rawCat.map((c) => String(c)).join(" / ") : String(rawCat).trim();
   const rawPrice = Number(raw.price_cents ?? raw.priceCents ?? raw.price ?? 0);
   const priceCents = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
   const stockRaw = raw.stock;
@@ -82,7 +129,8 @@ function normalizeMallProduct(raw: Record<string, unknown>): MallProductItem {
   if (imageUrl && !/^https?:\/\//i.test(imageUrl)) {
     imageUrl = imageUrl.startsWith("/") ? `https://www.prism-ai.cn${imageUrl}` : `${mallPublicOrigin()}/${imageUrl}`;
   }
-  const rawUrl = typeof raw.url === "string" && raw.url ? raw.url : `${mallPublicOrigin()}/?sku=${encodeURIComponent(sku)}`;
+  const rawUrl =
+    typeof raw.url === "string" && raw.url ? raw.url : `${mallPublicOrigin()}/?sku=${encodeURIComponent(sku)}`;
   const productUrl = /^https?:\/\//i.test(rawUrl)
     ? rawUrl
     : `https://www.prism-ai.cn${rawUrl.startsWith("/") ? rawUrl : `/mall/${rawUrl}`}`;
@@ -148,6 +196,275 @@ export async function listPrismMallCategories(): Promise<Array<{ name: string; c
     .filter((c) => Boolean(c.name));
 }
 
+// ---------------------------------------------------------------------------
+// 1. Official JD Union API (京东联盟 jd.union.open.goods.query)
+//    Env: LC_JD_UNION_APP_KEY, LC_JD_UNION_APP_SECRET, [LC_JD_UNION_API_URL]
+// ---------------------------------------------------------------------------
+export function isJdUnionConfigured(): boolean {
+  return Boolean(process.env.LC_JD_UNION_APP_KEY?.trim() && process.env.LC_JD_UNION_APP_SECRET?.trim());
+}
+
+async function fetchJdUnionOffers(query: string, budgetMaxYuan?: number | null): Promise<ExternalCompareOffer[]> {
+  const appKey = process.env.LC_JD_UNION_APP_KEY?.trim();
+  const appSecret = process.env.LC_JD_UNION_APP_SECRET?.trim();
+  if (!appKey || !appSecret) return [];
+
+  const endpoint = process.env.LC_JD_UNION_API_URL?.trim() || "https://api.jd.com/routerjson";
+  const goodsReq: Record<string, unknown> = {
+    keyword: query,
+    pageIndex: 1,
+    pageSize: 6,
+    sortName: "inOrderCount30Days",
+    sort: "desc",
+  };
+  if (budgetMaxYuan && budgetMaxYuan > 0) {
+    goodsReq.priceTo = budgetMaxYuan;
+  }
+
+  const sysParams: Record<string, string> = {
+    method: "jd.union.open.goods.query",
+    app_key: appKey,
+    timestamp: formatChinaTimestamp(),
+    format: "json",
+    v: "1.0",
+    sign_method: "md5",
+    "360buy_param_json": JSON.stringify({ goodsReqDTO: goodsReq }),
+  };
+  sysParams.sign = signTopOrJdParams(sysParams, appSecret);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+      body: new URLSearchParams(sysParams).toString(),
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as Record<string, unknown>;
+    const respWrap = json.jd_union_open_goods_query_responce as { queryResult?: string } | undefined;
+    if (!respWrap?.queryResult) return [];
+    const inner = JSON.parse(respWrap.queryResult) as {
+      data?: Array<{
+        skuId?: number | string;
+        skuName?: string;
+        materialUrl?: string;
+        priceInfo?: { price?: number; lowestPrice?: number; lowestCouponPrice?: number };
+        shopInfo?: { shopName?: string };
+        imageInfo?: { imageList?: Array<{ url?: string }> };
+        couponInfo?: { couponList?: Array<{ discount?: number; quota?: number }> };
+      }>;
+    };
+    const list = Array.isArray(inner.data) ? inner.data : [];
+    const offers: ExternalCompareOffer[] = [];
+    for (const item of list.slice(0, 5)) {
+      const title = (item.skuName || "").trim();
+      if (!title) continue;
+      const finalPrice =
+        item.priceInfo?.lowestCouponPrice ?? item.priceInfo?.lowestPrice ?? item.priceInfo?.price ?? null;
+      const origPrice = item.priceInfo?.price ?? null;
+      const coupon = item.couponInfo?.couponList?.[0];
+      const rawUrl = (item.materialUrl || "").trim();
+      const url = rawUrl
+        ? /^https?:\/\//i.test(rawUrl)
+          ? rawUrl
+          : `https://${rawUrl}`
+        : item.skuId
+          ? `https://item.jd.com/${item.skuId}.html`
+          : `https://search.jd.com/Search?keyword=${encodeURIComponent(query)}`;
+      offers.push({
+        platform: "jd",
+        platformLabel: "京东联盟",
+        title: title.slice(0, 76),
+        priceText: finalPrice !== null ? `¥${Number(finalPrice).toFixed(2)}` : "见商品页",
+        originalPriceText:
+          origPrice !== null && finalPrice !== null && origPrice > finalPrice
+            ? `¥${Number(origPrice).toFixed(2)}`
+            : undefined,
+        couponText: coupon?.discount ? `领 ¥${coupon.discount} 券` : undefined,
+        imageUrl: item.imageInfo?.imageList?.[0]?.url || null,
+        priceType: "official_api",
+        priceNote: "京东联盟官方实时价",
+        url,
+        merchant: item.shopInfo?.shopName || "京东自营/旗舰店",
+      });
+    }
+    return offers;
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Official Taobao Union API (淘宝联盟 taobao.tbk.dg.material.optional.upgrade)
+//    Env: LC_TAOBAO_APP_KEY, LC_TAOBAO_APP_SECRET, LC_TAOBAO_ADZONE_ID
+//    Optional aggregator fallback: LC_ZHE_APPKEY, LC_ZHE_SID, LC_ZHE_PID (折淘客)
+// ---------------------------------------------------------------------------
+export function isTaobaoUnionConfigured(): boolean {
+  const official = Boolean(
+    process.env.LC_TAOBAO_APP_KEY?.trim() &&
+      process.env.LC_TAOBAO_APP_SECRET?.trim() &&
+      process.env.LC_TAOBAO_ADZONE_ID?.trim(),
+  );
+  const zhe = Boolean(
+    process.env.LC_ZHE_APPKEY?.trim() && process.env.LC_ZHE_SID?.trim() && process.env.LC_ZHE_PID?.trim(),
+  );
+  return official || zhe;
+}
+
+async function fetchTaobaoUnionOffers(query: string, budgetMaxYuan?: number | null): Promise<ExternalCompareOffer[]> {
+  // 2A. Official Taobao Open Platform (TOP)
+  const appKey = process.env.LC_TAOBAO_APP_KEY?.trim();
+  const appSecret = process.env.LC_TAOBAO_APP_SECRET?.trim();
+  const adzoneId = process.env.LC_TAOBAO_ADZONE_ID?.trim();
+  if (appKey && appSecret && adzoneId) {
+    const endpoint = process.env.LC_TAOBAO_API_URL?.trim() || "https://eco.taobao.com/router/rest";
+    const sysParams: Record<string, string> = {
+      method: "taobao.tbk.dg.material.optional.upgrade",
+      app_key: appKey,
+      timestamp: formatChinaTimestamp(),
+      format: "json",
+      v: "2.0",
+      sign_method: "md5",
+      adzone_id: adzoneId,
+      q: query,
+      page_no: "1",
+      page_size: "6",
+      sort: "total_sales_des",
+    };
+    if (budgetMaxYuan && budgetMaxYuan > 0) {
+      sysParams.end_price = String(Math.round(budgetMaxYuan));
+    }
+    sysParams.sign = signTopOrJdParams(sysParams, appSecret);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+        body: new URLSearchParams(sysParams).toString(),
+        signal: AbortSignal.timeout(6500),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          tbk_dg_material_optional_upgrade_response?: {
+            result_list?: {
+              map_data?: Array<{
+                item_basic_info?: {
+                  title?: string;
+                  pict_url?: string;
+                  shop_title?: string;
+                };
+                price_promotion_info?: {
+                  zk_final_price?: string;
+                  final_promotion_price?: string;
+                  final_promotion_path_list?: {
+                    final_promotion_path_map_data?: Array<{ promotion_title?: string }>;
+                  };
+                };
+                publish_info?: {
+                  click_url?: string;
+                  coupon_share_url?: string;
+                };
+              }>;
+            };
+          };
+        };
+        const rows = json.tbk_dg_material_optional_upgrade_response?.result_list?.map_data ?? [];
+        const offers: ExternalCompareOffer[] = [];
+        for (const item of rows.slice(0, 5)) {
+          const title = (item.item_basic_info?.title || "").trim();
+          if (!title) continue;
+          const promoPrice = item.price_promotion_info?.final_promotion_price;
+          const zkPrice = item.price_promotion_info?.zk_final_price;
+          const displayPrice = promoPrice || zkPrice;
+          const rawUrl = item.publish_info?.coupon_share_url || item.publish_info?.click_url || "";
+          const url = rawUrl
+            ? rawUrl.startsWith("//")
+              ? `https:${rawUrl}`
+              : rawUrl
+            : `https://s.taobao.com/search?q=${encodeURIComponent(query)}`;
+          const rawImg = item.item_basic_info?.pict_url || null;
+          const imageUrl = rawImg && rawImg.startsWith("//") ? `https:${rawImg}` : rawImg;
+          const couponTitle =
+            item.price_promotion_info?.final_promotion_path_list?.final_promotion_path_map_data?.[0]?.promotion_title;
+          offers.push({
+            platform: "taobao",
+            platformLabel: "淘宝联盟",
+            title: title.slice(0, 76),
+            priceText: displayPrice ? `¥${Number(displayPrice).toFixed(2)}` : "见商品页",
+            originalPriceText:
+              zkPrice && promoPrice && Number(zkPrice) > Number(promoPrice)
+                ? `¥${Number(zkPrice).toFixed(2)}`
+                : undefined,
+            couponText: couponTitle || undefined,
+            imageUrl,
+            priceType: "official_api",
+            priceNote: "淘宝联盟官方实时价",
+            url,
+            merchant: item.item_basic_info?.shop_title || "淘宝/天猫",
+          });
+        }
+        if (offers.length > 0) return offers;
+      }
+    } catch {
+      // fall through to optional zhetaoke
+    }
+  }
+
+  // 2B. Optional ZheTaoKe (折淘客) Taobao Union gateway
+  const zheKey = process.env.LC_ZHE_APPKEY?.trim();
+  const zheSid = process.env.LC_ZHE_SID?.trim();
+  const zhePid = process.env.LC_ZHE_PID?.trim();
+  if (zheKey && zheSid && zhePid) {
+    try {
+      const qs = new URLSearchParams({
+        appkey: zheKey,
+        sid: zheSid,
+        pid: zhePid,
+        q: query,
+        page: "1",
+        page_size: "6",
+        sort: "sale_num_desc",
+      });
+      if (budgetMaxYuan && budgetMaxYuan > 0) qs.set("end_price", String(Math.round(budgetMaxYuan)));
+      const res = await fetch(`https://api.zhetaoke.com:10001/api/api_quanwang.ashx?${qs.toString()}`, {
+        signal: AbortSignal.timeout(6500),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          content?: Array<{
+            tao_title?: string;
+            title?: string;
+            quanhou_jiage?: string;
+            size?: string;
+            coupon_info_money?: string;
+            pict_url?: string;
+            nick?: string;
+            item_url?: string;
+          }>;
+        };
+        const rows = Array.isArray(json.content) ? json.content : [];
+        return rows.slice(0, 5).map((item) => ({
+          platform: "taobao" as const,
+          platformLabel: "淘宝联盟",
+          title: (item.tao_title || item.title || query).slice(0, 76),
+          priceText: item.quanhou_jiage ? `¥${item.quanhou_jiage}` : "见商品页",
+          originalPriceText: item.size ? `¥${item.size}` : undefined,
+          couponText: item.coupon_info_money && Number(item.coupon_info_money) > 0 ? `领 ¥${item.coupon_info_money} 券` : undefined,
+          imageUrl: item.pict_url || null,
+          priceType: "official_api" as const,
+          priceNote: "淘宝联盟实时券后价",
+          url: item.item_url || `https://s.taobao.com/search?q=${encodeURIComponent(query)}`,
+          merchant: item.nick || "淘宝/天猫",
+        }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return [];
+}
+
 function cleanHtml(text: string): string {
   return text
     .replace(/<[^>]+>/g, " ")
@@ -159,10 +476,6 @@ function cleanHtml(text: string): string {
     .trim();
 }
 
-/**
- * Lightweight public deal aggregator (SMZDM search) for JD/Taobao reference prices.
- * Never scrapes anti-bot protected jd.com/taobao.com item pages directly.
- */
 async function fetchSmzdmReferenceOffers(query: string): Promise<{
   jd: ExternalCompareOffer[];
   taobao: ExternalCompareOffer[];
@@ -178,19 +491,23 @@ async function fetchSmzdmReferenceOffers(query: string): Promise<{
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "zh-CN,zh;q=0.9",
       },
-      signal: AbortSignal.timeout(5500),
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return { jd, taobao };
     const html = await res.text();
     const blocks = html.split('<li class="feed-row-wide').slice(1, 20);
     for (const block of blocks) {
-      const titleMatch = block.match(/class="feed-block-title"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+      const titleMatch = block.match(
+        /class="feed-block-title"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i,
+      );
       if (!titleMatch) continue;
       let href = titleMatch[1].trim();
       if (href.startsWith("//")) href = `https:${href}`;
       const title = cleanHtml(titleMatch[2]);
       if (!title) continue;
-      const priceMatch = block.match(/class="z-highlight"[^>]*>([\s\S]*?)<\/div>|class="z-highlight"[^>]*>([\s\S]*?)<\/a>/i);
+      const priceMatch = block.match(
+        /class="z-highlight"[^>]*>([\s\S]*?)<\/div>|class="z-highlight"[^>]*>([\s\S]*?)<\/a>/i,
+      );
       const priceText = cleanHtml(priceMatch?.[1] || priceMatch?.[2] || "见爆料页");
       const mallMatch = block.match(/class="feed-block-extras"[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i);
       const merchant = cleanHtml(mallMatch?.[1] || "");
@@ -202,7 +519,7 @@ async function fetchSmzdmReferenceOffers(query: string): Promise<{
           title: title.slice(0, 72),
           priceText: priceText.slice(0, 28) || "见爆料页",
           priceType: "deal_reference",
-          priceNote: "全网爆料参考价（实际以下单页为准）",
+          priceNote: "全网爆料参考价",
           url: href,
           merchant: merchant || "京东",
         });
@@ -213,7 +530,7 @@ async function fetchSmzdmReferenceOffers(query: string): Promise<{
           title: title.slice(0, 72),
           priceText: priceText.slice(0, 28) || "见爆料页",
           priceType: "deal_reference",
-          priceNote: "全网爆料参考价（实际以下单页为准）",
+          priceNote: "全网爆料参考价",
           url: href,
           merchant: merchant || "淘宝/天猫",
         });
@@ -221,14 +538,11 @@ async function fetchSmzdmReferenceOffers(query: string): Promise<{
       if (jd.length >= 4 && taobao.length >= 4) break;
     }
   } catch {
-    // Graceful fallback to search links below
+    // Graceful fallback
   }
   return { jd, taobao };
 }
 
-/**
- * Optional Bocha Web Search adapter if LC_BOCHA_API_KEY is configured.
- */
 async function fetchBochaShoppingOffers(query: string): Promise<{
   jd: ExternalCompareOffer[];
   taobao: ExternalCompareOffer[];
@@ -240,23 +554,15 @@ async function fetchBochaShoppingOffers(query: string): Promise<{
   try {
     const res = await fetch("https://api.bochaai.com/v1/web-search", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        query: `${query} 价格 京东 OR 淘宝 OR 天猫`,
-        count: 8,
-        summary: false,
-      }),
-      signal: AbortSignal.timeout(6000),
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query: `${query} 价格 京东 OR 淘宝 OR 天猫`, count: 8, summary: false }),
+      signal: AbortSignal.timeout(5500),
     });
     if (!res.ok) return { jd, taobao };
     const data = (await res.json()) as {
       data?: { webPages?: { value?: Array<{ name?: string; url?: string; snippet?: string }> } };
     };
-    const items = data.data?.webPages?.value ?? [];
-    for (const item of items) {
+    for (const item of data.data?.webPages?.value ?? []) {
       const url = item.url || "";
       const name = (item.name || "").trim();
       const snippet = (item.snippet || "").trim();
@@ -293,32 +599,48 @@ async function fetchBochaShoppingOffers(query: string): Promise<{
   return { jd, taobao };
 }
 
-export async function compareShoppingAcrossPlatforms(rawQuery: string): Promise<ShoppingCompareResult> {
+export async function compareShoppingAcrossPlatforms(
+  rawQuery: string,
+  options?: { budgetMaxYuan?: number | null; fallbackKeywords?: string[] },
+): Promise<ShoppingCompareResult> {
   const query = rawQuery.trim().slice(0, 80);
-  const [mallExact, smzdm, bocha] = await Promise.all([
-    searchPrismMallProducts({ q: query, limit: 6 }),
-    fetchSmzdmReferenceOffers(query),
-    fetchBochaShoppingOffers(query),
+  const jdConfigured = isJdUnionConfigured();
+  const taobaoConfigured = isTaobaoUnionConfigured();
+
+  const [mallExact, jdUnion, tbUnion, smzdm, bocha] = await Promise.all([
+    searchPrismMallProducts({ q: query, limit: 8 }),
+    jdConfigured ? fetchJdUnionOffers(query, options?.budgetMaxYuan) : Promise.resolve([]),
+    taobaoConfigured ? fetchTaobaoUnionOffers(query, options?.budgetMaxYuan) : Promise.resolve([]),
+    !jdConfigured || !taobaoConfigured ? fetchSmzdmReferenceOffers(query) : Promise.resolve({ jd: [], taobao: [] }),
+    !jdConfigured || !taobaoConfigured ? fetchBochaShoppingOffers(query) : Promise.resolve({ jd: [], taobao: [] }),
   ]);
 
   let mallResult = mallExact;
-  // If exact multi-word phrase had 0 hits in Prism Mall, try a broader trailing category keyword (last 2-3 chars)
-  if (mallResult.items.length === 0 && query.length >= 4) {
-    const shortKeyword = query.slice(-3);
-    const broader = await searchPrismMallProducts({ q: shortKeyword, limit: 6 });
-    if (broader.items.length > 0) {
-      mallResult = broader;
-    } else {
-      const twoChar = query.slice(-2);
-      const broader2 = await searchPrismMallProducts({ q: twoChar, limit: 6 });
-      if (broader2.items.length > 0) mallResult = broader2;
+  if (mallResult.items.length === 0) {
+    const candidates = [
+      ...(options?.fallbackKeywords ?? []),
+      ...(query.length >= 4 ? [query.slice(-3), query.slice(-2)] : []),
+    ].filter((w) => w && w.trim() && w.trim() !== query);
+    for (const kw of candidates.slice(0, 3)) {
+      const broader = await searchPrismMallProducts({ q: kw.trim(), limit: 8 });
+      if (broader.items.length > 0) {
+        mallResult = broader;
+        break;
+      }
     }
   }
 
-  const jdOffers: ExternalCompareOffer[] = [...bocha.jd, ...smzdm.jd].slice(0, 4);
-  const taobaoOffers: ExternalCompareOffer[] = [...bocha.taobao, ...smzdm.taobao].slice(0, 4);
+  // Filter by max budget if requested and at least one item fits
+  if (options?.budgetMaxYuan && options.budgetMaxYuan > 0 && mallResult.items.length > 0) {
+    const withinBudget = mallResult.items.filter((i) => i.priceCents <= options.budgetMaxYuan! * 100);
+    if (withinBudget.length > 0) {
+      mallResult = { ...mallResult, items: withinBudget };
+    }
+  }
 
-  // Always provide direct compliant search links as transparent fallback when external deals are scarce
+  const jdOffers: ExternalCompareOffer[] = [...jdUnion, ...bocha.jd, ...smzdm.jd].slice(0, 5);
+  const taobaoOffers: ExternalCompareOffer[] = [...tbUnion, ...bocha.taobao, ...smzdm.taobao].slice(0, 5);
+
   if (jdOffers.length === 0) {
     jdOffers.push({
       platform: "jd",
@@ -326,7 +648,7 @@ export async function compareShoppingAcrossPlatforms(rawQuery: string): Promise<
       title: `京东搜索「${query}」自营与旗舰店实时报价`,
       priceText: "实时价见京东页",
       priceType: "search_entry",
-      priceNote: "京东商品页有人机校验，点击直达官方实时检索",
+      priceNote: jdConfigured ? "京东联盟暂未返回匹配商品，点击直达京东实时搜" : "未配置京东联盟 Key，点击直达京东实时比价",
       url: `https://search.jd.com/Search?keyword=${encodeURIComponent(query)}&enc=utf-8`,
       merchant: "京东搜索",
     });
@@ -338,11 +660,18 @@ export async function compareShoppingAcrossPlatforms(rawQuery: string): Promise<
       title: `淘宝/天猫搜索「${query}」同款实时报价`,
       priceText: "实时价见淘宝页",
       priceType: "search_entry",
-      priceNote: "点击直达淘宝官方实时搜索结果比价",
+      priceNote: taobaoConfigured ? "淘宝联盟暂未返回匹配商品，点击直达淘宝实时搜" : "未配置淘宝联盟 Key，点击直达淘宝实时比价",
       url: `https://s.taobao.com/search?q=${encodeURIComponent(query)}`,
       merchant: "淘宝搜索",
     });
   }
+
+  const compareMode: ShoppingCompareResult["compareMode"] =
+    jdUnion.length > 0 && tbUnion.length > 0
+      ? "union_api"
+      : jdUnion.length > 0 || tbUnion.length > 0
+        ? "hybrid"
+        : "web_reference";
 
   return {
     query,
@@ -350,9 +679,179 @@ export async function compareShoppingAcrossPlatforms(rawQuery: string): Promise<
     mallItems: mallResult.items,
     jdOffers,
     taobaoOffers,
-    compareMode: "web_reference",
+    compareMode,
+    unionStatus: { jdConfigured, taobaoConfigured },
     disclaimer:
-      "棱创商城展示为实时真实库存与售价（支持站内免登下单）；京东/淘宝为全网公开导购参考价或官方搜索入口，最终价格与发货地请以下单页为准。",
+      compareMode === "union_api"
+        ? "棱创商城为自有渠道实时库存（支持站内免登下单）；京东、淘宝数据由京东联盟 / 淘宝联盟官方接口实时返回，最终券后价以下单页为准。"
+        : "棱创商城为自有渠道实时库存与售价（支持站内免登下单）；京东/淘宝支持接入京东联盟与淘宝联盟实时接口，当前无联盟商品时提供公开参考价或官方搜索直达入口。",
     fetchedAt: new Date().toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Natural-language Shopping Intent Parser + AI Buying Advice
+// ---------------------------------------------------------------------------
+function ruleParseShoppingIntent(rawInput: string): ParsedShoppingIntent {
+  const s = rawInput.trim();
+  const budgetMatch = s.match(/(\d{1,5})\s*(?:元|块|rmb|以内|以下|左右|预算)/i);
+  const budgetMaxYuan = budgetMatch ? Number(budgetMatch[1]) : null;
+  const quoted = s.match(/[「“"《]([^」”"》]{2,36})[」”"》]/);
+  let keyword = quoted?.[1]?.trim() || "";
+  if (!keyword) {
+    keyword = s
+      .replace(/(\d{1,5}\s*(?:元|块|rmb)?\s*(?:以内|以下|左右|预算)?)/gi, " ")
+      .replace(
+        /(请|帮我|我想|我要|找一下|查一下|搜一下|推荐|买一件|买一条|买一个|买个|买点|买|购买|对比|比价|适合|送人|送爸妈|送朋友|家里用|办公室用|性价比高|便宜|好用|京东|淘宝|天猫|棱创商城|商城|价格|链接|的|一款|几款|？|\?|，|,|。)/gi,
+        " ",
+      )
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 32);
+  }
+  if (!keyword) keyword = s.slice(0, 24);
+  const preferences: string[] = [];
+  if (budgetMaxYuan) preferences.push(`预算 ≤ ¥${budgetMaxYuan}`);
+  if (/送人|送礼|礼盒|送爸妈|送朋友/.test(s)) preferences.push("适合送礼");
+  if (/轻薄|便携|小巧/.test(s)) preferences.push("轻便易携");
+  if (/耐用|结实|品质|大牌/.test(s)) preferences.push("注重品质");
+  if (/性价比|便宜|实惠|划算/.test(s)) preferences.push("高性价比");
+
+  return {
+    rawInput: s,
+    keyword,
+    fallbackKeywords: keyword.length >= 4 ? [keyword.slice(-3), keyword.slice(-2)] : [],
+    budgetMaxYuan,
+    preferences,
+  };
+}
+
+async function pickFastShopLlm(db: PlatformDatabase): Promise<{ provider: Provider; model: string } | null> {
+  try {
+    const cfg = await getCommercialConfig(db);
+    const hasKey = new Set(cfg.providers.filter((p) => p.enabled && Boolean(p.encryptedApiKey)).map((p) => p.id.toLowerCase()));
+    if (process.env.DEEPSEEK_API_KEY?.trim() || hasKey.has("deepseek")) {
+      return { provider: "deepseek", model: "deepseek-chat" };
+    }
+    if (hasKey.has("zhipu")) {
+      return { provider: "zhipu" as Provider, model: "glm-4-flash" };
+    }
+    const fastEnabled = cfg.models.find((m) => m.enabled && /fable|flash|mini/i.test(m.modelId)) ?? cfg.models.find((m) => m.enabled);
+    if (fastEnabled) {
+      return { provider: fastEnabled.providerId as Provider, model: fastEnabled.modelId };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function aiShopAndCompare(db: PlatformDatabase, rawInput: string): Promise<AiShopCompareResult> {
+  const ruleIntent = ruleParseShoppingIntent(rawInput);
+  let intent = ruleIntent;
+  const llm = await pickFastShopLlm(db);
+
+  // Step 1: Fast LLM natural language intent extraction (only when input looks like a natural sentence)
+  if (llm && rawInput.trim().length >= 8) {
+    try {
+      const turn = await streamChatCompletion({
+        provider: llm.provider,
+        model: llm.model,
+        maxRetries: 0,
+        signal: AbortSignal.timeout(4000),
+        messages: [
+          {
+            role: "system",
+            content:
+              '你是电商导购搜索解析器。把用户的中文购物需求拆解成精准检索 JSON：{"keyword":"2~10字核心商品名","fallbackKeywords":["更宽泛的品类词1","品类词2"],"budgetMaxYuan":数字或null,"preferences":["偏好标签1","偏好标签2"]}。仅返回严格 JSON。',
+          },
+          { role: "user", content: rawInput.slice(0, 300) },
+        ],
+      });
+      const match = turn.content.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]) as {
+          keyword?: string;
+          fallbackKeywords?: unknown;
+          budgetMaxYuan?: unknown;
+          preferences?: unknown;
+        };
+        if (typeof parsed.keyword === "string" && parsed.keyword.trim().length >= 2) {
+          intent = {
+            rawInput: rawInput.trim(),
+            keyword: parsed.keyword.trim().slice(0, 32),
+            fallbackKeywords: Array.isArray(parsed.fallbackKeywords)
+              ? parsed.fallbackKeywords.map((x) => String(x).trim()).filter(Boolean).slice(0, 3)
+              : ruleIntent.fallbackKeywords,
+            budgetMaxYuan:
+              typeof parsed.budgetMaxYuan === "number" && parsed.budgetMaxYuan > 0
+                ? parsed.budgetMaxYuan
+                : ruleIntent.budgetMaxYuan,
+            preferences: Array.isArray(parsed.preferences)
+              ? parsed.preferences.map((x) => String(x).trim()).filter(Boolean).slice(0, 4)
+              : ruleIntent.preferences,
+          };
+        }
+      }
+    } catch {
+      // Keep deterministic intent
+    }
+  }
+
+  // Step 2: Parallel search across Prism Mall + JD Union + Taobao Union
+  const compared = await compareShoppingAcrossPlatforms(intent.keyword, {
+    budgetMaxYuan: intent.budgetMaxYuan,
+    fallbackKeywords: intent.fallbackKeywords,
+  });
+
+  // Step 3: Concise AI buying decision summary
+  let aiAdvice =
+    compared.mallItems.length > 0
+      ? `已为你定位核心需求「${intent.keyword}」：棱创商城当前有 ${compared.mallItems.length} 款现货（低至 ¥${Math.min(...compared.mallItems.map((i) => i.priceCents)) / 100}，单笔运费 ¥${(compared.shippingCents / 100).toFixed(0)}），支持免登直接下单；同时已列出京东与淘宝比价入口，建议对比价差与发货时效后决策。`
+      : `已为你解析需求「${intent.keyword}」：棱创商城当前暂无同名现货，已为你整理京东与淘宝参考/直达比价入口，可直接点选对比下单。`;
+
+  if (llm) {
+    try {
+      const mallBrief = compared.mallItems
+        .slice(0, 4)
+        .map((i) => `${i.name} ¥${i.priceYuan}`)
+        .join("；");
+      const jdBrief = compared.jdOffers
+        .slice(0, 3)
+        .map((o) => `${o.title} (${o.priceText})`)
+        .join("；");
+      const tbBrief = compared.taobaoOffers
+        .slice(0, 3)
+        .map((o) => `${o.title} (${o.priceText})`)
+        .join("；");
+      const turn = await streamChatCompletion({
+        provider: llm.provider,
+        model: llm.model,
+        maxRetries: 0,
+        signal: AbortSignal.timeout(4500),
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是专业电商买手，请用 2~3 句简洁干练的中文给出客观的购买决策建议（100 字以内），优先说明棱创商城是否有高性价比现货可免登直购，再结合京东/淘宝参考价给出决策要点，不编造不存在的价格。",
+          },
+          {
+            role: "user",
+            content: `用户需求：${rawInput}\n核心词：${intent.keyword}\n棱创商城现货：${mallBrief || "无同名现货"}\n京东：${jdBrief}\n淘宝：${tbBrief}`,
+          },
+        ],
+      });
+      if (turn.content.trim().length >= 12) {
+        aiAdvice = turn.content.trim().slice(0, 300);
+      }
+    } catch {
+      // keep fallback advice
+    }
+  }
+
+  return {
+    ...compared,
+    intent,
+    aiAdvice,
   };
 }
