@@ -794,25 +794,27 @@ export function WorkspaceChat({
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              className={`ws-autoroute-toggle${autoRoute ? " is-on" : ""}`}
-              disabled={streaming}
-              title={autoRoute ? "当前自动根据需求选择最佳模型与工具，点击切换手动指定" : "点击恢复自动智能选模型"}
-              onClick={() => {
-                setAutoRoute((prev) => {
-                  const next = !prev;
-                  setShowManualPicker(!next);
-                  return next;
-                });
-              }}
-            >
-              <Sparkles size={13} aria-hidden="true" />
-              <span>{autoRoute ? "Auto 智能选模型" : "手动模型"}</span>
-            </button>
-            {(!autoRoute || showManualPicker) && (
-              <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
-            )}
+            <div className="ws-composer-model-slot">
+              <button
+                type="button"
+                className={`ws-autoroute-toggle${autoRoute ? " is-on" : ""}`}
+                disabled={streaming}
+                title={autoRoute ? "当前自动根据需求选择最佳模型与工具，点击切换手动指定" : "点击恢复自动智能选模型"}
+                onClick={() => {
+                  setAutoRoute((prev) => {
+                    const next = !prev;
+                    setShowManualPicker(!next);
+                    return next;
+                  });
+                }}
+              >
+                <Sparkles size={13} aria-hidden="true" />
+                <span>{autoRoute ? "Auto 智能选模型" : "手动模型"}</span>
+              </button>
+              {(!autoRoute || showManualPicker) && (
+                <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
+              )}
+            </div>
             {streaming ? (
               <button
                 type="button"
