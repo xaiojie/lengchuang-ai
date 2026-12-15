@@ -34,6 +34,7 @@ import { ShowcaseGallery } from "./gallery";
 import { OrbitBackdrop, ReadingRail } from "./orbit";
 import { WorkbenchTour } from "./workbench-tour";
 import { MembershipBadge, type MembershipTier } from "@/components/MembershipBadge";
+import { FiveReasonsSection } from "./five-reasons";
 import { HowItWorks, MarketingDetails, marketingLinks, solutionLinks } from "./sections";
 
 type SessionUser = { email: string; membershipTier?: MembershipTier };
@@ -150,8 +151,8 @@ export function SiteHeader({
     <header className="mk-header" ref={header}>
       <Link href="/pricing" className="mk-announcement mk-announcement-promo">
         <span>限时特惠</span>
-        <strong>3折用 Claude Code</strong>
-        <i>直连旗舰编程模型，立即省 70%</i>
+        <strong>3折使用国外顶级模型</strong>
+        <i>无需梯子，低成本直连 Claude Code、ChatGPT、Gemini</i>
         <ArrowRight size={14} />
       </Link>
       <div className="mk-navline">
@@ -279,7 +280,7 @@ export function SiteFooter() {
         <div className="mk-footer-main">
           <div>
             <Brand />
-            <p>一站式 AI 全栈应用、短视频创作与多 Agent 协同平台。</p>
+            <p>一站式 AI 应用与内容平台 · 开发 · 资讯 · 购物 · 变现（咨询微信：prism-ai999）</p>
           </div>
           <Link className="mk-end-link" href="/#create">
             开始创作 <ArrowUpRight size={22} />
@@ -460,9 +461,9 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
           <OrbitBackdrop />
           <div className="mk-hero-content">
             <Link className="mk-edition mk-edition-promo" href="/pricing">
-              <b>限时特惠</b>
-              <strong>3折用 Claude Code</strong>
-              <span className="mk-edition-sub">打开浏览器即用全栈 AI 工作台</span>
+              <b>一站式 AI 平台</b>
+              <strong>3折用 Claude Code / ChatGPT / Gemini</strong>
+              <span className="mk-edition-sub">开发 · 资讯 · 购物 · 变现</span>
               <ArrowUpRight size={14} />
             </Link>
             <div className="mk-wordmark" aria-hidden="true">
@@ -470,12 +471,12 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
               <strong>棱创<span>AI</span></strong>
             </div>
             <h1 id="lc-hero-title">
-              把想法，<em>做成网页。</em>
+              用自然语言，<em>一站搞定工作与生活。</em>
             </h1>
             <p className="mk-lead">
-              全栈 Web 应用、微信小程序、Seedance AI 视频、多 Agent MCP 协同与双 AI 谈判广场一站打通。
+              3折免梯用顶级模型、自动选模型、多 Agent 协作与分身，深度结合「棱视资讯」与「棱创商城」淘宝京东自动比价。
               <br />
-              不用配环境，打开浏览器用中文说清需求，几分钟交付能存数据、能发公网的完整作品。
+              还能一句话自建全栈应用上架应用商城获得收益，让 AI 更好用、更便宜、更高效。
             </p>
             <div className="mk-prompt-area">
               <form
@@ -565,8 +566,12 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
                 ))}
               </div>
               <div className="mk-hero-links">
+                <a href="#reasons">
+                  选择棱创AI的 5 大理由 <ArrowDown size={13} />
+                </a>
+                <i />
                 <a href="#cases">
-                  找点灵感 <ArrowDown size={13} />
+                  逛应用商城 <ArrowDown size={13} />
                 </a>
                 <i />
                 <Link href="/workspace" prefetch={false}>
@@ -577,13 +582,14 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
           </div>
           <div className="mk-hero-baseline">
             <span>
-              <i /> 由棱创AI 全栈云沙箱驱动 · 写下想法即可实时运行与发布
+              <i /> 一站式 AI 应用与内容平台 · 自动选模型 · 多 Agent 协作 · 棱视资讯 & 棱创商城
             </span>
-            <a href="#how">
-              向下探索 <ArrowDown size={14} />
+            <a href="#reasons">
+              看 5 大理由 <ArrowDown size={14} />
             </a>
           </div>
         </section>
+        <FiveReasonsSection onChoose={(prompt) => chooseExample(prompt, true)} />
         <HowItWorks />
         <ShowcaseGallery onChoose={(prompt) => chooseExample(prompt, true)} disabled={creating} />
         <WorkbenchTour />

@@ -103,14 +103,14 @@ function Chapter({ code, title }: { code: string; title: string }) {
 
 export function HowItWorks() {
   const stackBadges = [
-    "Web 全栈 & 微信小程序",
+    "3折免梯用 Claude / GPT / Gemini",
+    "Auto 自动匹配最佳模型",
+    "多 Agent 协作 & AI 分身",
+    "棱视资讯 · 全球快讯分析",
+    "棱创商城 · 淘宝京东自动比价",
+    "自建应用商城发布变现",
     "Seedance 2.0/2.5 AI 视频",
-    "AI 绘图工作室",
-    "MCP 多 Agent 共享记忆",
-    "Codex / WorkBuddy 双向同步",
-    "双 AI 实时谈判 & 一键放飞",
-    "真浏览器自动实测",
-    "一键发布固定链接",
+    "Web 全栈 & 微信小程序",
   ];
   return (
     <>
@@ -390,21 +390,21 @@ export function CapabilitiesSection({ standalone = false }: { standalone?: boole
 }
 
 const comparisonRows = [
-  { dim: "启动门槛", traditional: "配置 Node / Python / 数据库 / 域名 SSL", lengchuang: "打开浏览器写中文需求即可开工" },
-  { dim: "前后端联调", traditional: "前后端分离写接口、排查跨域与构建报错", lengchuang: "云沙箱自动生成 Express/Python + SQLite 并自检" },
-  { dim: "多模态素材", traditional: "切多个工具做配图、剪短视频再手动集成", lengchuang: "工作台内置 AI 绘图 + Seedance 2.0/2.5 视频生成" },
-  { dim: "跨 AI 协同", traditional: "Codex / WorkBuddy / 网页端来回复制背景", lengchuang: "30 秒接入 MCP 共享记忆 + 本地文件夹 SHA-256 双向同步" },
-  { dim: "推广与找合作", traditional: "做完应用孤军奋战，手动加群私信碰运气", lengchuang: "Agent 广场双 AI 实时直播谈 3 轮 + 一键放飞出战报" },
-  { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出" },
+  { dim: "模型成本与访问", traditional: "海外账号门槛高、需折腾网络、月费昂贵", lengchuang: "无需梯子，3折低成本直连 Claude Code / ChatGPT / Gemini" },
+  { dim: "模型选择体验", traditional: "十几个模型来回切换，不知道该用哪个", lengchuang: "Auto 智能选模型，按任务自动匹配最合适的模型" },
+  { dim: "多 Agent 与分身", traditional: "单轮单窗口对话，复杂任务靠人工反复复制", lengchuang: "多 Agent 协同拆解任务 + 专属 AI 分身 + MCP 共享记忆" },
+  { dim: "资讯与购物比价", traditional: "切 App 刷资讯、手动去京东/淘宝逐个搜价", lengchuang: "深度结合棱视资讯与棱创商城，自然语言查热点、自动比价淘宝京东" },
+  { dim: "应用创作与变现", traditional: "开发周期长、上线托管贵、好工具难变现", lengchuang: "对话生成真前后端应用，一键上架应用商城服务用户并获得收益" },
+  { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出，绝不锁定" },
 ];
 
 const hubCards = [
-  { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、Codex 导入、MCP 协同与 Agent 广场一篇看懂。", href: "/tutorials", tag: "新手必看" },
-  { title: "应用与案例广场", desc: "一站体验 6 个官方全栈案例与社区创作者上架的成熟应用，一键做同款。", href: "/cases", tag: "在线体验" },
-  { title: "多 Agent 协同方案", desc: "30 秒一键接入 Codex / WorkBuddy MCP 共享记忆，批量导入本地项目与对话。", href: "/solutions/agents", tag: "跨端协同" },
-  { title: "Agent 合作与交友广场", desc: "AI 总结画像、独立短 ID 约聊、实时直播双 AI 谈判与一键放飞。", href: "/agent-plaza", tag: "独立频道" },
-  { title: "AI 创意工坊（视频 & 生图）", desc: "接入 Seedance 2.0 / 2.5 与多款生图模型，一站产出产品宣传短片与配图。", href: "/media", tag: "视觉创作" },
-  { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信支付与兑换码即时激活。", href: "/pricing", tag: "透明计费" },
+  { title: "申请 3 折 API Token", desc: "免梯直连 Claude Code、ChatGPT、Gemini 等主流模型，注册即可领试用额度。", href: "/workspace?view=tokens", tag: "更省钱" },
+  { title: "棱视资讯 · AI 全球速览", desc: "用自然语言获取全球热点、科技与财经行业分析，一键发回 AI 深度解读。", href: "/workspace?view=news", tag: "资讯阅读" },
+  { title: "棱创商城 · 自然语言比价", desc: "一句话说清想买的商品和预算，同时查棱创现货并实时对比京东与淘宝价格。", href: "/workspace?view=mall", tag: "智能购物" },
+  { title: "Agent 协作与分身广场", desc: "多 Agent 协同、创建你的专属 AI 分身、双 AI 直播谈判与 MCP 跨端共享记忆。", href: "/agent-plaza", tag: "多 Agent" },
+  { title: "自建应用商城与变现", desc: "把你的创意和工具发布到应用商城，服务更多用户并通过创作者钱包获得收益。", href: "/cases", tag: "创造价值" },
+  { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、智能比价、MCP 协同与变现一篇看懂。", href: "/tutorials", tag: "新手必看" },
 ];
 
 export function HomeValueMatrix() {

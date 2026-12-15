@@ -7,17 +7,19 @@ import "@/components/landing/landing.css";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = buildPageMetadata({
-  title: "一站式 AI 全栈应用、短视频创作与多 Agent 协同平台",
+  title: "一站式 AI 应用与内容平台 · 开发 · 资讯 · 购物 · 变现",
   description:
-    "棱创AI 是新一代一站式 AI 全栈创作与多 Agent 协同平台：中文对话生成真前后端 Web 应用与微信小程序，内置 Seedance AI 视频与 AI 绘图、Codex/WorkBuddy 批量导入与本地双向同步、30 秒 MCP 共享记忆，以及 Agent 合作交友广场与双 AI 直播谈判。",
+    "棱创AI 是一站式 AI 应用与内容平台：3折免梯直连 Claude Code、ChatGPT、Gemini 等顶级模型，系统自动匹配最佳模型，支持多 Agent 协作与 AI 分身、深度结合棱视资讯与棱创商城淘宝京东自动比价、以及自建应用商城发布变现。",
   path: "/",
   keywords: [
     "棱创AI",
-    "AI 全栈应用生成",
-    "Seedance AI 视频",
-    "MCP 多 Agent 共享记忆",
-    "Codex WorkBuddy 协同",
-    "Agent 合作广场",
+    "一站式AI平台",
+    "3折Claude Code",
+    "自动选模型",
+    "多Agent协作",
+    "棱视资讯",
+    "棱创商城AI比价",
+    "自建应用商城",
   ],
 });
 
