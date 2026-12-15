@@ -287,6 +287,7 @@ export function WorkspaceAgentHub({
 
   // Import Project + Chat state
   const [importTitle, setImportTitle] = useState("");
+  const importTitleManualRef = useRef(false);
   const [importSource, setImportSource] = useState<"codex" | "workbuddy" | "custom">("codex");
   const [scannedFiles, setScannedFiles] = useState<LocalScannedFile[]>([]);
   const [scannedFolderName, setScannedFolderName] = useState("");
@@ -529,7 +530,10 @@ export function WorkspaceAgentHub({
         setScannedFiles(files);
         setScannedFolderName(handle.name);
         setSkippedFiles(skipped);
-        if (!importTitle.trim()) setImportTitle(handle.name);
+        if (!importTitleManualRef.current || !importTitle.trim()) {
+          setImportTitle(handle.name);
+          importTitleManualRef.current = false;
+        }
         return;
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
@@ -546,7 +550,10 @@ export function WorkspaceAgentHub({
     setScannedFiles(files);
     setScannedFolderName(rootName);
     setSkippedFiles(skipped);
-    if (!importTitle.trim()) setImportTitle(rootName);
+    if (!importTitleManualRef.current || !importTitle.trim()) {
+      setImportTitle(rootName);
+      importTitleManualRef.current = false;
+    }
     e.target.value = "";
   }
 
@@ -1096,40 +1103,6 @@ export function WorkspaceAgentHub({
 
             <div className="ws-hub-import-form">
               <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">项目名称</label>
-                <input
-                  type="text"
-                  className="ws-hub-input"
-                  value={importTitle}
-                  onChange={(e) => setImportTitle(e.target.value)}
-                  placeholder="例如：商城后台（来自 Codex）"
-                  maxLength={96}
-                />
-              </div>
-
-              <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">来源工具</label>
-                <div className="ws-vid-pills">
-                  {(
-                    [
-                      ["codex", "Codex"],
-                      ["workbuddy", "WorkBuddy"],
-                      ["custom", "本地项目 / 其他 AI"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      className={`ws-vid-pill${importSource === val ? " is-active" : ""}`}
-                      onClick={() => setImportSource(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="ws-vid-section">
                 <label className="ws-vid-sec-label">1. 选择本地项目文件夹（可选，自动忽略 node_modules / .git）</label>
                 <input
                   ref={folderInputRef}
@@ -1155,6 +1128,44 @@ export function WorkspaceAgentHub({
                 {skippedFiles.length > 0 && (
                   <p className="ws-vid-model-desc">已自动跳过 {skippedFiles.length} 个超大或忽略文件。</p>
                 )}
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">项目名称（选择文件夹后自动生成，可按需修改）</label>
+                <input
+                  type="text"
+                  className="ws-hub-input"
+                  value={importTitle}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setImportTitle(val);
+                    importTitleManualRef.current = Boolean(val.trim());
+                  }}
+                  placeholder="选择本地文件夹后将自动填入文件夹名，也可手动输入"
+                  maxLength={96}
+                />
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">来源工具</label>
+                <div className="ws-vid-pills">
+                  {(
+                    [
+                      ["codex", "Codex"],
+                      ["workbuddy", "WorkBuddy"],
+                      ["custom", "本地项目 / 其他 AI"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`ws-vid-pill${importSource === val ? " is-active" : ""}`}
+                      onClick={() => setImportSource(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="ws-vid-section">

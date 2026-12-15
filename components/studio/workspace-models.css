@@ -4,6 +4,7 @@
 .ws-composer .ws-composer-bar {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
   gap: 10px;
 }
 .ws-composer-bar > button { white-space: nowrap; }
@@ -11,23 +12,71 @@
 .ws-composer-bar .model-picker {
   --picker-accent: var(--w-accent);
   justify-self: end;
-  gap: 9px;
+  gap: 8px;
 }
-@container workspace-composer (max-width: 405px) {
-  .ws-composer .ws-composer-bar { gap: 7px; }
-  .ws-composer-bar .model-picker { gap: 7px; }
+@container workspace-composer (max-width: 620px) {
+  .ws-composer .ws-composer-bar {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    row-gap: 8px;
+    column-gap: 8px;
+    align-items: center;
+  }
+  .ws-composer .ws-composer-bar > .ws-composer-left {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+  .ws-composer .ws-composer-bar > .ws-composer-model-slot,
+  .ws-composer .ws-composer-bar > .model-picker {
+    grid-column: 1 / 2;
+    justify-self: start;
+    justify-content: flex-start;
+    width: 100%;
+    min-width: 0;
+  }
+  .ws-composer .ws-composer-bar > .ws-submit {
+    grid-column: 2 / 3;
+    justify-self: end;
+    align-self: end;
+  }
+  .ws-composer-bar .model-picker {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .ws-composer-bar .model-trigger {
+    max-width: 100%;
+    height: 34px;
+    padding-inline: 8px;
+    gap: 5px;
+    font-size: 12.5px;
+  }
+  .ws-composer-bar .model-native select {
+    height: 34px;
+    padding-left: 8px;
+    padding-right: 24px;
+    font-size: 12.5px;
+  }
+  .ws-composer-bar .effort-trigger,
+  .ws-composer-bar .effort-native {
+    height: 34px;
+    min-width: auto;
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .ws-composer-bar span.model-readiness {
+    display: none;
+  }
+  .ws-composer-bar a.model-readiness {
+    flex-basis: 100%;
+    text-align: left;
+  }
+}
+@container workspace-composer (max-width: 390px) {
+  .ws-composer .ws-composer-bar { gap: 6px; }
   .ws-composer-bar .model-icon { display: none; }
-  .ws-composer-bar .model-trigger { gap: 4px; padding-inline: 6px; font-size: 12px; }
-  .ws-composer-bar .model-native select { padding-left: 7px; padding-right: 24px; font-size: 12px; }
-}
-@container workspace-composer (max-width: 455px) {
-  .ws-composer-bar .model-picker { flex-wrap: wrap; justify-content: flex-end; gap: 3px 6px; }
-  .ws-composer-bar .model-readiness { flex-basis: 100%; text-align: right; }
-}
-@container workspace-composer (max-width: 290px) {
-  .ws-composer-bar .model-picker { justify-content: flex-start; }
-  .ws-composer-bar .model-readiness { text-align: left; }
-  .ws-composer-bar .effort-trigger { font-size: 11px; padding-inline: 5px; }
+  .ws-composer-bar .model-trigger { padding-inline: 7px; font-size: 12px; }
+  .ws-composer-bar .effort-trigger { padding-inline: 7px; font-size: 11.5px; }
 }
 .ws-usage-filter { display:flex; justify-content:flex-end; margin-top:15px; }
 .ws-usage-filter label { display:flex; align-items:center; gap:6px; color:var(--w-muted); font-size:12px; }

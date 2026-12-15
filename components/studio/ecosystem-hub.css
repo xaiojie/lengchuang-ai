@@ -626,7 +626,7 @@
   flex-wrap: wrap;
 }
 
-/* Composer model slot & compact Auto Router toggle (fits cleanly inside 3-col grid) */
+/* Composer model slot & compact Auto Router toggle (fits cleanly inside composer grid) */
 .ws-composer-model-slot {
   display: flex;
   align-items: center;
@@ -634,6 +634,14 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
+}
+
+@container workspace-composer (max-width: 620px) {
+  .ws-composer-model-slot {
+    justify-content: flex-start;
+    gap: 6px;
+  }
 }
 
 .ws-autoroute-toggle {

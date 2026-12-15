@@ -4150,6 +4150,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .ws-vid-sec-label {
@@ -4902,6 +4903,11 @@
   max-width: 1440px;
   width: calc(100% - clamp(28px, 4vw, 72px));
   padding: 26px 0 56px;
+}
+@media (max-width: 720px) {
+  .ws-profile.ws-hub-page {
+    padding-top: 62px;
+  }
 }
 .ws-hub-page .ws-box {
   margin: 0;
