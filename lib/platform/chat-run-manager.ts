@@ -1,4 +1,6 @@
 import { getDb } from "@/db";
+import type { AutoRouteCandidate, AutoRouteDecision, LcCardPayload } from "@/lib/agent/auto-router";
+import { serializeLcCardsMarkdown } from "@/lib/agent/auto-router";
 import type { UploadedAttachmentInput } from "@/lib/agent/attachments";
 import { streamChatCompletion } from "@/lib/agent/llm-client";
 import type { Provider, ReasoningEffort } from "@/lib/models";
@@ -27,7 +29,7 @@ export interface ActiveChatRunSnapshot {
 }
 
 export type ChatRunEvent =
-  | { event: "meta"; data: { sessionId: string; title: string; isNew: boolean; userMessageId: string; assistantMessageId: string } }
+  | { event: "meta"; data: { sessionId: string; title: string; isNew: boolean; userMessageId: string; assistantMessageId: string; route?: AutoRouteDecision } }
   | { event: "snapshot"; data: ActiveChatRunSnapshot }
   | { event: "reasoning"; data: { chunk: string } }
   | { event: "delta"; data: { chunk: string } }
@@ -64,6 +66,9 @@ export interface StartChatRunParams {
   accountId: string | null;
   effectiveTier: MembershipTier;
   shouldAutoName: boolean;
+  routeDecision?: AutoRouteDecision;
+  systemAddendum?: string;
+  cards?: LcCardPayload[];
 }
 
 class ChatRunManager {
@@ -175,6 +180,7 @@ class ChatRunManager {
         isNew: params.isNew,
         userMessageId: params.userMessageId,
         assistantMessageId,
+        route: params.routeDecision,
       },
     });
 
@@ -203,24 +209,106 @@ class ChatRunManager {
         signal: run.controller.signal,
       });
 
-      const turn = await streamChatCompletion({
-        provider: params.provider,
-        model: params.model,
-        reasoningEffort: params.reasoningEffort,
-        messages: llmMessages,
-        signal: run.controller.signal,
-        onReasoningDelta: (chunk) => {
-          run.snapshot.reasoning += chunk;
-          this.broadcast(run, { event: "reasoning", data: { chunk } });
-        },
-        onContentDelta: (chunk) => {
-          run.snapshot.content += chunk;
-          this.broadcast(run, { event: "delta", data: { chunk } });
-        },
-      });
+      if (params.systemAddendum && llmMessages.length > 0 && llmMessages[0].role === "system") {
+        llmMessages[0] = {
+          ...llmMessages[0],
+          content: `${typeof llmMessages[0].content === "string" ? llmMessages[0].content : ""}\n\n${params.systemAddendum}`,
+        };
+      }
+
+      const cardsMarkdown = params.cards?.length ? serializeLcCardsMarkdown(params.cards) : "";
+
+      const attemptCandidates: AutoRouteCandidate[] = [
+        { provider: params.provider, model: params.model, reasoningEffort: params.reasoningEffort },
+        ...(params.routeDecision?.fallbackCandidates ?? []),
+      ];
+
+      let activeProvider: Provider = params.provider;
+      let activeModel = params.model;
+      let turn: Awaited<ReturnType<typeof streamChatCompletion>> | null = null;
+      let lastError: unknown = null;
+
+      for (let i = 0; i < attemptCandidates.length; i += 1) {
+        const cand = attemptCandidates[i];
+        const hasMoreFallbacks = i < attemptCandidates.length - 1;
+        const attemptController = new AbortController();
+        const onUserAbort = () => attemptController.abort(run.controller.signal.reason);
+        if (run.controller.signal.aborted) {
+          throw run.controller.signal.reason || new Error("USER_STOPPED");
+        }
+        run.controller.signal.addEventListener("abort", onUserAbort, { once: true });
+
+        let receivedAnyToken = false;
+        let ttftTimer: ReturnType<typeof setTimeout> | null = null;
+        if (hasMoreFallbacks) {
+          // If primary model produces zero tokens within 18s, fail over immediately to next healthy candidate
+          ttftTimer = setTimeout(() => {
+            if (!receivedAnyToken) {
+              attemptController.abort(new Error("TTFT_TIMEOUT_FAILOVER"));
+            }
+          }, 18_000);
+        }
+
+        try {
+          activeProvider = cand.provider;
+          activeModel = cand.model;
+          run.snapshot.provider = cand.provider;
+          run.snapshot.model = cand.model;
+          turn = await streamChatCompletion({
+            provider: cand.provider,
+            model: cand.model,
+            reasoningEffort: cand.reasoningEffort,
+            maxRetries: hasMoreFallbacks ? 0 : 1,
+            messages: llmMessages,
+            signal: attemptController.signal,
+            onReasoningDelta: (chunk) => {
+              receivedAnyToken = true;
+              if (ttftTimer) {
+                clearTimeout(ttftTimer);
+                ttftTimer = null;
+              }
+              run.snapshot.reasoning += chunk;
+              this.broadcast(run, { event: "reasoning", data: { chunk } });
+            },
+            onContentDelta: (chunk) => {
+              receivedAnyToken = true;
+              if (ttftTimer) {
+                clearTimeout(ttftTimer);
+                ttftTimer = null;
+              }
+              run.snapshot.content += chunk;
+              this.broadcast(run, { event: "delta", data: { chunk } });
+            },
+          });
+          if (ttftTimer) clearTimeout(ttftTimer);
+          run.controller.signal.removeEventListener("abort", onUserAbort);
+          break;
+        } catch (err) {
+          if (ttftTimer) clearTimeout(ttftTimer);
+          run.controller.signal.removeEventListener("abort", onUserAbort);
+          lastError = err;
+          if (run.controller.signal.aborted || receivedAnyToken || !hasMoreFallbacks) {
+            throw err;
+          }
+          // Continue to next healthy candidate seamlessly
+        }
+      }
+
+      if (!turn) {
+        throw lastError || new Error("上游模型暂时不可用，请稍后重试。");
+      }
+
+      if (cardsMarkdown) {
+        run.snapshot.content += cardsMarkdown;
+        this.broadcast(run, { event: "delta", data: { chunk: cardsMarkdown } });
+      }
 
       const doneIso = new Date().toISOString();
-      const replyContent = turn.content.trim() || run.snapshot.content.trim() || "（模型未返回正文内容）";
+      const baseContent = turn.content.trim() || run.snapshot.content.trim() || "（模型未返回正文内容）";
+      const replyContent =
+        cardsMarkdown && !baseContent.includes("```lc-card")
+          ? `${baseContent}${cardsMarkdown}`
+          : baseContent;
       const reasoningText = turn.reasoning.trim() || run.snapshot.reasoning.trim() || null;
 
       await db
@@ -234,8 +322,8 @@ class ChatRunManager {
           params.sessionId,
           replyContent,
           reasoningText,
-          params.provider,
-          params.model,
+          activeProvider,
+          activeModel,
           turn.usage.inputTokens ?? null,
           turn.usage.outputTokens ?? null,
           doneIso,

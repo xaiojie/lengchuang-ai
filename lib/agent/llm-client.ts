@@ -284,7 +284,16 @@ function parseResetDelayMs(res: Response, errBody: string, attempt: number): num
   return Math.min(20_000, 3_000 * Math.pow(2, attempt));
 }
 
+function abortErrorFor(signal?: AbortSignal): Error {
+  const reason = signal?.reason as { name?: string; message?: string } | undefined;
+  if (reason?.name === "TimeoutError" || /timeout/i.test(String(reason?.message || ""))) {
+    return new Error("上游模型响应超时，请稍后重试或切换模型。");
+  }
+  return new Error("任务已取消。");
+}
+
 async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw abortErrorFor(signal);
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
@@ -292,7 +301,7 @@ async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new Error("任务已取消。"));
+      reject(abortErrorFor(signal));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -531,6 +540,7 @@ async function streamAnthropicCompletion(params: {
   messages: ChatMessageParam[];
   tools?: ChatToolDefinition[];
   signal?: AbortSignal;
+  maxRetries?: number;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
   onToolDelta?: (toolName: string) => void;
@@ -547,10 +557,10 @@ async function streamAnthropicCompletion(params: {
   let allowMultimodal = hasMultimodalContent(params.messages);
   let usePromptCache = true;
   let res!: Response;
-  const MAX_RETRIES = 5;
+  const MAX_RETRIES = typeof params.maxRetries === "number" ? Math.max(0, params.maxRetries) : 5;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (params.signal?.aborted) throw new Error("任务已取消。");
+    if (params.signal?.aborted) throw abortErrorFor(params.signal);
     const body = buildAnthropicPayload({
       model: params.model,
       messages: params.messages,
@@ -823,6 +833,7 @@ async function streamOpenAiResponsesCompletion(params: {
   messages: ChatMessageParam[];
   tools?: ChatToolDefinition[];
   signal?: AbortSignal;
+  maxRetries?: number;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
   onToolDelta?: (toolName: string) => void;
@@ -833,10 +844,10 @@ async function streamOpenAiResponsesCompletion(params: {
   let includeSummary = true;
   let allowMultimodal = hasMultimodalContent(params.messages);
   let res!: Response;
-  const MAX_RETRIES = 5;
+  const MAX_RETRIES = typeof params.maxRetries === "number" ? Math.max(0, params.maxRetries) : 5;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (params.signal?.aborted) throw new Error("任务已取消。");
+    if (params.signal?.aborted) throw abortErrorFor(params.signal);
     const body = buildResponsesPayload({
       model: params.model,
       messages: params.messages,
@@ -1015,6 +1026,7 @@ export async function streamChatCompletion(params: {
   messages: ChatMessageParam[];
   tools?: ChatToolDefinition[];
   signal?: AbortSignal;
+  maxRetries?: number;
   onReasoningDelta?: (chunk: string) => void;
   onContentDelta?: (chunk: string) => void;
   onToolDelta?: (toolName: string) => void;
@@ -1057,6 +1069,7 @@ export async function streamChatCompletion(params: {
       messages: params.messages,
       tools: params.tools,
       signal: params.signal,
+      maxRetries: params.maxRetries,
       onReasoningDelta: params.onReasoningDelta,
       onContentDelta: params.onContentDelta,
       onToolDelta: params.onToolDelta,
@@ -1080,6 +1093,7 @@ export async function streamChatCompletion(params: {
       messages: params.messages,
       tools: params.tools,
       signal: params.signal,
+      maxRetries: params.maxRetries,
       onReasoningDelta: params.onReasoningDelta,
       onContentDelta: params.onContentDelta,
       onToolDelta: params.onToolDelta,
@@ -1121,11 +1135,11 @@ export async function streamChatCompletion(params: {
   let keepReasoningHistory = providerAcceptsReasoningHistory(params.provider, params.model);
   let allowMultimodal = hasMultimodalContent(params.messages);
   let res!: Response;
-  const MAX_RETRIES = 6;
+  const MAX_RETRIES = typeof params.maxRetries === "number" ? Math.max(0, params.maxRetries) : 6;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (params.signal?.aborted) {
-      throw new Error("任务已取消。");
+      throw abortErrorFor(params.signal);
     }
     const sanitized = sanitizeOpenAiMessages(params.messages, keepReasoningHistory);
     const outboundMessages = allowMultimodal ? sanitized : downgradeMultimodalMessages(sanitized);

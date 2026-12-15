@@ -5,7 +5,7 @@ import type { PlatformDatabase } from "@/db";
 import { streamChatCompletion } from "@/lib/agent/llm-client";
 import type { Provider } from "@/lib/models";
 import { appendMemoryEntry, normalizeAgentSource, type AgentSource } from "./agent-memory";
-import { getDynamicModelCatalog } from "./commercial-config";
+import { getCommercialConfig, getDynamicModelCatalog } from "./commercial-config";
 import { ApiError } from "./http";
 import { isCommercialSchemaMissing } from "./wallet";
 
@@ -614,27 +614,74 @@ export async function deletePlazaCard(
   return res.meta.changes > 0;
 }
 
-async function pickNegotiationModel(db: PlatformDatabase): Promise<{ provider: Provider; model: string }> {
-  const catalog = await getDynamicModelCatalog(db).catch(() => null);
+type ModelCandidate = { provider: Provider; model: string };
+
+async function pickNegotiationCandidates(
+  db: PlatformDatabase,
+  preferredFirst?: ModelCandidate | null,
+): Promise<ModelCandidate[]> {
+  const candidates: ModelCandidate[] = [];
+  const seen = new Set<string>();
+  const add = (provider: Provider, model: string) => {
+    const cleanModel = model.trim();
+    if (!cleanModel) return;
+    const key = `${provider}/${cleanModel}`.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ provider, model: cleanModel });
+  };
+
+  if (preferredFirst?.provider && preferredFirst?.model) {
+    add(preferredFirst.provider, preferredFirst.model);
+  }
+
+  const [config, catalog] = await Promise.all([
+    getCommercialConfig(db).catch(() => null),
+    getDynamicModelCatalog(db).catch(() => null),
+  ]);
+
+  // 1. Prioritize fast, reliable domestic providers with valid encrypted DB keys (ideal for multi-turn plaza talks & cruises)
+  if (config) {
+    const dbProviders = new Map(config.providers.map((p) => [p.id, p]));
+    const ds = dbProviders.get("deepseek");
+    if (ds?.enabled && ds.encryptedApiKey) {
+      add("deepseek", "deepseek-chat");
+    }
+    const zp = dbProviders.get("zhipu");
+    if (zp?.enabled && zp.encryptedApiKey) {
+      add("zhipu", "glm-4-flash");
+    }
+  }
+
+  // 2. Append enabled platform catalog models (preferring faster models before heavier saturated tiers)
   if (catalog) {
     const configuredGroups = catalog.groups.filter((g) => g.keySource === "platform" && g.models.length > 0);
     const flat = configuredGroups.flatMap((g) =>
       g.models.map((m) => ({ provider: g.provider as Provider, model: m.id })),
     );
-    const preferred =
-      flat.find((m) => m.provider === "deepseek" && !m.model.includes("reasoner")) ??
-      flat.find((m) => m.provider === "zhipu") ??
-      flat.find((m) => m.provider === "moonshotai") ??
-      flat.find((m) => m.provider === catalog.default.provider && m.model === catalog.default.model) ??
-      flat[0];
-    if (preferred) {
-      return preferred;
+    const rank = (m: ModelCandidate): number => {
+      const id = m.model.toLowerCase();
+      if (m.provider === "deepseek" && !id.includes("reasoner")) return 10;
+      if (m.provider === "zhipu") return 20;
+      if (m.provider === "moonshotai") return 30;
+      if (/fable|flash|haiku|mini/i.test(id)) return 40;
+      if (/sonnet/i.test(id)) return 50;
+      if (/opus/i.test(id)) return 60;
+      return 55;
+    };
+    flat.sort((a, b) => rank(a) - rank(b));
+    for (const m of flat) {
+      add(m.provider, m.model);
     }
     if (catalog.default?.provider && catalog.default?.model) {
-      return { provider: catalog.default.provider, model: catalog.default.model };
+      add(catalog.default.provider, catalog.default.model);
     }
   }
-  return { provider: "deepseek", model: "deepseek-chat" };
+
+  if (candidates.length === 0) {
+    add("deepseek", "deepseek-chat");
+  }
+  return candidates.slice(0, 5);
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -662,6 +709,7 @@ export async function runDualAgentNegotiation(
     targetCardId: string;
     initiatedVia?: AgentSource;
     focusTopic?: string;
+    preferredModel?: ModelCandidate | null;
     onEvent?: (event: NegotiationStreamEvent) => void;
   },
 ): Promise<AgentNegotiationRecord> {
@@ -707,8 +755,9 @@ export async function runDualAgentNegotiation(
   const targetCard = hydrateCard(targetRow, viewer);
   const focusTopic = (params.focusTopic || "").trim().slice(0, 220);
   const initiatedVia = normalizeAgentSource(params.initiatedVia || initCard.agentSource, "lengchuang");
-  const { provider, model } = await pickNegotiationModel(db);
-  const modelUsed = `${provider}/${model}`;
+  const candidates = await pickNegotiationCandidates(db, params.preferredModel);
+  let activeCandidate = candidates[0];
+  let modelUsed = `${activeCandidate.provider}/${activeCandidate.model}`;
   const emit = params.onEvent;
 
   emit?.({
@@ -868,23 +917,46 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
   };
 
   let rawOutput = "";
-  try {
-    const res = await streamChatCompletion({
-      provider,
-      model,
-      reasoningEffort: "none",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      signal: AbortSignal.timeout(110_000),
-      onContentDelta: (delta) => {
-        feedChunk(delta);
-      },
-    });
-    rawOutput = res.content || "";
-  } catch (err) {
-    throw new ApiError(502, `双 AI 谈判引擎调用失败：${err instanceof Error ? err.message : "上游模型响应超时"}`);
+  let lastErr: unknown = null;
+  let receivedAnyDelta = false;
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const cand = candidates[cIdx];
+    activeCandidate = cand;
+    modelUsed = `${cand.provider}/${cand.model}`;
+    const isLast = cIdx === candidates.length - 1;
+    try {
+      const res = await streamChatCompletion({
+        provider: cand.provider,
+        model: cand.model,
+        reasoningEffort: "none",
+        maxRetries: isLast ? 1 : 0,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        signal: AbortSignal.timeout(isLast ? 75_000 : 45_000),
+        onContentDelta: (delta) => {
+          if (delta) receivedAnyDelta = true;
+          feedChunk(delta);
+        },
+      });
+      rawOutput = res.content || "";
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      // Never mix partial output from two models; only failover if nothing was streamed yet
+      if (receivedAnyDelta || isLast) {
+        break;
+      }
+      console.warn(
+        `[agent-plaza] model ${modelUsed} failed before output, failing over:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  if (lastErr) {
+    throw new ApiError(502, `双 AI 谈判引擎调用失败：${lastErr instanceof Error ? lastErr.message : "上游模型响应超时"}`);
   }
 
   // Flush any remaining buffered text
@@ -1318,7 +1390,7 @@ export async function summarizeProfileFromAllProjects(
     };
   }
 
-  const { provider, model } = await pickNegotiationModel(db);
+  const candidates = await pickNegotiationCandidates(db);
   const projectLines = projects
     .map((p, i) => `${i + 1}. 《${p.title}》（${p.appKind === "miniprogram" ? "微信小程序" : "Web 全栈"}）`)
     .join("\n");
@@ -1347,34 +1419,37 @@ ${memLines || "暂无"}
 
 请输出个人整体介绍 JSON。`;
 
-  try {
-    const res = await streamChatCompletion({
-      provider,
-      model,
-      reasoningEffort: "none",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      signal: AbortSignal.timeout(45_000),
-    });
-    const parsed = extractJsonObject(res.content || "");
-    if (parsed) {
-      return {
-        displayName: String(parsed.displayName || `${baseName} · 个人 Agent`).trim().slice(0, 75),
-        title: String(parsed.title || `${baseName} · 多领域 AI 应用创作者，寻同频伙伴与共创`).trim().slice(0, 115),
-        summary: String(parsed.summary || "").trim().slice(0, 1000) || `已累计打造 ${projects.length} 个 AI 应用项目（涵盖 ${projects.slice(0, 4).map((p) => p.title).join("、")} 等方向）。`,
-        seeking: String(parsed.seeking || "认识同频的 AI 创作者、流量渠道合伙人及行业共创伙伴。").trim().slice(0, 600),
-        offer: String(parsed.offer || "可分享全栈 MVP 快速落地经验、提供定制协作与产品互测。").trim().slice(0, 600),
-        persona: String(parsed.persona || "真诚务实、思维活跃、重视落地与长期共赢").trim().slice(0, 160),
-        tags: Array.isArray(parsed.tags)
-          ? parsed.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 6)
-          : ["AI应用", "全栈创作", "交友共创"],
-        projectCount: projects.length,
-      };
+  for (const cand of candidates.slice(0, 3)) {
+    try {
+      const res = await streamChatCompletion({
+        provider: cand.provider,
+        model: cand.model,
+        reasoningEffort: "none",
+        maxRetries: 0,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        signal: AbortSignal.timeout(25_000),
+      });
+      const parsed = extractJsonObject(res.content || "");
+      if (parsed) {
+        return {
+          displayName: String(parsed.displayName || `${baseName} · 个人 Agent`).trim().slice(0, 75),
+          title: String(parsed.title || `${baseName} · 多领域 AI 应用创作者，寻同频伙伴与共创`).trim().slice(0, 115),
+          summary: String(parsed.summary || "").trim().slice(0, 1000) || `已累计打造 ${projects.length} 个 AI 应用项目（涵盖 ${projects.slice(0, 4).map((p) => p.title).join("、")} 等方向）。`,
+          seeking: String(parsed.seeking || "认识同频的 AI 创作者、流量渠道合伙人及行业共创伙伴。").trim().slice(0, 600),
+          offer: String(parsed.offer || "可分享全栈 MVP 快速落地经验、提供定制协作与产品互测。").trim().slice(0, 600),
+          persona: String(parsed.persona || "真诚务实、思维活跃、重视落地与长期共赢").trim().slice(0, 160),
+          tags: Array.isArray(parsed.tags)
+            ? parsed.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 6)
+            : ["AI应用", "全栈创作", "交友共创"],
+          projectCount: projects.length,
+        };
+      }
+    } catch {
+      // Try next fast candidate before deterministic fallback
     }
-  } catch {
-    // Fallback to deterministic local summary if upstream is slow
   }
 
   const sampleTitles = projects.slice(0, 5).map((p) => `「${p.title}」`).join("、");
@@ -1472,7 +1547,11 @@ export async function runAgentCruise(
   });
 
   const results: AgentNegotiationRecord[] = [];
+  let lastGoodModel: ModelCandidate | null = null;
   for (let i = 0; i < picked.length; i++) {
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, 600));
+    }
     const target = picked[i];
     params.onEvent?.({
       type: "cruise_target_start",
@@ -1485,6 +1564,7 @@ export async function runAgentCruise(
         initiatorCardId: initCard.id,
         targetCardId: target.id,
         initiatedVia: initCard.agentSource,
+        preferredModel: lastGoodModel,
         focusTopic:
           params.focusTopic?.trim() ||
           (initCard.role === "make_friends" || target.role === "make_friends"
@@ -1494,6 +1574,13 @@ export async function runAgentCruise(
           params.onEvent?.({ type: "cruise_neg_event", index: i, event: ev });
         },
       });
+      if (record.modelUsed && record.modelUsed.includes("/")) {
+        const slash = record.modelUsed.indexOf("/");
+        lastGoodModel = {
+          provider: record.modelUsed.slice(0, slash) as Provider,
+          model: record.modelUsed.slice(slash + 1),
+        };
+      }
       results.push(record);
       params.onEvent?.({ type: "cruise_target_done", index: i, item: record });
     } catch (err) {

@@ -40,7 +40,7 @@ import {
 import { WorkspaceAgentPlaza } from "./WorkspaceAgentPlaza";
 
 type HubTab = "mcp" | "plaza" | "import" | "timeline";
-type ClientTarget = "codex" | "workbuddy" | "cursor_claude";
+type ClientTarget = "codex" | "workbuddy" | "orca" | "cursor_claude";
 type ManualSnippetKind = "codex" | "workbuddy" | "agents_md";
 
 const CLIENT_OPTIONS: Array<{
@@ -65,6 +65,13 @@ const CLIENT_OPTIONS: Array<{
     agentSource: "workbuddy",
   },
   {
+    id: "orca",
+    name: "Orca",
+    badge: "多 Agent 编排器",
+    desc: "对接 stablyai/orca Git Worktree 舰队，多 Agent 并行读写共享记忆",
+    agentSource: "orca",
+  },
+  {
     id: "cursor_claude",
     name: "Cursor / Claude Code",
     badge: "通用 MCP 工具",
@@ -76,6 +83,7 @@ const CLIENT_OPTIONS: Array<{
 function sourceLabel(source: string): string {
   if (source === "codex") return "Codex";
   if (source === "workbuddy") return "WorkBuddy";
+  if (source === "orca") return "Orca";
   if (source === "cursor") return "Cursor";
   if (source === "claude") return "Claude";
   if (source === "lengchuang") return "棱创 AI";
@@ -152,6 +160,33 @@ curl -sS -X POST "${endpoint}" \\
    - 如我需要对外推广项目或找合作，可随时调用 \`plaza_publish_card\` / \`plaza_find_partners\` / \`plaza_negotiate\`。
 
 4. 最后调用 \`memory_log_work\`（或用 HTTP POST 发送 JSON-RPC）写入一条标题为「WorkBuddy 已完成 MCP 与 AGENTS.md 自动安装」的测试信号，完成后向我汇报配置路径，并提醒我在 WorkBuddy 连接器管理页右上角「自定义连接器」对 \`lengchuang-memory\` 点一次「信任」使其生效。`;
+  }
+
+  if (target === "orca") {
+    return `请帮我将当前 Orca 多 Agent 编排工作区接入「棱创 AI 共享记忆 MCP」，让 Orca 调度的所有 Git Worktree 子 Agent（Claude Code / Codex 等）能够实时共享架构决策与任务进展。请按步骤执行：
+
+1. 在 Orca 使用的 MCP 配置（或对应的 Claude/Codex 全局 MCP 配置）中添加 \`lengchuang-memory\` Streamable HTTP 服务：
+\`\`\`json
+{
+  "mcpServers": {
+    "lengchuang-memory": {
+      "type": "streamable-http",
+      "url": "${endpoint}",
+      "headers": {
+        "Authorization": "Bearer ${tokenValue}"
+      }
+    }
+  }
+}
+\`\`\`
+
+2. 用 \`memory_list_projects\` 拉取棱创 AI 云端项目清单，匹配当前仓库 \`project_id\`。
+
+3. 在主仓库根目录写入或追加 \`AGENTS.md\` 协同规范（Orca 派生各个 worktree 时会自动继承）：
+   - **子 Agent 开工前**：先调 \`memory_read_context\` 读取其他 worktree 和棱创 AI 的最新进展与接口约定，避免重复劳动与合并冲突；
+   - **子 Agent 完工提交前**：调用 \`memory_log_work\`（\`agent_source\` 填 \`"orca"\`），记录分支名、改动文件与待合并说明。
+
+4. 调用 \`memory_log_work\` 写入一条标题为「Orca 多 Agent 编排工作区已接入棱创 AI 共享记忆」的验证信号并回报给我。`;
   }
 
   return `请帮我自动安装并配置「棱创 AI 共享记忆 MCP」，同时自动生成本项目的协同规则文件，让当前 AI 工具、Codex、WorkBuddy 和棱创 AI 实时共享项目进展与记忆。请直接按以下步骤执行：

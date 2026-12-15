@@ -5,15 +5,18 @@ import {
   AlertCircle,
   Camera,
   Check,
+  CheckCircle2,
   Clapperboard,
   Copy,
   Download,
+  ExternalLink,
   Film,
   ImagePlus,
   LoaderCircle,
   Play,
   RefreshCw,
   RotateCcw,
+  Send,
   Sparkles,
   Trash2,
   Volume2,
@@ -23,6 +26,26 @@ import {
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
 import type { PricingView } from "./PricingDialog";
+
+const DISCOVERY_CATEGORIES = [
+  "科技数码",
+  "国际观察",
+  "财经商业",
+  "人文生活",
+  "自然科学",
+  "奇闻探索",
+  "其他",
+] as const;
+
+interface DiscoveryPubInfo {
+  videoId: string;
+  discoveryPostId: string;
+  title: string;
+  category: string;
+  autoClassified: boolean;
+  discoveryUrl: string;
+  createdAt: string;
+}
 
 type VideoMode = "t2v" | "i2v";
 type VideoStatus = "preparing" | "queueing" | "processing" | "ready" | "failed";
@@ -177,10 +200,17 @@ export function WorkspaceVideoStudio({
   const [previewItem, setPreviewItem] = useState<StudioVideoItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [publications, setPublications] = useState<Record<string, DiscoveryPubInfo>>({});
+  const [publishTarget, setPublishTarget] = useState<StudioVideoItem | null>(null);
+  const [publishTitle, setPublishTitle] = useState("");
+  const [publishCategory, setPublishCategory] = useState<string>("auto");
+  const [publishing, setPublishing] = useState(false);
+  const [publishError, setPublishError] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const publishDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -208,6 +238,12 @@ export function WorkspaceVideoStudio({
       .finally(() => {
         if (active) setLoadingHistory(false);
       });
+
+    api<{ publications: Record<string, DiscoveryPubInfo> }>("/api/video-studio/publish-discovery")
+      .then((res) => {
+        if (active && res.publications) setPublications(res.publications);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -257,6 +293,45 @@ export function WorkspaceVideoStudio({
     el.showModal();
     return () => el.close();
   }, [previewItem]);
+
+  useEffect(() => {
+    const el = publishDialogRef.current;
+    if (!publishTarget || !el) return;
+    el.showModal();
+    return () => el.close();
+  }, [publishTarget]);
+
+  function openPublishDialog(item: StudioVideoItem) {
+    setPublishTarget(item);
+    setPublishTitle("");
+    setPublishCategory("auto");
+    setPublishError("");
+  }
+
+  async function handleConfirmPublish(e: FormEvent) {
+    e.preventDefault();
+    if (!publishTarget || publishing) return;
+    setPublishing(true);
+    setPublishError("");
+    try {
+      const res = await api<{ publication: DiscoveryPubInfo; alreadyPublished: boolean }>(
+        "/api/video-studio/publish-discovery",
+        {
+          videoId: publishTarget.id,
+          title: publishTitle.trim() || undefined,
+          category: publishCategory,
+        },
+      );
+      if (res.publication) {
+        setPublications((prev) => ({ ...prev, [res.publication.videoId]: res.publication }));
+      }
+      setPublishTarget(null);
+    } catch (err) {
+      setPublishError(errorText(err));
+    } finally {
+      setPublishing(false);
+    }
+  }
 
   const currentModel = models.find((m) => m.id === selectedModelId) ?? models[0] ?? null;
   const currentSupportsRatio = supportsRatioAndAudio(currentModel?.modelId);
@@ -864,6 +939,28 @@ export function WorkspaceVideoStudio({
                         <div className="ws-img-card-actions">
                           {item.status === "ready" && resolvedVideoUrl && (
                             <>
+                              {publications[item.id] ? (
+                                <a
+                                  href={publications[item.id].discoveryUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ws-vid-published-chip"
+                                  title={`已发布到棱视发现「${publications[item.id].category}」，点击查看`}
+                                >
+                                  <CheckCircle2 size={12} aria-hidden="true" />
+                                  <span>已发 · {publications[item.id].category}</span>
+                                </a>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="ws-vid-publish-btn"
+                                  title="一键发布到棱视发现（自动归类）"
+                                  onClick={() => openPublishDialog(item)}
+                                >
+                                  <Send size={12} aria-hidden="true" />
+                                  <span>发到发现</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 title="放大播放"
@@ -954,16 +1051,150 @@ export function WorkspaceVideoStudio({
                 </strong>
                 <p>{previewItem.prompt}</p>
               </div>
-              <a
-                className="ws-primary"
-                href={previewItem.videoUrl.startsWith("http") ? previewItem.videoUrl : withBasePath(previewItem.videoUrl)}
-                download={previewItem.fileName || `${previewItem.id}.mp4`}
-              >
-                <Download size={14} aria-hidden="true" />
-                下载 MP4
-              </a>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {publications[previewItem.id] ? (
+                  <a
+                    className="ws-outlined"
+                    href={publications[previewItem.id].discoveryUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    已在棱视发现 · {publications[previewItem.id].category}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    className="ws-outlined"
+                    onClick={() => {
+                      const target = previewItem;
+                      setPreviewItem(null);
+                      openPublishDialog(target);
+                    }}
+                  >
+                    <Send size={14} aria-hidden="true" />
+                    发布到棱视发现
+                  </button>
+                )}
+                <a
+                  className="ws-primary"
+                  href={previewItem.videoUrl.startsWith("http") ? previewItem.videoUrl : withBasePath(previewItem.videoUrl)}
+                  download={previewItem.fileName || `${previewItem.id}.mp4`}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  下载 MP4
+                </a>
+              </div>
             </div>
           </div>
+        </dialog>
+      )}
+
+      {publishTarget && (
+        <dialog
+          ref={publishDialogRef}
+          className="ws-dialog ws-vid-discovery-dialog"
+          aria-label="发布 AI 视频到棱视发现"
+          onCancel={(e) => {
+            e.preventDefault();
+            if (!publishing) setPublishTarget(null);
+          }}
+          onClick={(e) => {
+            if (e.target === publishDialogRef.current && !publishing) setPublishTarget(null);
+          }}
+        >
+          <form className="ws-vid-discovery-form" onSubmit={handleConfirmPublish}>
+            <div className="ws-vid-discovery-head">
+              <div>
+                <h3>
+                  <Send size={16} aria-hidden="true" />
+                  发布到棱视发现
+                </h3>
+                <p>视频将自动归类到棱视发现对应频道并公开展示（保留 3 个月）。</p>
+              </div>
+              <button
+                type="button"
+                className="ws-dialog-x"
+                aria-label="关闭发布弹窗"
+                disabled={publishing}
+                onClick={() => setPublishTarget(null)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <label className="ws-vid-discovery-field">
+              <span>作品标题（留空由 AI 根据视频脚本自动提炼）</span>
+              <input
+                type="text"
+                maxLength={80}
+                value={publishTitle}
+                disabled={publishing}
+                onChange={(e) => setPublishTitle(e.target.value)}
+                placeholder="例如：雨夜霓虹涩谷 35mm 电影感短片（留空自动生成）"
+              />
+            </label>
+
+            <div className="ws-vid-discovery-field">
+              <span>归类频道</span>
+              <div className="eco-cats">
+                <button
+                  type="button"
+                  disabled={publishing}
+                  className={`eco-cat-chip${publishCategory === "auto" ? " is-active" : ""}`}
+                  onClick={() => setPublishCategory("auto")}
+                >
+                  ✨ AI 自动归类（推荐）
+                </button>
+                {DISCOVERY_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    disabled={publishing}
+                    className={`eco-cat-chip${publishCategory === cat ? " is-active" : ""}`}
+                    onClick={() => setPublishCategory(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="ws-vid-discovery-preview">
+              <small>将同步附带创作脚本：</small>
+              <p>{publishTarget.prompt}</p>
+            </div>
+
+            {publishError && (
+              <p role="alert" className="ws-error" style={{ margin: 0 }}>
+                {publishError}
+              </p>
+            )}
+
+            <div className="ws-vid-discovery-foot">
+              <button
+                type="button"
+                className="eco-btn-ghost"
+                disabled={publishing}
+                onClick={() => setPublishTarget(null)}
+              >
+                取消
+              </button>
+              <button type="submit" className="eco-btn-primary" disabled={publishing}>
+                {publishing ? (
+                  <>
+                    <LoaderCircle size={14} className="ws-spin" aria-hidden="true" />
+                    正在 AI 归类并上传视频…
+                  </>
+                ) : (
+                  <>
+                    <Send size={14} aria-hidden="true" />
+                    立即发布到棱视发现
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         </dialog>
       )}
     </section>

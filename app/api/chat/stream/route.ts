@@ -1,4 +1,5 @@
 import { validateAttachments } from "@/lib/agent/attachments";
+import { prepareChatOrchestration } from "@/lib/agent/auto-router";
 import { isValidProviderId, type Provider, type ReasoningEffort } from "@/lib/models";
 import { chatRunManager, type ChatRunEvent } from "@/lib/platform/chat-run-manager";
 import {
@@ -96,14 +97,26 @@ export function POST(request: Request) {
     const prompt = rawPrompt || "请帮我分析上传的图片或文件内容。";
     if (prompt.length > 8000) throw new ApiError(400, "单条消息最多 8000 个字符。");
 
-    const provider: Provider = isValidProviderId(body.provider) ? body.provider : "deepseek";
-    const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "deepseek-flash";
-    const reasoningEffort =
+    const requestedProvider: Provider = isValidProviderId(body.provider) ? body.provider : "deepseek";
+    const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : "deepseek-flash";
+    const requestedEffort =
       typeof body.reasoningEffort === "string" ? (body.reasoningEffort as ReasoningEffort) : null;
+    const autoRoute = body.autoRoute !== false;
     const requestedSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
 
     const visitor = await ensureVisitor(db, request);
     const account = await accountInfo(db, request);
+    const orchestration = await prepareChatOrchestration(db, {
+      prompt,
+      attachments,
+      autoRoute,
+      requestedProvider,
+      requestedModel,
+      requestedEffort,
+    });
+    const provider = orchestration.decision.provider;
+    const model = orchestration.decision.model;
+    const reasoningEffort = orchestration.decision.reasoningEffort;
     const gate = await assertCanStartGeneration(db, visitor.ownerId, provider, model);
 
     let session = requestedSessionId
@@ -171,6 +184,9 @@ export function POST(request: Request) {
             accountId: account?.id ?? null,
             effectiveTier: gate.effectiveTier,
             shouldAutoName,
+            routeDecision: orchestration.decision,
+            systemAddendum: orchestration.systemAddendum,
+            cards: orchestration.cards,
           },
           send,
         );

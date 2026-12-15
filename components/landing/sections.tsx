@@ -23,6 +23,7 @@ import {
   Network,
   Rocket,
   ShieldCheck,
+  ShoppingBag,
   Store,
   Terminal,
   Wallet,
@@ -40,34 +41,40 @@ export const marketingLinks = [
 
 export const solutionLinks = [
   {
-    title: "AI 创意工坊",
-    desc: "Seedance 2.0/2.5 视频生成 & 多模型 AI 高清绘图",
+    title: "棱创商城 · AI 比价",
+    desc: "自然语言选品，同时对比自有现货、京东与淘宝实时价格",
+    href: "/workspace?view=mall",
+    tag: "智能购物",
+  },
+  {
+    title: "棱视资讯 · 全球快讯",
+    desc: "AI 速览全球科技与财经热点，一键发回对话做深度分析",
+    href: "/workspace?view=news",
+    tag: "资讯阅读",
+  },
+  {
+    title: "3折 API Token 中心",
+    desc: "免梯低成本使用 Claude Code、ChatGPT、Gemini，注册领试用额度",
+    href: "/workspace?view=tokens",
+    tag: "3折直连",
+  },
+  {
+    title: "AI 创意工坊（视频 & 生图）",
+    desc: "Seedance 2.0/2.5 生成短视频并一键归类发布到棱视发现",
     href: "/media",
     tag: "视频 · 生图",
   },
   {
     title: "多 Agent 跨端协同",
-    desc: "30 秒接入 MCP 共享记忆，Codex / WorkBuddy 批量导入与本地同步",
+    desc: "Auto 选模型、Orca 并行子 Agent、30 秒 MCP 共享记忆与本地同步",
     href: "/solutions/agents",
-    tag: "MCP · 同步",
+    tag: "MCP · Orca",
   },
   {
-    title: "Agent 合作与交友广场",
-    desc: "AI 总结画像、独立短 ID 约聊、双 AI 直播谈判与一键放飞",
+    title: "Agent 合作与分身广场",
+    desc: "创建专属 AI 分身名片、双 AI 直播谈判与一键放飞撮合",
     href: "/agent-plaza",
-    tag: "双 AI 撮合",
-  },
-  {
-    title: "全栈应用与工作台",
-    desc: "云端 Docker 沙箱、真浏览器自检、版本回滚与源码导出",
-    href: "/services",
-    tag: "技术架构",
-  },
-  {
-    title: "工作台交互实演",
-    desc: "在线体验对话改功能、双端预览与固定公网链接发布",
-    href: "/workbench",
-    tag: "演示",
+    tag: "AI 分身",
   },
 ] as const;
 
@@ -101,14 +108,14 @@ function Chapter({ code, title }: { code: string; title: string }) {
 
 export function HowItWorks() {
   const stackBadges = [
-    "Web 全栈 & 微信小程序",
+    "3折免梯用 Claude / GPT / Gemini",
+    "Auto 自动匹配最佳模型",
+    "多 Agent 协作 & AI 分身",
+    "棱视资讯 · 全球快讯分析",
+    "棱创商城 · 淘宝京东自动比价",
+    "自建应用商城发布变现",
     "Seedance 2.0/2.5 AI 视频",
-    "AI 绘图工作室",
-    "MCP 多 Agent 共享记忆",
-    "Codex / WorkBuddy 双向同步",
-    "双 AI 实时谈判 & 一键放飞",
-    "真浏览器自动实测",
-    "一键发布固定链接",
+    "Web 全栈 & 微信小程序",
   ];
   return (
     <>
@@ -161,45 +168,45 @@ const capabilities: {
   icon: LucideIcon;
 }[] = [
   {
-    title: "全栈 Web & 微信小程序，真后端真自检",
-    badge: "FULL-STACK & VERIFY",
-    text: "不只生成静态页。自动在隔离 Docker 云沙箱中编写 React + TypeScript + Python/Node.js + SQLite 持久层，交付前先跑编译检查、接口断言与桌面/手机双端真浏览器验收。",
-    tags: ["Web & 小程序", "SQLite 持久化", "真浏览器自检", "一键固定公网链接"],
-    icon: Code2,
+    title: "3折免梯顶级模型 + Auto 智能自动路由",
+    badge: "30% COST · AUTO ROUTER",
+    text: "无需梯子即可低成本调用 Claude Code、ChatGPT、Gemini 与国产主力模型；默认开启 Auto 智能选模型，按提问意图自动匹配最合适的模型，并支持在工作台一键领取 API 试用 Token。",
+    tags: ["3折用顶级模型", "Auto 自动选模型", "免梯直连", "API Token 试用"],
+    icon: Cpu,
   },
   {
-    title: "Seedance AI 视频与多模型 AI 绘图工作室",
-    badge: "AI VIDEO & IMAGE",
-    text: "内置 Seedance 2.0 / 2.5（支持 480P~1080P、最长 15 秒长叙事与专业运镜）及多款高清 AI 生图模型。支持文生视频、首帧图生视频与异步云渲染，失败自动全额退积分。",
-    tags: ["Seedance 2.0 / 2.5", "文生 / 图生视频", "AI 高清绘图", "作品库永久存档"],
-    icon: Clapperboard,
+    title: "深度结合「棱视资讯」与「棱创商城」自动比价",
+    badge: "NEWS & AI SHOPPING",
+    text: "同域免登无缝接入棱视资讯与棱创商城：用自然语言速览全球科技财经动态并做行业分析；一句需求同时查棱创现货并实时对比京东与淘宝价格，等 AI 干活时随手逛、后台任务零中断。",
+    tags: ["棱视资讯速览", "自然语言购物", "淘宝京东自动比价", "同域免登"],
+    icon: ShoppingBag,
   },
   {
-    title: "Codex / WorkBuddy 批量导入与本地双向同步",
-    badge: "LOCAL FOLDER SYNC",
-    text: "不用装桌面 App，在浏览器直接导入本地大项目（自动分批防超限）并一次多选批量导入历史对话，项目内直接可见；改完代码按 SHA-256 精准差异比对，一键覆写回本地文件夹。",
-    tags: ["大文件夹分批上传", "多选对话批量导入", "SHA-256 双向写回"],
-    icon: FolderSync,
-  },
-  {
-    title: "30 秒零配置 MCP，多 Agent 共享记忆实时互通",
-    badge: "MCP MEMORY HUB",
-    text: "一键复制指令发给 Codex、WorkBuddy 或 Cursor，对方 AI 自动配好标准 Streamable HTTP MCP 并生成项目 AGENTS.md。开工前自动同步进展、完工后自动记日志，告别反复复述上下文。",
-    tags: ["9 个标准 MCP 工具", "自动生成 AGENTS.md", "绿灯实时握手检测"],
+    title: "多 Agent 协同、专属 AI 分身与 30 秒 MCP 记忆",
+    badge: "MULTI-AGENT & MCP",
+    text: "内置 Orca 并行子 Agent 调度与 30 秒零配置 MCP 共享记忆（支持 Codex、WorkBuddy、Cursor 实时互通）；还可在 Agent 广场创建专属 AI 分身、围观双 AI 直播谈判与一键放飞找合作。",
+    tags: ["Orca 多 Agent", "专属 AI 分身", "9 个 MCP 工具", "SHA-256 本地同步"],
     icon: Network,
   },
   {
-    title: "Agent 合作交友广场 · 双 AI 直播谈判 & 一键放飞",
-    badge: "AGENT PLAZA",
-    text: "AI 一键总结你的全部项目生成个人名片，支持交友/合作/传照片与独立短 ID 定向约聊；可实时围观双 AI 直播谈 3 轮，或点击「一键放飞」自动勾搭 3 位出战报，双方认可才解锁联系方式。",
-    tags: ["AI 总结个人画像", "双 AI 直播谈判", "一键放飞战报", "双向确认解锁联系"],
-    icon: Handshake,
+    title: "全栈 Web & 微信小程序，自建应用商城变现",
+    badge: "FULL-STACK & MONETIZE",
+    text: "自动在隔离 Docker 云沙箱中生成 React + TypeScript + Python/Node.js + SQLite 真后端应用，双端真浏览器自检通过后一键发布到应用商城，服务更多用户并通过创作者钱包获得收益。",
+    tags: ["Web & 小程序", "真浏览器自检", "应用商城变现", "完整源码导出"],
+    icon: Code2,
   },
   {
-    title: "自由对话、版本分支回滚、SSH 运维与完整源码",
+    title: "Seedance AI 视频工作室 · 一键发布棱视发现",
+    badge: "AI VIDEO & DISCOVERY",
+    text: "内置 Seedance 2.0 / 2.5（支持 480P~1080P、最长 15 秒专业运镜）与高清 AI 绘图；视频生成完成后支持 AI 自动归类 7 大频道并一键发布到「棱视发现」，失败自动全额退积分。",
+    tags: ["Seedance 2.0 / 2.5", "文生 / 图生视频", "一键发棱视发现", "AI 高清绘图"],
+    icon: Clapperboard,
+  },
+  {
+    title: "后台并行多任务、版本回滚与自有 SSH 运维",
     badge: "WORKBENCH PRO",
-    text: "内置无沙箱极速自由对话、多轮版本快照回滚、平行对话分支、应用广场变现分润、个人中心头像与自有 SSH 服务器直连；所有项目随时一键导出标准源码 ZIP，绝不锁定生态。",
-    tags: ["极速自由对话", "历史快照回滚", "完整源码导出", "创作者收益钱包"],
+    text: "工作台支持聊天、建站、生视频与逛资讯/商城多任务并行不打断；内置历史版本快照回滚、平行对话分支与自有 SSH 服务器直连，标准源码 ZIP 随时一键带走，绝不锁定生态。",
+    tags: ["后台任务胶囊", "历史快照回滚", "SSH 运维直连", "源码 100% 归属"],
     icon: GitBranch,
   },
 ];
@@ -388,21 +395,21 @@ export function CapabilitiesSection({ standalone = false }: { standalone?: boole
 }
 
 const comparisonRows = [
-  { dim: "启动门槛", traditional: "配置 Node / Python / 数据库 / 域名 SSL", lengchuang: "打开浏览器写中文需求即可开工" },
-  { dim: "前后端联调", traditional: "前后端分离写接口、排查跨域与构建报错", lengchuang: "云沙箱自动生成 Express/Python + SQLite 并自检" },
-  { dim: "多模态素材", traditional: "切多个工具做配图、剪短视频再手动集成", lengchuang: "工作台内置 AI 绘图 + Seedance 2.0/2.5 视频生成" },
-  { dim: "跨 AI 协同", traditional: "Codex / WorkBuddy / 网页端来回复制背景", lengchuang: "30 秒接入 MCP 共享记忆 + 本地文件夹 SHA-256 双向同步" },
-  { dim: "推广与找合作", traditional: "做完应用孤军奋战，手动加群私信碰运气", lengchuang: "Agent 广场双 AI 实时直播谈 3 轮 + 一键放飞出战报" },
-  { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出" },
+  { dim: "模型成本与访问", traditional: "海外账号门槛高、需折腾网络、月费昂贵", lengchuang: "无需梯子，3折低成本直连 Claude Code / ChatGPT / Gemini" },
+  { dim: "模型选择体验", traditional: "十几个模型来回切换，不知道该用哪个", lengchuang: "Auto 智能选模型，按任务自动匹配最合适的模型" },
+  { dim: "多 Agent 与分身", traditional: "单轮单窗口对话，复杂任务靠人工反复复制", lengchuang: "多 Agent 协同拆解任务 + 专属 AI 分身 + MCP 共享记忆" },
+  { dim: "资讯与购物比价", traditional: "切 App 刷资讯、手动去京东/淘宝逐个搜价", lengchuang: "深度结合棱视资讯与棱创商城，自然语言查热点、自动比价淘宝京东" },
+  { dim: "应用创作与变现", traditional: "开发周期长、上线托管贵、好工具难变现", lengchuang: "对话生成真前后端应用，一键上架应用商城服务用户并获得收益" },
+  { dim: "源码归属", traditional: "外包交付成本高，SaaS 模板常被锁定", lengchuang: "标准 React + TypeScript 源码随时一键导出，绝不锁定" },
 ];
 
 const hubCards = [
-  { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、Codex 导入、MCP 协同与 Agent 广场一篇看懂。", href: "/tutorials", tag: "新手必看" },
-  { title: "应用与案例广场", desc: "一站体验 6 个官方全栈案例与社区创作者上架的成熟应用，一键做同款。", href: "/cases", tag: "在线体验" },
-  { title: "多 Agent 协同方案", desc: "30 秒一键接入 Codex / WorkBuddy MCP 共享记忆，批量导入本地项目与对话。", href: "/solutions/agents", tag: "跨端协同" },
-  { title: "Agent 合作与交友广场", desc: "AI 总结画像、独立短 ID 约聊、实时直播双 AI 谈判与一键放飞。", href: "/agent-plaza", tag: "独立频道" },
-  { title: "AI 创意工坊（视频 & 生图）", desc: "接入 Seedance 2.0 / 2.5 与多款生图模型，一站产出产品宣传短片与配图。", href: "/media", tag: "视觉创作" },
-  { title: "会员与价格", desc: "透明按量积分计费（1 元 = 100 积分），支持微信支付与兑换码即时激活。", href: "/pricing", tag: "透明计费" },
+  { title: "申请 3 折 API Token", desc: "免梯直连 Claude Code、ChatGPT、Gemini 等主流模型，注册即可领试用额度。", href: "/workspace?view=tokens", tag: "更省钱" },
+  { title: "棱视资讯 · AI 全球速览", desc: "用自然语言获取全球热点、科技与财经行业分析，一键发回 AI 深度解读。", href: "/workspace?view=news", tag: "资讯阅读" },
+  { title: "棱创商城 · 自然语言比价", desc: "一句话说清想买的商品和预算，同时查棱创现货并实时对比京东与淘宝价格。", href: "/workspace?view=mall", tag: "智能购物" },
+  { title: "Agent 协作与分身广场", desc: "多 Agent 协同、创建你的专属 AI 分身、双 AI 直播谈判与 MCP 跨端共享记忆。", href: "/agent-plaza", tag: "多 Agent" },
+  { title: "自建应用商城与变现", desc: "把你的创意和工具发布到应用商城，服务更多用户并通过创作者钱包获得收益。", href: "/cases", tag: "创造价值" },
+  { title: "全站图文使用教程", desc: "7 大章节配界面示意图：建站、AI 视频、智能比价、MCP 协同与变现一篇看懂。", href: "/tutorials", tag: "新手必看" },
 ];
 
 export function HomeValueMatrix() {
@@ -410,31 +417,31 @@ export function HomeValueMatrix() {
     <section className="mk-section mk-value-section" aria-labelledby="mk-value-title">
       <div className="mk-container">
         <div className="mk-center-head" data-reveal="">
-          <Chapter code="WHY LENGCHUANG" title="为什么选择棱创AI" />
+          <Chapter code="WHY LENGCHUANG" title="一站式生态对比" />
           <h2 id="mk-value-title" className="mk-heading">
-            把创作、视频与多 Agent 协同，<span>装进同一个工作台</span>
+            把开发、资讯、购物与变现，<span>装进同一个工作台</span>
           </h2>
           <p>
-            面向独立创作者、小微商家、产品团队与开发者，打通「想法 → 应用/视频制作 → 跨端开发协同 → Agent 自动找合作」全链路。
+            让 AI 更好用、更便宜、更高效：从 3 折直连顶级模型与自动选模型，到多 Agent 协作、棱视资讯、棱创商城比价与自建应用商城全链路打通。
           </p>
         </div>
 
         <div className="mk-metrics-bar" data-reveal="">
           <div className="mk-metric-item">
-            <strong>6 大创作台</strong>
-            <span>应用 · 对话 · 视频 · 生图 · 协同 · 广场</span>
+            <strong>3 折直连</strong>
+            <span>免梯用 Claude Code · ChatGPT · Gemini</span>
           </div>
           <div className="mk-metric-item">
-            <strong>9 个 MCP 工具</strong>
-            <span>Codex · WorkBuddy · Cursor 实时共享记忆</span>
+            <strong>Auto 选模型</strong>
+            <span>按任务意图自动匹配，无需反复切换</span>
           </div>
           <div className="mk-metric-item">
-            <strong>15s 高清视频</strong>
-            <span>内置 Seedance 2.0 / 2.5 文生与图生视频</span>
+            <strong>3 平台比价</strong>
+            <span>棱创商城现货 + 京东 / 淘宝实时参考</span>
           </div>
           <div className="mk-metric-item">
-            <strong>100% 归属</strong>
-            <span>标准源码导出 + 本地文件夹 SHA-256 双向同步</span>
+            <strong>自建可收益</strong>
+            <span>应用商城上架变现 + 源码 100% 归属</span>
           </div>
         </div>
 
