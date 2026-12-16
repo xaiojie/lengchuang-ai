@@ -11,6 +11,7 @@ RUN node -e 'const fs=require("node:fs");for (const file of ["package.json","pac
 
 FROM dependencies AS runtime
 COPY --from=docker:26-cli /usr/local/bin/docker /usr/local/bin/docker
+RUN node -e 'const fs=require("node:fs");const lines=fs.readFileSync("/etc/group","utf8").trimEnd().split("\n");for(const gid of ["999","994"]){const idx=lines.findIndex((l)=>l.split(":")[2]===gid);if(idx>=0){const p=lines[idx].split(":");const m=new Set((p[3]||"").split(",").filter(Boolean));m.add("node");p[3]=[...m].join(",");lines[idx]=p.join(":");}else{lines.push(`docker${gid}:x:${gid}:node`);}}fs.writeFileSync("/etc/group",lines.join("\n")+"\n");'
 COPY app/ ./
 LABEL io.lengchuang.threads="mysql-v1"
 LABEL io.lengchuang.web-apps="v1"
