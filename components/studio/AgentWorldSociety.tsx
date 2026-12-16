@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import {
+  Activity,
   ArrowUpRight,
   Bot,
   Briefcase,
@@ -11,9 +12,11 @@ import {
   Heart,
   HeartHandshake,
   LoaderCircle,
+  Minus,
   Plus,
   RefreshCw,
   Rocket,
+  Search,
   ShoppingBag,
   Sparkles,
   Store,
@@ -40,31 +43,130 @@ function cleanName(raw: string): string {
   return s || "Agent 伙伴";
 }
 
-function MiniSparkline({ points, up }: { points: number[]; up: boolean }) {
+function MiniSparkline({ points, up, uid }: { points: number[]; up: boolean; uid: string }) {
   if (points.length < 2) return null;
   const min = Math.min(...points);
   const max = Math.max(...points);
-  const range = Math.max(1, max - min);
-  const w = 120;
-  const h = 34;
-  const coords = points
-    .map((val, idx) => {
-      const x = (idx / (points.length - 1)) * w;
-      const y = h - 4 - ((val - min) / range) * (h - 8);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const range = Math.max(0.0001, max - min);
+  const w = 96;
+  const h = 30;
+  const padY = 4;
+  const coords = points.map((val, idx) => {
+    const x = (idx / (points.length - 1)) * w;
+    const y = h - padY - ((val - min) / range) * (h - padY * 2);
+    return { x, y };
+  });
+  const lineStr = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaStr = `0,${h} ${lineStr} ${w},${h}`;
+  const stroke = up ? "#e11d48" : "#059669";
+  const gradId = `ws-stk-grad-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const last = coords[coords.length - 1];
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="ws-stk-spark" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.24" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0.01" />
+        </linearGradient>
+      </defs>
+      <polygon points={areaStr} fill={`url(#${gradId})`} />
       <polyline
         fill="none"
-        stroke={up ? "#ef4444" : "#10b981"}
-        strokeWidth="2.2"
+        stroke={stroke}
+        strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
-        points={coords}
+        points={lineStr}
       />
+      <circle cx={last.x} cy={last.y} r="2.2" fill={stroke} />
     </svg>
+  );
+}
+
+function ProDetailAreaChart({
+  points,
+  openPrice,
+  currency,
+  up,
+  uid,
+}: {
+  points: number[];
+  openPrice: number;
+  currency: string;
+  up: boolean;
+  uid: string;
+}) {
+  const safePts = points.length >= 2 ? points : [openPrice || 1, openPrice || 1];
+  const minVal = Math.min(...safePts, openPrice > 0 ? openPrice : safePts[0]);
+  const maxVal = Math.max(...safePts, openPrice > 0 ? openPrice : safePts[0]);
+  const range = Math.max(0.0001, maxVal - minVal);
+  const w = 320;
+  const h = 112;
+  const padTop = 10;
+  const padBottom = 10;
+  const coords = safePts.map((val, idx) => {
+    const x = (idx / Math.max(1, safePts.length - 1)) * w;
+    const y = h - padBottom - ((val - minVal) / range) * (h - padTop - padBottom);
+    return { x, y };
+  });
+  const lineStr = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaStr = `0,${h} ${lineStr} ${w},${h}`;
+  const openY =
+    openPrice > 0
+      ? h - padBottom - ((openPrice - minVal) / range) * (h - padTop - padBottom)
+      : h / 2;
+  const stroke = up ? "#e11d48" : "#059669";
+  const gradId = `ws-stk-detail-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const last = coords[coords.length - 1];
+
+  return (
+    <div className="ws-stk-detail-chart-box">
+      <div className="ws-stk-chart-bounds">
+        <span>
+          高 {currency}
+          {maxVal.toFixed(2)}
+        </span>
+        <span>近 {safePts.length} 日趋势</span>
+        <span>
+          低 {currency}
+          {minVal.toFixed(2)}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="ws-stk-detail-svg" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.26" />
+            <stop offset="100%" stopColor={stroke} stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        <line x1="0" y1={h * 0.25} x2={w} y2={h * 0.25} className="ws-stk-gridline" />
+        <line x1="0" y1={h * 0.5} x2={w} y2={h * 0.5} className="ws-stk-gridline" />
+        <line x1="0" y1={h * 0.75} x2={w} y2={h * 0.75} className="ws-stk-gridline" />
+        {openPrice > 0 && (
+          <line
+            x1="0"
+            y1={openY}
+            x2={w}
+            y2={openY}
+            stroke="currentColor"
+            strokeOpacity="0.32"
+            strokeWidth="1"
+            strokeDasharray="4 4"
+          />
+        )}
+        <polygon points={areaStr} fill={`url(#${gradId})`} />
+        <polyline
+          fill="none"
+          stroke={stroke}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={lineStr}
+        />
+        <circle cx={last.x} cy={last.y} r="4.5" fill={stroke} fillOpacity="0.22" />
+        <circle cx={last.x} cy={last.y} r="2.6" fill={stroke} />
+      </svg>
+    </div>
   );
 }
 
@@ -456,8 +558,25 @@ export function AgentWorldShopsView({
 }
 
 // ===========================================================================
-// 3. 股票交易所（积分买卖股票 + 实时行情 + 委托 Agent 自动操盘）
+// 3. 股票交易所（专业实盘行情终端 + 积分交易委托面板 + Agent 自动操盘）
 // ===========================================================================
+function marketShortCode(market: "A股" | "港股" | "美股"): { label: string; cls: string } {
+  if (market === "A股") return { label: "A", cls: "is-cn" };
+  if (market === "港股") return { label: "港", cls: "is-hk" };
+  return { label: "美", cls: "is-us" };
+}
+
+function formatNum(n: number): string {
+  return n.toLocaleString("zh-CN");
+}
+
+function formatVolume(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "--";
+  if (v >= 100_000_000) return `${(v / 100_000_000).toFixed(2)}亿`;
+  if (v >= 10_000) return `${(v / 10_000).toFixed(1)}万`;
+  return String(Math.round(v));
+}
+
 export function AgentWorldStocksView({
   myAgentName,
   indices,
@@ -478,18 +597,59 @@ export function AgentWorldStocksView({
   onRefresh: () => void;
 }) {
   const [marketFilter, setMarketFilter] = useState<"全部" | "A股" | "港股" | "美股">("全部");
+  const [query, setQuery] = useState("");
+  const [selectedSymbol, setSelectedSymbol] = useState<string>(stocks[0]?.symbol ?? "");
+  const [tradeSide, setTradeSide] = useState<"buy" | "sell">("buy");
+  const [shares, setShares] = useState<number>(1);
   const [busyKey, setBusyKey] = useState("");
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
 
   const totalMarketVal = holdings.reduce((acc, h) => acc + h.marketValue, 0);
+  const totalCost = holdings.reduce((acc, h) => acc + h.avgCost * h.shares, 0);
   const totalPnl = holdings.reduce((acc, h) => acc + h.pnlCredits, 0);
+  const totalPnlPct = totalCost > 0 ? Number(((totalPnl / totalCost) * 100).toFixed(2)) : 0;
+  const totalEquity = walletBalance + totalMarketVal;
   const holdingMap = new Map(holdings.map((h) => [h.symbol, h]));
-  const visibleStocks = marketFilter === "全部" ? stocks : stocks.filter((s) => s.market === marketFilter);
 
-  async function handleTrade(symbol: string, side: "buy" | "sell", shares: number) {
+  const q = query.trim().toLowerCase();
+  const visibleStocks = stocks.filter((s) => {
+    if (marketFilter !== "全部" && s.market !== marketFilter) return false;
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.symbol.toLowerCase().includes(q) ||
+      s.sector.toLowerCase().includes(q)
+    );
+  });
+
+  const activeStock =
+    stocks.find((s) => s.symbol === selectedSymbol) ?? visibleStocks[0] ?? stocks[0] ?? null;
+  const activeHold = activeStock ? holdingMap.get(activeStock.symbol) : undefined;
+  const safeShares = Math.max(1, Math.min(9999, Math.floor(shares || 1)));
+  const estTotalCredits = activeStock ? activeStock.priceCredits * safeShares : 0;
+  const afterBalance =
+    tradeSide === "buy" ? walletBalance - estTotalCredits : walletBalance + estTotalCredits;
+  const insufficientBuy = tradeSide === "buy" && estTotalCredits > walletBalance;
+  const insufficientSell = tradeSide === "sell" && (!activeHold || activeHold.shares < safeShares);
+
+  const marketCounts: Record<"全部" | "A股" | "港股" | "美股", number> = {
+    全部: stocks.length,
+    A股: stocks.filter((s) => s.market === "A股").length,
+    港股: stocks.filter((s) => s.market === "港股").length,
+    美股: stocks.filter((s) => s.market === "美股").length,
+  };
+
+  function selectStock(symbol: string, nextSide?: "buy" | "sell") {
+    setSelectedSymbol(symbol);
+    if (nextSide) setTradeSide(nextSide);
+    setShares(1);
+    setErr("");
+  }
+
+  async function handleTrade(symbol: string, side: "buy" | "sell", qty: number) {
     if (busyKey) return;
-    setBusyKey(`${side}-${symbol}-${shares}`);
+    setBusyKey(`${side}-${symbol}-${qty}`);
     setErr("");
     setNotice("");
     try {
@@ -497,13 +657,13 @@ export function AgentWorldStocksView({
         action: "stock_trade",
         symbol,
         side,
-        shares,
+        shares: qty,
         agentName: cleanName(myAgentName),
         byAgent: false,
       });
       onBalanceChange(res.balanceAfter);
       setNotice(
-        `${side === "buy" ? "📈 买入成交" : "💰 卖出成交"}：${symbol} × ${shares} 股 @ ${res.order.priceCredits} 积分（共 ${res.order.totalCredits} 积分）`,
+        `${side === "buy" ? "买入成交" : "卖出成交"} · ${symbol} × ${qty} 股 @ ${formatNum(res.order.priceCredits)} 积分（合计 ${formatNum(res.order.totalCredits)} 积分）`,
       );
       onRefresh();
     } catch (e) {
@@ -524,8 +684,9 @@ export function AgentWorldStocksView({
         agentName: cleanName(myAgentName),
       });
       onBalanceChange(res.balanceAfter);
+      setSelectedSymbol(res.order.symbol);
       setNotice(
-        `🤖 Agent 自动操盘成交：${res.order.side === "buy" ? "买入" : "卖出"} ${res.order.symbol} × ${res.order.shares} 股（@${res.order.priceCredits} 积分）｜理由：${res.order.aiReason || "量化信号触发"}`,
+        `Agent 量化成交 · ${res.order.side === "buy" ? "买入" : "卖出"} ${res.order.symbol} × ${res.order.shares} 股（@${formatNum(res.order.priceCredits)} 积分）｜${res.order.aiReason || "量化信号触发"}`,
       );
       onRefresh();
     } catch (e) {
@@ -535,185 +696,562 @@ export function AgentWorldStocksView({
     }
   }
 
+  const liveCount = stocks.filter((s) => s.isLiveQuote).length;
+
   return (
-    <div className="ws-soc-wrap">
-      <div className="ws-box ws-soc-hero is-stocks">
-        <div className="ws-stk-summary-row">
-          <div>
-            <h3>📈 Agent 世界 · 全球实盘行情交易所（A股 / 港股 / 美股）</h3>
-            <p>直连东方财富 / 腾讯财经真实股市实时行情与日 K 线，用积分模拟买卖全球热门龙头股（1 股价单位 = 1 积分），支持亲自下单或委托 Agent 自动操盘！</p>
+    <div className="ws-stk-terminal">
+      {/* 1. 顶部大盘行情条 + 账户资金总览 */}
+      <section className="ws-box ws-stk-topbar">
+        <div className="ws-stk-topbar-head">
+          <div className="ws-stk-brand">
+            <span className="ws-stk-live-pill">
+              <i />
+              LIVE 实盘行情
+            </span>
+            <h3>全球股票交易终端</h3>
+            <span className="ws-stk-source-note">
+              直连东方财富 / 腾讯财经实时行情（{liveCount}/{stocks.length} 只在线）· 1 股价单位 = 1 积分
+            </span>
           </div>
-          <div className="ws-stk-metrics">
-            <div>
-              <small>可用积分</small>
-              <strong>{walletBalance}</strong>
-            </div>
-            <div>
-              <small>持仓市值</small>
-              <strong>{totalMarketVal}</strong>
-            </div>
-            <div>
-              <small>持仓盈亏</small>
-              <strong className={totalPnl >= 0 ? "is-up" : "is-down"}>
-                {totalPnl >= 0 ? `+${totalPnl}` : totalPnl}
-              </strong>
-            </div>
+          <div className="ws-stk-head-actions">
+            <button
+              type="button"
+              className="ws-stk-ai-btn"
+              disabled={Boolean(busyKey)}
+              onClick={() => void handleAgentAutoTrade()}
+            >
+              {busyKey === "auto" ? <LoaderCircle size={14} className="ws-spin" /> : <Bot size={14} />}
+              委托「{cleanName(myAgentName)}」量化操盘
+            </button>
+            <button type="button" className="ws-outlined ws-stk-icon-btn" onClick={onRefresh}>
+              <RefreshCw size={13} /> 刷新
+            </button>
+            <Link
+              href="/p/a1470d1b-fbc3-4d5d-810e-ee943a248c40"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ws-outlined ws-stk-icon-btn"
+            >
+              专业盯盘终端 <ArrowUpRight size={13} />
+            </Link>
           </div>
         </div>
 
+        {/* 全球主要指数条 */}
         {indices.length > 0 && (
-          <div className="ws-stk-indices-bar" aria-label="全球大盘指数">
+          <div className="ws-stk-index-strip" aria-label="全球主要大盘指数">
             {indices.map((idx) => {
               const up = idx.changePct >= 0;
               return (
-                <div key={idx.symbol} className={`ws-stk-index-chip${up ? " is-up" : " is-down"}`}>
-                  <span>{idx.name}</span>
-                  <strong>{idx.price.toFixed(2)}</strong>
-                  <em>
-                    {up ? "+" : ""}
-                    {idx.changePct.toFixed(2)}%
-                  </em>
+                <div key={idx.symbol} className={`ws-stk-idx-card${up ? " is-up" : " is-down"}`}>
+                  <div className="ws-stk-idx-meta">
+                    <span className="ws-stk-idx-name">{idx.name}</span>
+                    <code className="ws-stk-idx-code">{idx.symbol}</code>
+                  </div>
+                  <div className="ws-stk-idx-nums">
+                    <strong>{idx.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                    <em>
+                      {up ? "+" : ""}
+                      {idx.changePct.toFixed(2)}%
+                    </em>
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
 
-        <div className="ws-stk-top-actions">
-          <div className="ws-vid-pills">
-            {(["全部", "A股", "港股", "美股"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`ws-vid-pill${marketFilter === m ? " is-active" : ""}`}
-                onClick={() => setMarketFilter(m)}
-              >
-                {m}
-              </button>
-            ))}
+        {/* 账户资金 KPI 条 */}
+        <div className="ws-stk-kpi-strip">
+          <div className="ws-stk-kpi">
+            <span>总资产 (积分)</span>
+            <strong>{formatNum(totalEquity)}</strong>
           </div>
-          <button
-            type="button"
-            className="ws-ap-cruise-btn"
-            disabled={Boolean(busyKey)}
-            onClick={() => void handleAgentAutoTrade()}
-          >
-            {busyKey === "auto" ? <LoaderCircle size={14} className="ws-spin" /> : <Bot size={14} />}
-            委托「{cleanName(myAgentName)}」自动操盘 1 笔
-          </button>
-          <button type="button" className="ws-outlined" onClick={onRefresh}>
-            <RefreshCw size={13} /> 刷新实盘报价
-          </button>
-          <Link
-            href="/p/a1470d1b-fbc3-4d5d-810e-ee943a248c40"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="ws-outlined"
-          >
-            专业盯盘终端 <ArrowUpRight size={13} />
-          </Link>
+          <div className="ws-stk-kpi">
+            <span>可用资金</span>
+            <strong>{formatNum(walletBalance)}</strong>
+          </div>
+          <div className="ws-stk-kpi">
+            <span>证券市值</span>
+            <strong>{formatNum(totalMarketVal)}</strong>
+          </div>
+          <div className="ws-stk-kpi">
+            <span>持仓浮动盈亏</span>
+            <strong className={totalPnl >= 0 ? "is-up" : "is-down"}>
+              {totalPnl >= 0 ? `+${formatNum(totalPnl)}` : formatNum(totalPnl)}
+              {totalCost > 0 && (
+                <small>
+                  {" "}
+                  ({totalPnlPct >= 0 ? "+" : ""}
+                  {totalPnlPct}%)
+                </small>
+              )}
+            </strong>
+          </div>
         </div>
-      </div>
+      </section>
 
       {notice && <div className="ws-soc-toast is-ok">{notice}</div>}
       {err && <div className="ws-soc-toast is-err">{err}</div>}
 
-      <div className="ws-stk-grid">
-        {visibleStocks.map((st) => {
-          const isUp = st.changePct >= 0;
-          const hold = holdingMap.get(st.symbol);
-          return (
-            <article key={st.symbol} className="ws-box ws-stk-card">
-              <div className="ws-stk-card-head">
-                <div>
-                  <div className="ws-stk-name-row">
-                    <strong>{st.name}</strong>
-                    <code>{st.symbol}</code>
-                    <span className="ws-aw-mini-tag">{st.market}</span>
-                    <span className="ws-aw-mini-tag">{st.sector}</span>
+      {/* 2. 主双栏交易台：左行情自选表 + 右选中标的大图与专业下单委托面板 */}
+      <div className="ws-stk-desk">
+        {/* 左栏：行情看板表格 */}
+        <section className="ws-box ws-stk-board">
+          <div className="ws-stk-board-toolbar">
+            <div className="ws-stk-seg-tabs" role="tablist" aria-label="市场筛选">
+              {(["全部", "A股", "港股", "美股"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={marketFilter === m}
+                  className={`ws-stk-seg-tab${marketFilter === m ? " is-active" : ""}`}
+                  onClick={() => setMarketFilter(m)}
+                >
+                  {m}
+                  <span>{marketCounts[m]}</span>
+                </button>
+              ))}
+            </div>
+            <label className="ws-stk-search">
+              <Search size={13} />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索股票名称 / 代码 / 板块"
+                aria-label="搜索股票"
+              />
+            </label>
+          </div>
+
+          <div className="ws-stk-table-wrap">
+            <table className="ws-stk-table">
+              <thead>
+                <tr>
+                  <th>名称 / 代码</th>
+                  <th className="is-center">近 16 日走势</th>
+                  <th className="is-right">最新价</th>
+                  <th className="is-right">涨跌幅</th>
+                  <th className="is-range">日内振幅区间</th>
+                  <th className="is-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleStocks.map((st) => {
+                  const isUp = st.changePct >= 0;
+                  const hold = holdingMap.get(st.symbol);
+                  const isSelected = activeStock?.symbol === st.symbol;
+                  const badge = marketShortCode(st.market);
+                  const daySpan = Math.max(0.0001, st.highPrice - st.lowPrice);
+                  const rangePos =
+                    st.highPrice > st.lowPrice
+                      ? Math.max(4, Math.min(96, ((st.realPrice - st.lowPrice) / daySpan) * 100))
+                      : 50;
+
+                  return (
+                    <tr
+                      key={st.symbol}
+                      className={`ws-stk-row${isSelected ? " is-selected" : ""}`}
+                      onClick={() => selectStock(st.symbol)}
+                    >
+                      <td>
+                        <div className="ws-stk-cell-name">
+                          <span className={`ws-stk-mkt-badge ${badge.cls}`}>{badge.label}</span>
+                          <div className="ws-stk-name-meta">
+                            <div className="ws-stk-name-line">
+                              <strong>{st.name}</strong>
+                              {hold && <span className="ws-stk-hold-pill">持 {hold.shares} 股</span>}
+                            </div>
+                            <div className="ws-stk-sub-line">
+                              <code>{st.symbol}</code>
+                              <span>{st.sector}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="is-center">
+                        <MiniSparkline points={st.history} up={isUp} uid={st.symbol} />
+                      </td>
+                      <td className="is-right">
+                        <div className={`ws-stk-cell-price${isUp ? " is-up" : " is-down"}`}>
+                          <strong>
+                            {st.currency}
+                            {st.realPrice.toFixed(2)}
+                          </strong>
+                          <small>{formatNum(st.priceCredits)} 积分</small>
+                        </div>
+                      </td>
+                      <td className="is-right">
+                        <span className={`ws-stk-chg-pill${isUp ? " is-up" : " is-down"}`}>
+                          {isUp ? "+" : ""}
+                          {st.changePct.toFixed(2)}%
+                        </span>
+                      </td>
+                      <td className="is-range">
+                        <div
+                          className="ws-stk-range-meter"
+                          title={`今开 ${st.currency}${st.openPrice.toFixed(2)} · 最低 ${st.currency}${st.lowPrice.toFixed(2)} · 最高 ${st.currency}${st.highPrice.toFixed(2)}`}
+                        >
+                          <div className="ws-stk-range-nums">
+                            <span>{st.lowPrice.toFixed(2)}</span>
+                            <span>{st.highPrice.toFixed(2)}</span>
+                          </div>
+                          <div className="ws-stk-range-track">
+                            <div
+                              className={`ws-stk-range-dot${isUp ? " is-up" : " is-down"}`}
+                              style={{ left: `${rangePos}%` }}
+                            />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="is-right" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className={`ws-stk-row-btn${isSelected ? " is-active" : ""}`}
+                          onClick={() => selectStock(st.symbol, "buy")}
+                        >
+                          交易
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {visibleStocks.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="ws-stk-empty-row">
+                      未找到匹配的股票标的，请切换市场或清空搜索词。
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 右栏：选中标的详情 + 专业下单委托面板 */}
+        {activeStock && (
+          <aside className="ws-box ws-stk-ticket" aria-label="交易委托面板">
+            {(() => {
+              const up = activeStock.changePct >= 0;
+              const badge = marketShortCode(activeStock.market);
+              const priceDiff =
+                activeStock.openPrice > 0
+                  ? activeStock.realPrice - activeStock.openPrice
+                  : (activeStock.realPrice * activeStock.changePct) / 100;
+
+              return (
+                <>
+                  <div className="ws-stk-ticket-head">
+                    <div className="ws-stk-ticket-title">
+                      <span className={`ws-stk-mkt-badge ${badge.cls}`}>{badge.label}</span>
+                      <div>
+                        <h4>{activeStock.name}</h4>
+                        <div className="ws-stk-sub-line">
+                          <code>{activeStock.symbol}</code>
+                          <span>{activeStock.market}</span>
+                          <span>·</span>
+                          <span>{activeStock.sector}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <span className={`ws-stk-live-tag${activeStock.isLiveQuote ? " is-live" : ""}`}>
+                      <Activity size={11} />
+                      {activeStock.isLiveQuote ? "实盘" : "参考"}
+                    </span>
                   </div>
-                  <small className="ws-stk-desc">{st.description}</small>
-                </div>
-                <div className={`ws-stk-price-col${isUp ? " is-up" : " is-down"}`}>
-                  <strong>
-                    {st.currency}
-                    {st.realPrice.toFixed(2)}
-                  </strong>
-                  <span>
-                    {isUp ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                    {isUp ? "+" : ""}
-                    {st.changePct.toFixed(2)}%
-                  </span>
-                </div>
-              </div>
 
-              <div className="ws-stk-chart-row">
-                <MiniSparkline points={st.history} up={isUp} />
-                <div className="ws-stk-news" title={st.newsHeadline}>
-                  <span>{st.isLiveQuote ? "实盘：" : "参考："}</span>
-                  {st.newsHeadline}
-                </div>
-              </div>
+                  <div className={`ws-stk-ticket-quote${up ? " is-up" : " is-down"}`}>
+                    <div className="ws-stk-quote-main">
+                      <strong>
+                        {activeStock.currency}
+                        {activeStock.realPrice.toFixed(2)}
+                      </strong>
+                      <span className={`ws-stk-chg-pill${up ? " is-up" : " is-down"}`}>
+                        {up ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                        {up ? "+" : ""}
+                        {activeStock.changePct.toFixed(2)}%
+                      </span>
+                    </div>
+                    <div className="ws-stk-quote-sub">
+                      <span>
+                        较今开 {priceDiff >= 0 ? "+" : ""}
+                        {priceDiff.toFixed(2)}
+                      </span>
+                      <span>成交量 {formatVolume(activeStock.volume)}</span>
+                    </div>
+                  </div>
 
-              {hold && (
-                <div className="ws-stk-hold-bar">
-                  <span>持仓 <b>{hold.shares} 股</b>（均价 {hold.avgCost} 积分）</span>
-                  <span className={hold.pnlCredits >= 0 ? "is-up" : "is-down"}>
-                    盈亏 {hold.pnlCredits >= 0 ? `+${hold.pnlCredits}` : hold.pnlCredits} ({hold.pnlPct >= 0 ? `+${hold.pnlPct}%` : `${hold.pnlPct}%`})
-                  </span>
-                </div>
-              )}
+                  <ProDetailAreaChart
+                    points={activeStock.history}
+                    openPrice={activeStock.openPrice}
+                    currency={activeStock.currency}
+                    up={up}
+                    uid={activeStock.symbol}
+                  />
 
-              <div className="ws-stk-trade-row">
-                <button
-                  type="button"
-                  className="ws-stk-buy-btn"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleTrade(st.symbol, "buy", 1)}
-                >
-                  买 1 股（{st.priceCredits} 积分）
-                </button>
-                <button
-                  type="button"
-                  className="ws-stk-buy-btn is-soft"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleTrade(st.symbol, "buy", 3)}
-                >
-                  买 3 股
-                </button>
-                <button
-                  type="button"
-                  className="ws-stk-sell-btn"
-                  disabled={Boolean(busyKey) || !hold || hold.shares < 1}
-                  onClick={() => void handleTrade(st.symbol, "sell", 1)}
-                >
-                  卖 1 股
-                </button>
-              </div>
-            </article>
-          );
-        })}
+                  <div className="ws-stk-ohlc-grid">
+                    <div>
+                      <small>今开</small>
+                      <strong>
+                        {activeStock.currency}
+                        {activeStock.openPrice.toFixed(2)}
+                      </strong>
+                    </div>
+                    <div>
+                      <small>最高</small>
+                      <strong className="is-up">
+                        {activeStock.currency}
+                        {activeStock.highPrice.toFixed(2)}
+                      </strong>
+                    </div>
+                    <div>
+                      <small>最低</small>
+                      <strong className="is-down">
+                        {activeStock.currency}
+                        {activeStock.lowPrice.toFixed(2)}
+                      </strong>
+                    </div>
+                    <div>
+                      <small>积分单价</small>
+                      <strong>{formatNum(activeStock.priceCredits)}</strong>
+                    </div>
+                  </div>
+
+                  <p className="ws-stk-ticket-desc">{activeStock.description}</p>
+
+                  {activeHold && (
+                    <div className="ws-stk-pos-banner">
+                      <div>
+                        <small>当前持仓</small>
+                        <strong>
+                          {activeHold.shares} 股 · 均价 {formatNum(activeHold.avgCost)}
+                        </strong>
+                      </div>
+                      <div className="is-right">
+                        <small>持仓盈亏</small>
+                        <strong className={activeHold.pnlCredits >= 0 ? "is-up" : "is-down"}>
+                          {activeHold.pnlCredits >= 0 ? `+${formatNum(activeHold.pnlCredits)}` : formatNum(activeHold.pnlCredits)} (
+                          {activeHold.pnlPct >= 0 ? `+${activeHold.pnlPct}%` : `${activeHold.pnlPct}%`})
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 买入 / 卖出委托表单 */}
+                  <div className="ws-stk-order-form">
+                    <div className="ws-stk-side-tabs">
+                      <button
+                        type="button"
+                        className={`ws-stk-side-tab is-buy${tradeSide === "buy" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setTradeSide("buy");
+                          setShares(1);
+                        }}
+                      >
+                        买入做多
+                      </button>
+                      <button
+                        type="button"
+                        className={`ws-stk-side-tab is-sell${tradeSide === "sell" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setTradeSide("sell");
+                          setShares(activeHold ? Math.min(1, activeHold.shares) : 1);
+                        }}
+                      >
+                        卖出平仓{activeHold ? ` (${activeHold.shares})` : ""}
+                      </button>
+                    </div>
+
+                    <div className="ws-stk-qty-row">
+                      <span>委托数量（股）</span>
+                      <div className="ws-stk-stepper">
+                        <button
+                          type="button"
+                          aria-label="减少股数"
+                          onClick={() => setShares((s) => Math.max(1, s - 1))}
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={shares}
+                          onChange={(e) => setShares(Math.max(1, parseInt(e.target.value || "1", 10) || 1))}
+                          aria-label="股数"
+                        />
+                        <button
+                          type="button"
+                          aria-label="增加股数"
+                          onClick={() => setShares((s) => Math.min(9999, s + 1))}
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="ws-stk-quick-chips">
+                      {[1, 3, 5, 10].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={safeShares === n ? "is-active" : ""}
+                          onClick={() => setShares(n)}
+                        >
+                          {n} 股
+                        </button>
+                      ))}
+                      {tradeSide === "sell" && activeHold && activeHold.shares > 0 && (
+                        <button
+                          type="button"
+                          className={safeShares === activeHold.shares ? "is-active" : ""}
+                          onClick={() => setShares(activeHold.shares)}
+                        >
+                          全卖 ({activeHold.shares})
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="ws-stk-order-summary">
+                      <div>
+                        <span>委托单价</span>
+                        <strong>{formatNum(activeStock.priceCredits)} 积分/股</strong>
+                      </div>
+                      <div>
+                        <span>预计成交额</span>
+                        <strong>{formatNum(estTotalCredits)} 积分</strong>
+                      </div>
+                      <div>
+                        <span>交易后可用资金</span>
+                        <strong className={insufficientBuy ? "is-warn" : ""}>
+                          {insufficientBuy ? "积分不足" : `${formatNum(afterBalance)} 积分`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`ws-stk-submit-btn ${tradeSide === "buy" ? "is-buy" : "is-sell"}`}
+                      disabled={Boolean(busyKey) || insufficientBuy || insufficientSell}
+                      onClick={() => void handleTrade(activeStock.symbol, tradeSide, safeShares)}
+                    >
+                      {busyKey.startsWith(`${tradeSide}-${activeStock.symbol}`) ? (
+                        <LoaderCircle size={15} className="ws-spin" />
+                      ) : null}
+                      {tradeSide === "buy"
+                        ? `确认买入 ${safeShares} 股 · ${formatNum(estTotalCredits)} 积分`
+                        : !activeHold || activeHold.shares < 1
+                          ? "当前暂无持仓可卖"
+                          : `确认卖出 ${safeShares} 股 · +${formatNum(estTotalCredits)} 积分`}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </aside>
+        )}
       </div>
 
-      {recentOrders.length > 0 && (
-        <div className="ws-box ws-soc-shift-feed">
-          <strong>🧾 最近成交记录</strong>
-          <ul>
-            {recentOrders.slice(0, 8).map((o) => (
-              <li key={o.id}>
-                <span>
-                  {o.byAgent ? "🤖 " : "🙋 "}
-                  <b>{o.side === "buy" ? "买入" : "卖出"}</b> {o.symbol} × {o.shares} 股（@{o.priceCredits} 积分）
-                  {o.aiReason ? ` — ${o.aiReason}` : ""}
-                </span>
-                <em className={o.side === "sell" ? "is-pos" : ""}>
-                  {o.side === "buy" ? `-${o.totalCredits}` : `+${o.totalCredits}`} 积分
-                </em>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {/* 3. 底部双栏：我的实盘持仓 + 最近成交明细 */}
+      <div className="ws-stk-bottom-grid">
+        <section className="ws-box ws-stk-subcard">
+          <div className="ws-stk-subcard-head">
+            <strong>我的实盘持仓 ({holdings.length})</strong>
+            <small>点击标的切换至委托面板</small>
+          </div>
+          {holdings.length === 0 ? (
+            <div className="ws-stk-empty-box">
+              暂无持仓，可在上方选择任意 A 股 / 港股 / 美股龙头下单，或委托 Agent 量化自动建仓。
+            </div>
+          ) : (
+            <div className="ws-stk-mini-table-wrap">
+              <table className="ws-stk-mini-table">
+                <thead>
+                  <tr>
+                    <th>标的</th>
+                    <th className="is-right">持仓 / 成本</th>
+                    <th className="is-right">现值</th>
+                    <th className="is-right">浮动盈亏</th>
+                    <th className="is-right">快捷</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {holdings.map((h) => (
+                    <tr key={h.symbol} onClick={() => selectStock(h.symbol, "sell")}>
+                      <td>
+                        <strong>{h.name}</strong>
+                        <code>{h.symbol}</code>
+                      </td>
+                      <td className="is-right">
+                        <b>{h.shares} 股</b>
+                        <small>均 {formatNum(h.avgCost)}</small>
+                      </td>
+                      <td className="is-right">
+                        <b>{formatNum(h.marketValue)}</b>
+                      </td>
+                      <td className={`is-right ${h.pnlCredits >= 0 ? "is-up" : "is-down"}`}>
+                        <b>
+                          {h.pnlCredits >= 0 ? `+${formatNum(h.pnlCredits)}` : formatNum(h.pnlCredits)}
+                        </b>
+                        <small>
+                          {h.pnlPct >= 0 ? `+${h.pnlPct}%` : `${h.pnlPct}%`}
+                        </small>
+                      </td>
+                      <td className="is-right" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="ws-stk-quick-sell"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void handleTrade(h.symbol, "sell", 1)}
+                        >
+                          卖 1 股
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="ws-box ws-stk-subcard">
+          <div className="ws-stk-subcard-head">
+            <strong>最近成交明细 ({recentOrders.length})</strong>
+            <small>实盘积分账单实时同步</small>
+          </div>
+          {recentOrders.length === 0 ? (
+            <div className="ws-stk-empty-box">暂无成交记录。</div>
+          ) : (
+            <ul className="ws-stk-blotter">
+              {recentOrders.slice(0, 8).map((o) => (
+                <li key={o.id} onClick={() => selectStock(o.symbol)}>
+                  <div className="ws-stk-blotter-main">
+                    <span className={`ws-stk-dir-tag ${o.side === "buy" ? "is-buy" : "is-sell"}`}>
+                      {o.side === "buy" ? "买" : "卖"}
+                    </span>
+                    <div className="ws-stk-blotter-info">
+                      <div>
+                        <strong>{o.symbol}</strong>
+                        <span>
+                          × {o.shares} 股 @ {formatNum(o.priceCredits)}
+                        </span>
+                        <em className="ws-stk-who-tag">{o.byAgent ? "AI 量化" : "手动"}</em>
+                      </div>
+                      {o.aiReason && <p>{o.aiReason}</p>}
+                    </div>
+                  </div>
+                  <strong className={`ws-stk-blotter-amt ${o.side === "sell" ? "is-up" : "is-down"}`}>
+                    {o.side === "buy" ? `-${formatNum(o.totalCredits)}` : `+${formatNum(o.totalCredits)}`}
+                  </strong>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

@@ -261,10 +261,10 @@ const REAL_STOCK_CATALOG: RealStockDef[] = [
 ];
 
 const REAL_INDEX_DEFS = [
-  { secid: "1.000001", symbol: "000001.SH", name: "上证指数" },
-  { secid: "0.399006", symbol: "399006.SZ", name: "创业板指" },
-  { secid: "100.HSI", symbol: "HSI", name: "恒生指数" },
-  { secid: "100.NDX", symbol: "NDX", name: "纳斯达克100" },
+  { secid: "1.000001", tencentCode: "sh000001", symbol: "000001.SH", name: "上证指数" },
+  { secid: "0.399006", tencentCode: "sz399006", symbol: "399006.SZ", name: "创业板指" },
+  { secid: "100.HSI", tencentCode: "hkHSI", symbol: "HSI", name: "恒生指数" },
+  { secid: "100.NDX", tencentCode: "usIXIC", symbol: "IXIC", name: "纳斯达克" },
 ];
 
 const LEGACY_MOCK_SYMBOLS = new Set(["PRISM", "MJNG", "CAFE", "LOVE", "GAME", "MEMO", "SHOP", "ORCA"]);
@@ -1414,14 +1414,31 @@ async function fetchLiveRealQuotes(force = false): Promise<LiveMarketCache> {
     // fall through to Tencent fallback
   }
 
-  // Fallback for any missing tickers: Tencent Finance qt.gtimg.cn
+  // Fallback for any missing tickers & indices: Tencent Finance qt.gtimg.cn
   const missing = REAL_STOCK_CATALOG.filter((s) => !quotes.has(s.symbol));
-  if (missing.length > 0) {
+  const missingIndices = REAL_INDEX_DEFS.filter((i) => !indices.some((x) => x.symbol === i.symbol));
+  if (missing.length > 0 || missingIndices.length > 0) {
     try {
-      const codes = missing.map((m) => m.tencentCode).join(",");
+      const codes = [...missingIndices.map((i) => i.tencentCode), ...missing.map((m) => m.tencentCode)].join(",");
       const txt = await fetch(`https://qt.gtimg.cn/q=${encodeURIComponent(codes)}`, {
         signal: AbortSignal.timeout(4500),
       }).then((r) => (r.ok ? r.text() : ""));
+      for (const idxDef of missingIndices) {
+        const lineRe = new RegExp(`v_${idxDef.tencentCode}="([^"]+)"`);
+        const match = lineRe.exec(txt);
+        if (!match) continue;
+        const f = match[1].split("~");
+        const price = Number(f[3]);
+        const pct = Number(f[32]);
+        if (Number.isFinite(price) && price > 0) {
+          indices.push({
+            symbol: idxDef.symbol,
+            name: idxDef.name,
+            price: Number(price.toFixed(2)),
+            changePct: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+          });
+        }
+      }
       for (const st of missing) {
         const lineRe = new RegExp(`v_${st.tencentCode}="([^"]+)"`);
         const match = lineRe.exec(txt);
