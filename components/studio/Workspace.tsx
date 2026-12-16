@@ -18,6 +18,7 @@ import {
   Gamepad2,
   Globe,
   ListPlus,
+  LoaderCircle,
   MessageCircle,
   Monitor,
   Paperclip,
@@ -30,6 +31,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -52,7 +54,11 @@ import {
   type UploadedAttachmentInput,
 } from "@/lib/agent/attachments";
 import { isTerminalRun } from "@/lib/agent/types";
-import { readBrowserAttachmentFile } from "./attachment-reader";
+import {
+  extractDroppedFiles,
+  fitAttachmentsToPayloadBudget,
+  readBrowserAttachmentFile,
+} from "./attachment-reader";
 import { useSandboxStream } from "./useSandboxStream";
 import type { SandboxInfo } from "@/lib/sandbox/types";
 import { conversationTurns, taskLabel, useTabDraft, visibleTasks, working, workspaceLink, type Detail, type Thread } from "./thread-state";
@@ -245,6 +251,8 @@ export function Workspace({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [parsingAttachments, setParsingAttachments] = useState<{ done: number; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const selectedSshHost = useMemo(() => {
     if (selectedSshState.scope !== scope || !selectedSshState.hostId) return null;
@@ -779,19 +787,30 @@ export function Workspace({
         return;
       }
       const slice = list.slice(0, remaining);
+      const errors: string[] = [];
       if (list.length > remaining) {
-        setSendError(`超出数量上限，已自动选取前 ${remaining} 个文件（单次最多 ${MAX_ATTACHMENTS_PER_TURN} 个）。`);
+        errors.push(`超出数量上限，已自动选取前 ${remaining} 个文件（单次最多 ${MAX_ATTACHMENTS_PER_TURN} 个）。`);
       }
+      setParsingAttachments({ done: 0, total: slice.length });
       const added: UploadedAttachmentInput[] = [];
-      for (const file of slice) {
-        try {
-          added.push(await readBrowserAttachmentFile(file));
-        } catch (err) {
-          setSendError(err instanceof Error ? err.message : `读取 ${file.name} 失败。`);
+      try {
+        for (let i = 0; i < slice.length; i++) {
+          const file = slice[i];
+          try {
+            added.push(await readBrowserAttachmentFile(file));
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : `读取 ${file.name} 失败。`);
+          }
+          setParsingAttachments({ done: i + 1, total: slice.length });
         }
+      } finally {
+        setParsingAttachments(null);
       }
       if (added.length) {
         setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_TURN));
+      }
+      if (errors.length) {
+        setSendError(errors.join(" "));
       }
     },
     [attachments.length, setAttachments, setSendError],
@@ -813,22 +832,45 @@ export function Workspace({
     }
   }
 
-  function handleComposerDragOver(event: DragEvent<HTMLFormElement>) {
-    if (!event.dataTransfer?.types?.includes("Files")) return;
+  function hasDraggedFiles(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    return Array.from(dt.types || []).includes("Files");
+  }
+
+  function handleZoneDragEnter(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  }
+
+  function handleZoneDragOver(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
     if (!dragOver) setDragOver(true);
   }
 
-  function handleComposerDragLeave(event: DragEvent<HTMLFormElement>) {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-    setDragOver(false);
+  function handleZoneDragLeave(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragOver(false);
+    }
   }
 
-  function handleComposerDrop(event: DragEvent<HTMLFormElement>) {
-    if (!event.dataTransfer?.files?.length) return;
+  function handleZoneDrop(event: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
+    dragDepthRef.current = 0;
     setDragOver(false);
-    void addAttachmentFiles(event.dataTransfer.files);
+    const dt = event.dataTransfer;
+    void extractDroppedFiles(dt).then((dropped) => {
+      if (dropped.length) {
+        void addAttachmentFiles(dropped);
+      }
+    });
   }
 
   async function send(e: FormEvent) {
@@ -849,9 +891,10 @@ export function Workspace({
     selectModel(model);
     setPreviousRequest(requestId + "\n" + identity);
     try {
+      const payloadAttachments = attachments.length > 0 ? fitAttachmentsToPayloadBudget(attachments) : [];
       const data = {
         prompt: finalPrompt,
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(payloadAttachments.length > 0 ? { attachments: payloadAttachments } : {}),
         provider: model.provider,
         model: model.model,
         reasoningEffort: model.reasoningEffort,
@@ -912,14 +955,26 @@ export function Workspace({
     setPreviewVersion(id);
     selectTool("preview");
   }
-  const canSubmit = (Boolean(prompt.trim()) || attachments.length > 0) && !sending;
+  const canSubmit = (Boolean(prompt.trim()) || attachments.length > 0) && !sending && !parsingAttachments;
+  const remainingSlots = Math.max(0, MAX_ATTACHMENTS_PER_TURN - attachments.length);
+  const dropOverlay = dragOver ? (
+    <div className="ws-drop-overlay" aria-hidden="true">
+      <div className="ws-drop-overlay-card">
+        <span className="ws-drop-overlay-icon">
+          <Upload size={26} />
+        </span>
+        <strong>松开鼠标，批量上传文件</strong>
+        <p>
+          支持同时拖入多个文件或文件夹 · 单次最多 {MAX_ATTACHMENTS_PER_TURN} 个
+          {remainingSlots > 0 ? `（当前还可添加 ${remainingSlots} 个）` : "（已达上限）"}
+        </p>
+      </div>
+    </div>
+  ) : null;
   const composer = (
     <form
       className={"ws-composer size-" + inputSize + (dragOver ? " is-drag-over" : "")}
       onSubmit={send}
-      onDragOver={handleComposerDragOver}
-      onDragLeave={handleComposerDragLeave}
-      onDrop={handleComposerDrop}
     >
       <input
         ref={fileInputRef}
@@ -978,7 +1033,7 @@ export function Workspace({
           </div>
         </div>
       )}
-      {attachments.length > 0 && (
+      {(attachments.length > 0 || parsingAttachments) && (
         <div className="ws-attach-tray" aria-label="已选附件">
           {attachments.map((att, idx) => (
             <div key={`${att.name}-${att.size}-${idx}`} className="ws-attach-chip">
@@ -1004,6 +1059,26 @@ export function Workspace({
               </button>
             </div>
           ))}
+          {parsingAttachments && (
+            <div className="ws-attach-parsing" role="status">
+              <LoaderCircle size={14} className="ws-spin" aria-hidden="true" />
+              <span>
+                正在批量解析 ({parsingAttachments.done}/{parsingAttachments.total})…
+              </span>
+            </div>
+          )}
+          {attachments.length >= 2 && !parsingAttachments && (
+            <button
+              type="button"
+              className="ws-attach-clear-btn"
+              onClick={() => {
+                setAttachments([]);
+                setSendError("");
+              }}
+            >
+              清空全部
+            </button>
+          )}
         </div>
       )}
       <textarea
@@ -1017,8 +1092,8 @@ export function Workspace({
           setPrompt(e.target.value);
           setSendError("");
         }}
-        placeholder={!projectId ? "例如，帮我做一个记账工具（支持粘贴/拖拽参考图或文档）"
-          : runningTask ? "当前任务执行中，发送后将自动加入队列顺序执行…" : "接下来，想怎么改？（支持粘贴/拖拽图片或文件）"}
+        placeholder={!projectId ? `例如，帮我做一个记账工具（支持批量拖拽上传，最多 ${MAX_ATTACHMENTS_PER_TURN} 个文件）`
+          : runningTask ? "当前任务执行中，发送后将自动加入队列顺序执行…" : `接下来，想怎么改？（支持粘贴截图 / 批量拖拽上传，最多 ${MAX_ATTACHMENTS_PER_TURN} 个文件）`}
         maxLength={8000}
       />
       {sendError && (
@@ -1141,8 +1216,8 @@ export function Workspace({
           <button
             type="button"
             className="ws-attach-btn"
-            disabled={sending || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
-            title={`上传图片或文件（最多 ${MAX_ATTACHMENTS_PER_TURN} 个，也支持直接粘贴截图或拖拽）`}
+            disabled={sending || Boolean(parsingAttachments) || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
+            title={`上传图片或文件（最多 ${MAX_ATTACHMENTS_PER_TURN} 个，支持多选、粘贴截图或批量拖拽上传）`}
             aria-label="上传图片或文件"
             onClick={() => fileInputRef.current?.click()}
           >
@@ -1528,7 +1603,15 @@ export function Workspace({
             )}
           </section>
         ) : !projectId ? (
-          <section className="ws-welcome" aria-label="新应用对话">
+          <section
+            className={"ws-welcome" + (dragOver ? " is-drop-active" : "")}
+            aria-label="新应用对话"
+            onDragEnter={handleZoneDragEnter}
+            onDragOver={handleZoneDragOver}
+            onDragLeave={handleZoneDragLeave}
+            onDrop={handleZoneDrop}
+          >
+            {dropOverlay}
             <div className="ws-welcome-intro">
               <div className="ws-welcome-hero">
                 <span className="ws-welcome-pill">
@@ -1599,7 +1682,15 @@ export function Workspace({
           </div>
         ) : (
           <div className={"ws-project" + (toolsOpen ? " show-tools" : "")}>
-            <section className="ws-chat" aria-label="项目对话">
+            <section
+              className={"ws-chat" + (dragOver ? " is-drop-active" : "")}
+              aria-label="项目对话"
+              onDragEnter={handleZoneDragEnter}
+              onDragOver={handleZoneDragOver}
+              onDragLeave={handleZoneDragLeave}
+              onDrop={handleZoneDrop}
+            >
+              {dropOverlay}
               <div className="ws-chat-head">
                 <Link href="/workspace?view=projects" prefetch={false} className="ws-project-index">
                   <ChevronLeft size={13} />

@@ -35,7 +35,7 @@ interface Turn {
 }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
-const MAX_TURN_BODY_BYTES = 28 * 1024 * 1024; // Supports up to 5 universal binary/image/document attachments + text prompt
+const MAX_TURN_BODY_BYTES = 60 * 1024 * 1024; // Supports up to 10 universal binary/image/document attachments + text prompt
 
 async function persistTurnAttachments(
   projectId: string,

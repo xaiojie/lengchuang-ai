@@ -25,6 +25,7 @@ import {
   Plus,
   Sparkles,
   Square,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -39,7 +40,11 @@ import type { AutoRouteDecision } from "@/lib/agent/auto-router";
 import type { ModelSelection } from "@/lib/models";
 import type { ActiveChatRunSnapshot } from "@/lib/platform/chat-run-manager";
 import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
-import { readBrowserAttachmentFile } from "./attachment-reader";
+import {
+  extractDroppedFiles,
+  fitAttachmentsToPayloadBudget,
+  readBrowserAttachmentFile,
+} from "./attachment-reader";
 import { RichMessageContent } from "./ChatRichCards";
 import { ModelPicker, type ModelCatalog } from "./ModelPicker";
 import type { PricingView } from "./PricingDialog";
@@ -97,6 +102,8 @@ export function WorkspaceChat({
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<UploadedAttachmentInput[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [parsingAttachments, setParsingAttachments] = useState<{ done: number; total: number } | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -427,16 +434,31 @@ export function WorkspaceChat({
         setErrorMsg(`单条消息最多上传 ${MAX_ATTACHMENTS_PER_TURN} 个图片或文件。`);
         return;
       }
+      const slice = list.slice(0, remaining);
+      const errors: string[] = [];
+      if (list.length > remaining) {
+        errors.push(`超出数量上限，已自动选取前 ${remaining} 个文件（单次最多 ${MAX_ATTACHMENTS_PER_TURN} 个）。`);
+      }
+      setParsingAttachments({ done: 0, total: slice.length });
       const added: UploadedAttachmentInput[] = [];
-      for (const f of list.slice(0, remaining)) {
-        try {
-          added.push(await readBrowserAttachmentFile(f));
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : `读取 ${f.name} 失败`);
+      try {
+        for (let i = 0; i < slice.length; i++) {
+          const f = slice[i];
+          try {
+            added.push(await readBrowserAttachmentFile(f, { includeRawBinary: false }));
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : `读取 ${f.name} 失败`);
+          }
+          setParsingAttachments({ done: i + 1, total: slice.length });
         }
+      } finally {
+        setParsingAttachments(null);
       }
       if (added.length) {
         setAttachments((prev) => [...prev, ...added].slice(0, MAX_ATTACHMENTS_PER_TURN));
+      }
+      if (errors.length) {
+        setErrorMsg(errors.join(" "));
       }
     },
     [attachments.length],
@@ -458,22 +480,45 @@ export function WorkspaceChat({
     }
   }
 
-  function handleDragOver(e: DragEvent<HTMLFormElement>) {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+  function hasDraggedFiles(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    return Array.from(dt.types || []).includes("Files");
+  }
+
+  function handleDragEnter(e: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragOver(true);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
     if (!dragOver) setDragOver(true);
   }
 
-  function handleDragLeave(e: DragEvent<HTMLFormElement>) {
-    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-    setDragOver(false);
+  function handleDragLeave(e: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragOver(false);
+    }
   }
 
-  function handleDrop(e: DragEvent<HTMLFormElement>) {
-    if (!e.dataTransfer?.files?.length) return;
+  function handleDrop(e: DragEvent<HTMLElement>) {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDragOver(false);
-    void addFiles(e.dataTransfer.files);
+    const dt = e.dataTransfer;
+    void extractDroppedFiles(dt).then((dropped) => {
+      if (dropped.length) {
+        void addFiles(dropped);
+      }
+    });
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -546,7 +591,7 @@ export function WorkspaceChat({
         body: JSON.stringify({
           sessionId: initialSessionId,
           prompt: userText,
-          attachments: sendAtts.length ? sendAtts : undefined,
+          attachments: sendAtts.length ? fitAttachmentsToPayloadBudget(sendAtts) : undefined,
           provider: sentModel.provider,
           model: sentModel.model,
           reasoningEffort: sentModel.reasoningEffort,
@@ -598,10 +643,32 @@ export function WorkspaceChat({
     }
   }
 
-  const canSend = (Boolean(prompt.trim()) || attachments.length > 0) && !streaming;
+  const canSend = (Boolean(prompt.trim()) || attachments.length > 0) && !streaming && !parsingAttachments;
+  const remainingSlots = Math.max(0, MAX_ATTACHMENTS_PER_TURN - attachments.length);
 
   return (
-    <section className="ws-chat-mode" aria-label="自由多轮对话">
+    <section
+      className={`ws-chat-mode${dragOver ? " is-drop-active" : ""}`}
+      aria-label="自由多轮对话"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragOver && (
+        <div className="ws-drop-overlay" aria-hidden="true">
+          <div className="ws-drop-overlay-card">
+            <span className="ws-drop-overlay-icon">
+              <Upload size={26} />
+            </span>
+            <strong>松开鼠标，批量上传文件</strong>
+            <p>
+              支持同时拖入多个文件或文件夹 · 单次最多 {MAX_ATTACHMENTS_PER_TURN} 个
+              {remainingSlots > 0 ? `（当前还可添加 ${remainingSlots} 个）` : "（已达上限）"}
+            </p>
+          </div>
+        </div>
+      )}
       <div className="ws-chat-mode-head">
         <div className="ws-chat-mode-title">
           <MessageSquare size={16} aria-hidden="true" />
@@ -714,9 +781,6 @@ export function WorkspaceChat({
         <form
           className={`ws-composer size-md${dragOver ? " is-drag-over" : ""}`}
           onSubmit={sendChat}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
         >
           <input
             ref={fileInputRef}
@@ -729,7 +793,7 @@ export function WorkspaceChat({
               e.currentTarget.value = "";
             }}
           />
-          {attachments.length > 0 && (
+          {(attachments.length > 0 || parsingAttachments) && (
             <div className="ws-attach-tray" aria-label="已选附件">
               {attachments.map((att, idx) => (
                 <div key={`${att.name}-${att.size}-${idx}`} className="ws-attach-chip">
@@ -755,6 +819,26 @@ export function WorkspaceChat({
                   </button>
                 </div>
               ))}
+              {parsingAttachments && (
+                <div className="ws-attach-parsing" role="status">
+                  <LoaderCircle size={14} className="ws-spin" aria-hidden="true" />
+                  <span>
+                    正在批量解析 ({parsingAttachments.done}/{parsingAttachments.total})…
+                  </span>
+                </div>
+              )}
+              {attachments.length >= 2 && !parsingAttachments && (
+                <button
+                  type="button"
+                  className="ws-attach-clear-btn"
+                  onClick={() => {
+                    setAttachments([]);
+                    setErrorMsg("");
+                  }}
+                >
+                  清空全部
+                </button>
+              )}
             </div>
           )}
           <textarea
@@ -766,7 +850,7 @@ export function WorkspaceChat({
               setPrompt(e.target.value);
               if (errorMsg) setErrorMsg("");
             }}
-            placeholder="输入问题开始连续对话（支持粘贴截图 / 拖拽文档，自动记忆上下文）…"
+            placeholder={`输入问题开始连续对话（支持粘贴截图 / 批量拖拽上传，最多 ${MAX_ATTACHMENTS_PER_TURN} 个文件）…`}
             maxLength={8000}
           />
           {errorMsg && (
@@ -779,7 +863,8 @@ export function WorkspaceChat({
               <button
                 type="button"
                 className="ws-attach-btn"
-                disabled={streaming || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
+                disabled={streaming || Boolean(parsingAttachments) || attachments.length >= MAX_ATTACHMENTS_PER_TURN}
+                title={`上传图片或文件（最多 ${MAX_ATTACHMENTS_PER_TURN} 个，支持多选、粘贴截图或批量拖拽上传）`}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Paperclip size={15} aria-hidden="true" />

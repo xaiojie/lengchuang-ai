@@ -648,7 +648,11 @@ function detectMagicLabel(bytes: Uint8Array, ext: string): string {
   return ext ? `.${ext.toUpperCase()} 文件` : "二进制数据文件";
 }
 
-export async function readBrowserAttachmentFile(file: File): Promise<UploadedAttachmentInput> {
+export async function readBrowserAttachmentFile(
+  file: File,
+  options?: { includeRawBinary?: boolean },
+): Promise<UploadedAttachmentInput> {
+  const includeRawBinary = options?.includeRawBinary !== false;
   const rawName = file.name?.trim() || `pasted-${Date.now()}.bin`;
   const mime = (file.type || "").toLowerCase();
   const extMatch = /\.([a-zA-Z0-9]{1,12})$/.exec(rawName);
@@ -715,7 +719,10 @@ export async function readBrowserAttachmentFile(file: File): Promise<UploadedAtt
 
   // Read raw bytes once for universal format parsing
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const rawBase64 = bytes.byteLength > 0 && bytes.byteLength <= MAX_RAW_BINARY_BYTES ? uint8ToBase64(bytes) : undefined;
+  const rawBase64 =
+    includeRawBinary && bytes.byteLength > 0 && bytes.byteLength <= MAX_RAW_BINARY_BYTES
+      ? uint8ToBase64(bytes)
+      : undefined;
   const metaHeader = `[附件解析：${rawName} | 类型：${mime || detectMagicLabel(bytes, ext)} | 大小：${formatAttachmentSize(file.size)}]`;
 
   // 2. RTF rich text documents
@@ -884,4 +891,104 @@ export async function readBrowserAttachmentFile(file: File): Promise<UploadedAtt
     data: summaryLines.join("\n"),
     ...(rawBase64 ? { rawBase64 } : {}),
   };
+}
+
+interface DropEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (success: (file: File) => void, error?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (success: (entries: DropEntryLike[]) => void, error?: (err: unknown) => void) => void;
+  };
+}
+
+const IGNORED_DROP_NAMES = new Set([".ds_store", "thumbs.db", "desktop.ini", "__macosx", ".git"]);
+
+async function collectEntryFiles(entry: DropEntryLike, out: File[], limit: number, depth = 0): Promise<void> {
+  if (out.length >= limit || depth > 5) return;
+  const lower = (entry.name || "").toLowerCase();
+  if (IGNORED_DROP_NAMES.has(lower)) return;
+
+  if (entry.isFile && entry.file) {
+    const file = await new Promise<File | null>((resolve) => {
+      entry.file!(
+        (f) => resolve(f),
+        () => resolve(null),
+      );
+    });
+    if (file && !IGNORED_DROP_NAMES.has(file.name.toLowerCase())) {
+      out.push(file);
+    }
+    return;
+  }
+
+  if (entry.isDirectory && entry.createReader) {
+    const reader = entry.createReader();
+    while (out.length < limit) {
+      const batch = await new Promise<DropEntryLike[]>((resolve) => {
+        reader.readEntries(
+          (entries) => resolve(entries),
+          () => resolve([]),
+        );
+      });
+      if (!batch.length) break;
+      for (const child of batch) {
+        if (out.length >= limit) break;
+        await collectEntryFiles(child, out, limit, depth + 1);
+      }
+    }
+  }
+}
+
+/**
+ * Extract all dropped files from a DragEvent DataTransfer, supporting both batch multi-file drops
+ * and dragging folders directly from macOS Finder / Windows Explorer.
+ */
+export async function extractDroppedFiles(dataTransfer: DataTransfer, maxCollect = 64): Promise<File[]> {
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const entries: DropEntryLike[] = [];
+  for (const item of items) {
+    if (item.kind !== "file") continue;
+    const withWebkit = item as DataTransferItem & { webkitGetAsEntry?: () => DropEntryLike | null };
+    const entry = typeof withWebkit.webkitGetAsEntry === "function" ? withWebkit.webkitGetAsEntry() : null;
+    if (entry) entries.push(entry);
+  }
+
+  if (entries.length > 0) {
+    const collected: File[] = [];
+    for (const entry of entries) {
+      if (collected.length >= maxCollect) break;
+      await collectEntryFiles(entry, collected, maxCollect);
+    }
+    if (collected.length > 0) return collected;
+  }
+
+  return Array.from(dataTransfer.files || []).filter((f) => !IGNORED_DROP_NAMES.has(f.name.toLowerCase()));
+}
+
+/**
+ * Keep the serialized attachments JSON safely within gateway upload limits (default 20MB)
+ * by shedding optional `rawBase64` mirrors on the largest files first while preserving 100% of extracted text.
+ */
+export function fitAttachmentsToPayloadBudget(
+  attachments: UploadedAttachmentInput[],
+  maxBytes = 20 * 1024 * 1024,
+): UploadedAttachmentInput[] {
+  const clone = attachments.map((a) => ({ ...a }));
+  const estimateSize = (list: UploadedAttachmentInput[]) =>
+    list.reduce((sum, item) => sum + item.data.length + (item.rawBase64?.length ?? 0) + 256, 0);
+
+  if (estimateSize(clone) <= maxBytes) return clone;
+
+  const indicesByRawSize = clone
+    .map((item, idx) => ({ idx, len: item.rawBase64?.length ?? 0 }))
+    .filter((entry) => entry.len > 0)
+    .sort((a, b) => b.len - a.len);
+
+  for (const { idx } of indicesByRawSize) {
+    if (estimateSize(clone) <= maxBytes) break;
+    delete clone[idx].rawBase64;
+  }
+  return clone;
 }

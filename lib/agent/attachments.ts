@@ -21,7 +21,7 @@ export interface StoredAttachmentMeta {
   publicUrl?: string;
 }
 
-export const MAX_ATTACHMENTS_PER_TURN = 5;
+export const MAX_ATTACHMENTS_PER_TURN = 10;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
 export const MAX_TEXT_FILE_BYTES = 512 * 1024; // 512 KB extracted UTF-8 payload
 export const MAX_RAW_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB optional raw binary mirror

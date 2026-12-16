@@ -2246,6 +2246,96 @@
 }
 
 /* === Composer Image & File Attachments === */
+.ws-welcome,
+.ws-chat,
+.ws-chat-mode {
+  position: relative;
+}
+.ws-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  border: 2px dashed var(--w-accent);
+  background: color-mix(in srgb, var(--w-card) 86%, transparent);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  animation: ws-drop-fade 120ms ease-out;
+}
+@keyframes ws-drop-fade {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.ws-drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 28px;
+  border-radius: 16px;
+  background: var(--w-card);
+  border: 1px solid color-mix(in srgb, var(--w-accent) 32%, var(--w-line));
+  box-shadow: 0 16px 40px rgb(15 23 42 / 14%);
+  text-align: center;
+}
+.ws-drop-overlay-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--w-accent) 14%, var(--w-soft));
+  color: var(--w-accent);
+}
+.ws-drop-overlay-card strong {
+  font-size: 15.5px;
+  font-weight: 720;
+  color: var(--w-ink);
+}
+.ws-drop-overlay-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+.ws-attach-parsing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--w-accent) 40%, var(--w-line));
+  background: color-mix(in srgb, var(--w-accent) 8%, var(--w-soft));
+  color: var(--w-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ws-attach-clear-btn {
+  align-self: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--w-line);
+  background: transparent;
+  color: var(--w-muted);
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+.ws-attach-clear-btn:hover {
+  color: #ef4444;
+  border-color: rgb(239 68 68 / 40%);
+  background: rgb(239 68 68 / 8%);
+}
 .ws-composer.is-drag-over {
   border-color: var(--w-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--w-accent) 18%, transparent);
