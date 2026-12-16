@@ -167,14 +167,6 @@ export async function pickOptimalModelForIntent(
     const hasImage = attachments.some((a) => a.kind === "image");
     const wantDeep = intent === "reasoning" || intent === "coding";
 
-    // Build fast-first healthy candidate pool (also include DB-keyed domestic fast providers for non-vision fast intents)
-    const configuredProviders = new Set(
-      config.providers
-        .filter((p) => p.enabled && Boolean(p.encryptedApiKey))
-        .map((p) => p.id.toLowerCase()),
-    );
-    if (process.env.DEEPSEEK_API_KEY?.trim()) configuredProviders.add("deepseek");
-
     const candidates: AutoRouteCandidate[] = [];
     const seen = new Set<string>();
     const pushUnique = (c: AutoRouteCandidate) => {
@@ -184,32 +176,69 @@ export async function pickOptimalModelForIntent(
       candidates.push(c);
     };
 
-    // For fast interactive intents (shopping / news / general / multi_agent / video / image scripts) without image attachments,
-    // prioritize low-latency reliable providers so users get answers in 2–5s instead of waiting on saturated upstream queues.
-    if (!hasImage && !wantDeep) {
-      if (configuredProviders.has("deepseek")) {
-        pushUnique({ provider: "deepseek", model: "deepseek-chat", reasoningEffort: null });
-      }
-      if (configuredProviders.has("zhipu")) {
-        pushUnique({ provider: "zhipu" as Provider, model: "glm-4-flash", reasoningEffort: null });
-      }
-    }
-
+    // Score enabled models across the 4 flagship families (Gemini / OpenAI / DeepSeek / Claude)
+    // matched to each intent's latency, multimodal, coding, and reasoning strengths.
     const scoreModel = (m: (typeof enabled)[number]): number => {
-      const id = `${m.providerId}/${m.modelId}`.toLowerCase();
-      let score = m.isDefault ? 30 : 10;
+      const p = m.providerId.toLowerCase();
+      const mid = m.modelId.toLowerCase();
+      const id = `${p}/${mid}`;
+      let score = m.isDefault ? 18 : 10;
+
+      // Deprioritize historically slow/congested sonnet queue in auto mode (still available as last resort)
+      if (/claude-sonnet-4-6/.test(mid)) score -= 35;
+
       if (hasImage) {
-        if (/claude|gpt-4|gemini|kimi|qwen.*vl|glm-4v/.test(id)) score += 60;
+        if (p === "gemini" || /gemini/.test(mid)) score += 90;
+        else if (/gpt-6|gpt-4o|gpt-4\.1/.test(mid)) score += 70;
+        else if (/claude-fable|claude-opus/.test(mid)) score += 60;
+        else score -= 40;
+        return score;
       }
-      if (wantDeep) {
-        if (/sonnet|fable|deepseek-reasoner|r1|pro/.test(id)) score += 50;
-        if (/opus/.test(id)) score += 20;
-      } else {
-        // claude-fable-5-2 is much faster than saturated sonnet-4-6/opus-4-7 groups
-        if (/deepseek-chat|glm-4-flash|fable|flash|mini|haiku/.test(id)) score += 55;
-        if (/sonnet/.test(id)) score += 20;
-        if (/opus/.test(id)) score -= 25;
+
+      switch (intent) {
+        case "coding":
+          if (/claude-fable/.test(mid)) score += 95;
+          else if (/gpt-6\.2|gpt-6\.1/.test(mid)) score += 82;
+          else if (/deepseek-v4-pro/.test(mid)) score += 76;
+          else if (/claude-opus/.test(mid)) score += 68;
+          else if (/gemini-2\.5/.test(mid)) score += 50;
+          break;
+
+        case "reasoning":
+          if (/deepseek-v4-pro|deepseek-reasoner|deepseek-r1/.test(mid)) score += 95;
+          else if (/gpt-6\.2/.test(mid)) score += 86;
+          else if (/claude-fable|claude-opus/.test(mid)) score += 76;
+          else if (/gpt-6\.1/.test(mid)) score += 68;
+          else if (/gemini-2\.5/.test(mid)) score += 55;
+          break;
+
+        case "multi_agent":
+          if (/gpt-6\.1-sol|gpt-6\.2/.test(mid)) score += 92;
+          else if (/gemini-2\.5-flash/.test(mid)) score += 84;
+          else if (/deepseek-v4\.1-flash/.test(mid)) score += 78;
+          else if (/claude-fable/.test(mid)) score += 72;
+          break;
+
+        case "shopping":
+        case "news":
+          if (/deepseek-v4\.1-flash|deepseek-chat/.test(mid)) score += 94;
+          else if (/gemini-2\.5-flash/.test(mid)) score += 88;
+          else if (/gpt-6\.1-sol/.test(mid)) score += 76;
+          else if (/claude-fable/.test(mid)) score += 68;
+          break;
+
+        case "video":
+        case "image":
+        case "general":
+        default:
+          if (/gemini-2\.5-flash/.test(mid)) score += 94;
+          else if (/deepseek-v4\.1-flash|deepseek-chat/.test(mid)) score += 86;
+          else if (/gpt-6\.1-sol/.test(mid)) score += 78;
+          else if (/claude-fable/.test(mid)) score += 70;
+          else if (/opus/.test(id)) score -= 15;
+          break;
       }
+
       return score;
     };
 
@@ -222,29 +251,19 @@ export async function pickOptimalModelForIntent(
       });
     }
 
-    // Also add domestic fast models as fallback for deep intents in case upstream Claude group stalls
-    if (!hasImage && wantDeep) {
-      if (configuredProviders.has("deepseek")) {
-        pushUnique({ provider: "deepseek", model: "deepseek-chat", reasoningEffort: null });
-      }
-      if (configuredProviders.has("zhipu")) {
-        pushUnique({ provider: "zhipu" as Provider, model: "glm-4-flash", reasoningEffort: null });
-      }
-    }
-
     const picked = candidates[0] ?? fallback;
     const reason = hasImage
       ? `识别到图片附件，自动调度多模态模型 ${picked.model}`
       : wantDeep
         ? `识别为「${INTENT_LABELS[intent]}」，自动匹配高阶模型 ${picked.model}`
-        : `识别为「${INTENT_LABELS[intent]}」，自动匹配极速稳定模型 ${picked.model}`;
+        : `识别为「${INTENT_LABELS[intent]}」，自动匹配极速模型 ${picked.model}`;
 
     return {
       provider: picked.provider,
       model: picked.model,
       reasoningEffort: picked.reasoningEffort,
       reason,
-      fallbackCandidates: candidates.slice(1, 4),
+      fallbackCandidates: candidates.slice(1, 5),
     };
   } catch {
     return { ...fallback, reason: "智能路由默认匹配", fallbackCandidates: [] };

@@ -899,16 +899,21 @@ function ruleParseShoppingIntent(rawInput: string): ParsedShoppingIntent {
 async function pickFastShopLlm(db: PlatformDatabase): Promise<{ provider: Provider; model: string } | null> {
   try {
     const cfg = await getCommercialConfig(db);
-    const hasKey = new Set(cfg.providers.filter((p) => p.enabled && Boolean(p.encryptedApiKey)).map((p) => p.id.toLowerCase()));
-    if (process.env.DEEPSEEK_API_KEY?.trim() || hasKey.has("deepseek")) {
-      return { provider: "deepseek", model: "deepseek-chat" };
+    const enabled = cfg.models.filter((m) => m.enabled);
+    const preferredOrder = [
+      /gemini-2\.5-flash/i,
+      /deepseek-v4\.1-flash|deepseek-flash|deepseek-chat/i,
+      /gpt-6\.1-sol|gpt-4\.1-mini|gpt-4o-mini/i,
+      /claude-fable|flash|mini|haiku/i,
+    ];
+    for (const pattern of preferredOrder) {
+      const hit = enabled.find((m) => pattern.test(m.modelId));
+      if (hit) {
+        return { provider: hit.providerId as Provider, model: hit.modelId };
+      }
     }
-    if (hasKey.has("zhipu")) {
-      return { provider: "zhipu" as Provider, model: "glm-4-flash" };
-    }
-    const fastEnabled = cfg.models.find((m) => m.enabled && /fable|flash|mini/i.test(m.modelId)) ?? cfg.models.find((m) => m.enabled);
-    if (fastEnabled) {
-      return { provider: fastEnabled.providerId as Provider, model: fastEnabled.modelId };
+    if (enabled[0]) {
+      return { provider: enabled[0].providerId as Provider, model: enabled[0].modelId };
     }
   } catch {
     // ignore

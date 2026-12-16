@@ -68,6 +68,8 @@ export function providerAcceptsReasoningHistory(provider: string, model: string)
 }
 
 const VISION_BRIDGE_CANDIDATES: Array<{ provider: Provider; model: string; disableThinking?: boolean }> = [
+  { provider: "gemini", model: "gemini-2.5-flash" },
+  { provider: "openai", model: "gpt-6.1-sol" },
   { provider: "deepseek", model: "deepseek-flash", disableThinking: true },
   { provider: "moonshotai", model: "kimi-k3.1-pro", disableThinking: true },
   { provider: "moonshotai", model: "kimi-k2.7-code-highspeed" },

@@ -148,43 +148,52 @@ export async function classifyAndTitleVideoForDiscovery(
 
   try {
     const config = await getCommercialConfig(db);
-    const candidates: Array<{ provider: Provider; model: string }> = [
-      { provider: "deepseek", model: "deepseek-chat" },
-      { provider: "zhipu" as Provider, model: "glm-4-flash" },
-    ];
-    for (const m of config.models) {
-      if (m.enabled) {
-        candidates.push({ provider: m.providerId as Provider, model: m.modelId });
-      }
-    }
-    const picked = candidates[0];
-    if (picked) {
-      const turn = await streamChatCompletion({
-        provider: picked.provider,
-        model: picked.model,
-        maxRetries: 0,
-        signal: AbortSignal.timeout(4500),
-        messages: [
-          {
-            role: "system",
-            content:
-              `你是「棱视发现」内容分类编辑。请根据用户的 AI 视频画面脚本，从以下 7 个固定分类中选出最贴切的一个：${DISCOVERY_CATEGORIES.join("、")}；并提炼一个 8~24 字的自然中文视频标题（不要带书名号或引号）。仅返回严格 JSON：{"category":"...","title":"..."}`,
-          },
-          {
-            role: "user",
-            content: prompt.slice(0, 800),
-          },
-        ],
-      });
-      const match = turn.content.match(/\{[\s\S]*\}/);
-      if (match) {
-        const parsed = JSON.parse(match[0]) as { category?: string; title?: string };
-        if (isDiscoveryCategory(parsed.category)) {
-          llmCategory = parsed.category;
+    const enabled = config.models.filter((m) => m.enabled);
+    enabled.sort((a, b) => {
+      const rank = (id: string) =>
+        /gemini-2\.5-flash/i.test(id)
+          ? 1
+          : /deepseek-v4\.1-flash|deepseek-chat/i.test(id)
+            ? 2
+            : /gpt-6\.1-sol/i.test(id)
+              ? 3
+              : /claude-fable/i.test(id)
+                ? 4
+                : 10;
+      return rank(a.modelId) - rank(b.modelId);
+    });
+    for (const picked of enabled.slice(0, 3)) {
+      try {
+        const turn = await streamChatCompletion({
+          provider: picked.providerId as Provider,
+          model: picked.modelId,
+          maxRetries: 0,
+          signal: AbortSignal.timeout(5000),
+          messages: [
+            {
+              role: "system",
+              content:
+                `你是「棱视发现」内容分类编辑。请根据用户的 AI 视频画面脚本，从以下 7 个固定分类中选出最贴切的一个：${DISCOVERY_CATEGORIES.join("、")}；并提炼一个 8~24 字的自然中文视频标题（不要带书名号或引号）。仅返回严格 JSON：{"category":"...","title":"..."}`,
+            },
+            {
+              role: "user",
+              content: prompt.slice(0, 800),
+            },
+          ],
+        });
+        const match = turn.content.match(/\{[\s\S]*\}/);
+        if (match) {
+          const parsed = JSON.parse(match[0]) as { category?: string; title?: string };
+          if (isDiscoveryCategory(parsed.category)) {
+            llmCategory = parsed.category;
+          }
+          if (typeof parsed.title === "string" && parsed.title.trim().length >= 3) {
+            llmTitle = parsed.title.trim().replace(/^["'「《“]+|["'」》”]+$/g, "").slice(0, 60);
+          }
+          if (llmCategory && llmTitle) break;
         }
-        if (typeof parsed.title === "string" && parsed.title.trim().length >= 3) {
-          llmTitle = parsed.title.trim().replace(/^["'「《]+|["'」》]+$/g, "").slice(0, 60);
-        }
+      } catch {
+        // try next fast candidate
       }
     }
   } catch {

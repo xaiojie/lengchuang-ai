@@ -640,20 +640,7 @@ async function pickNegotiationCandidates(
     getDynamicModelCatalog(db).catch(() => null),
   ]);
 
-  // 1. Prioritize fast, reliable domestic providers with valid encrypted DB keys (ideal for multi-turn plaza talks & cruises)
-  if (config) {
-    const dbProviders = new Map(config.providers.map((p) => [p.id, p]));
-    const ds = dbProviders.get("deepseek");
-    if (ds?.enabled && ds.encryptedApiKey) {
-      add("deepseek", "deepseek-chat");
-    }
-    const zp = dbProviders.get("zhipu");
-    if (zp?.enabled && zp.encryptedApiKey) {
-      add("zhipu", "glm-4-flash");
-    }
-  }
-
-  // 2. Append enabled platform catalog models (preferring faster models before heavier saturated tiers)
+  // 1. Append enabled platform catalog models ordered by speed & reliability across Gemini / DeepSeek / OpenAI / Claude
   if (catalog) {
     const configuredGroups = catalog.groups.filter((g) => g.keySource === "platform" && g.models.length > 0);
     const flat = configuredGroups.flatMap((g) =>
@@ -661,13 +648,16 @@ async function pickNegotiationCandidates(
     );
     const rank = (m: ModelCandidate): number => {
       const id = m.model.toLowerCase();
-      if (m.provider === "deepseek" && !id.includes("reasoner")) return 10;
-      if (m.provider === "zhipu") return 20;
-      if (m.provider === "moonshotai") return 30;
-      if (/fable|flash|haiku|mini/i.test(id)) return 40;
-      if (/sonnet/i.test(id)) return 50;
-      if (/opus/i.test(id)) return 60;
-      return 55;
+      if (/gemini-2\.5-flash/.test(id)) return 10;
+      if (/deepseek-v4\.1-flash|deepseek-chat|deepseek-flash/.test(id)) return 15;
+      if (/gpt-6\.1-sol/.test(id)) return 20;
+      if (/claude-fable/.test(id)) return 25;
+      if (/deepseek-v4-pro/.test(id)) return 30;
+      if (/gpt-6\.2/.test(id)) return 35;
+      if (/flash|haiku|mini/i.test(id)) return 40;
+      if (/opus/i.test(id)) return 55;
+      if (/sonnet/i.test(id)) return 70;
+      return 50;
     };
     flat.sort((a, b) => rank(a) - rank(b));
     for (const m of flat) {
@@ -678,8 +668,14 @@ async function pickNegotiationCandidates(
     }
   }
 
+  // 2. Fallback if catalog is empty
+  if (candidates.length === 0 && config) {
+    for (const m of config.models.filter((item) => item.enabled)) {
+      add(m.providerId as Provider, m.modelId);
+    }
+  }
   if (candidates.length === 0) {
-    add("deepseek", "deepseek-chat");
+    add("gemini" as Provider, "gemini-2.5-flash");
   }
   return candidates.slice(0, 5);
 }
