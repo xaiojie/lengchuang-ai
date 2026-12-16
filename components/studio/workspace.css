@@ -7344,9 +7344,9 @@
 
 .ws-aw-wechat-shell {
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr);
-  min-height: 620px;
-  max-height: 760px;
+  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: clamp(540px, calc(100dvh - 220px), 700px);
   border-radius: 18px;
   overflow: hidden;
   border: 1px solid var(--w-line);
@@ -7358,7 +7358,9 @@
   background: var(--w-soft);
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 
 .ws-aw-chatlist-head {
@@ -7471,7 +7473,9 @@
 .ws-aw-live-box {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
   flex: 1;
   background: light-dark(#f5f6f8, #0f141f);
 }
@@ -7711,7 +7715,8 @@
 
 /* WeChat Messages Stream */
 .ws-aw-messages {
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px;
   display: flex;
@@ -7878,6 +7883,7 @@
 
 /* WeChat Bottom Human Input Composer */
 .ws-aw-composer {
+  flex-shrink: 0;
   padding: 10px 14px 12px;
   background: var(--w-card);
   border-top: 1px solid var(--w-line);
@@ -7990,12 +7996,17 @@
 @media (max-width: 860px) {
   .ws-aw-wechat-shell {
     grid-template-columns: 1fr;
-    max-height: none;
+    grid-template-rows: 210px minmax(420px, 1fr);
+    height: auto;
+    min-height: 640px;
   }
   .ws-aw-chatlist {
-    max-height: 220px;
+    max-height: 210px;
     border-right: 0;
     border-bottom: 1px solid var(--w-line);
+  }
+  .ws-aw-chatpane {
+    height: 520px;
   }
   .ws-aw-msg-row {
     max-width: 94%;
@@ -8869,6 +8880,47 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.ws-stk-indices-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ws-stk-index-chip {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  font-size: 12px;
+}
+
+.ws-stk-index-chip span {
+  color: var(--w-muted);
+  font-weight: 600;
+}
+
+.ws-stk-index-chip strong {
+  color: var(--w-ink);
+  font-size: 13.5px;
+}
+
+.ws-stk-index-chip em {
+  font-style: normal;
+  font-weight: 700;
+}
+
+.ws-stk-index-chip.is-up em {
+  color: #ef4444;
+}
+
+.ws-stk-index-chip.is-down em {
+  color: #10b981;
 }
 
 .ws-stk-grid {

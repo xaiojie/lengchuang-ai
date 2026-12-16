@@ -57,6 +57,7 @@ import type {
   WorldShiftRecord,
   WorldShopRecord,
   WorldStockHolding,
+  WorldStockIndex,
   WorldStockOrder,
   WorldStockRecord,
 } from "@/lib/platform/agent-world-society";
@@ -273,6 +274,7 @@ export function WorkspaceAgentPlaza() {
   const [approveError, setApproveError] = useState("");
   const [reportExpanded, setReportExpanded] = useState(false);
   const liveEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesBoxRef = useRef<HTMLDivElement | null>(null);
 
   // Profile detail drawer/modal (keeps discovery grid clean: only Photo + Name + Traits!)
   const [detailCard, setDetailCard] = useState<AgentPlazaCard | null>(null);
@@ -296,6 +298,7 @@ export function WorkspaceAgentPlaza() {
   const [recentShifts, setRecentShifts] = useState<WorldShiftRecord[]>([]);
   const [todayShiftCount, setTodayShiftCount] = useState<number>(0);
   const [dailyShiftLimit, setDailyShiftLimit] = useState<number>(5);
+  const [stockIndices, setStockIndices] = useState<WorldStockIndex[]>([]);
   const [stocks, setStocks] = useState<WorldStockRecord[]>([]);
   const [holdings, setHoldings] = useState<WorldStockHolding[]>([]);
   const [stockOrders, setStockOrders] = useState<WorldStockOrder[]>([]);
@@ -395,6 +398,7 @@ export function WorkspaceAgentPlaza() {
         recentShifts: WorldShiftRecord[];
         todayShiftCount: number;
         dailyShiftLimit: number;
+        indices?: WorldStockIndex[];
         stocks: WorldStockRecord[];
         holdings: WorldStockHolding[];
         recentOrders: WorldStockOrder[];
@@ -408,6 +412,7 @@ export function WorkspaceAgentPlaza() {
       setRecentShifts(res.recentShifts || []);
       setTodayShiftCount(Number(res.todayShiftCount) || 0);
       setDailyShiftLimit(Number(res.dailyShiftLimit) || 5);
+      setStockIndices(res.indices || []);
       setStocks(res.stocks || []);
       setHoldings(res.holdings || []);
       setStockOrders(res.recentOrders || []);
@@ -452,6 +457,15 @@ export function WorkspaceAgentPlaza() {
     if (!activeNeg) return;
     setAskAiAutoReply(Boolean(activeNeg.targetIsDemo && activeNeg.mySide === "initiator"));
   }, [activeNeg?.id, activeNeg?.targetIsDemo, activeNeg?.mySide]);
+
+  // Keep WeChat message stream scrolled to the bottom when switching chats or receiving messages
+  useEffect(() => {
+    if (tab !== "chats") return;
+    const box = messagesBoxRef.current;
+    if (box) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }, [tab, activeNeg?.id, activeNeg?.transcript.length]);
 
   const visibleCards = useMemo(() => {
     if (roleFilter === "high_match") {
@@ -1790,7 +1804,7 @@ export function WorkspaceAgentPlaza() {
                       )}
 
                       {/* 微信消息流：双 AI 破冰 + 双真人对话 + 共享记忆协同成果卡片 */}
-                      <div className="ws-aw-messages">
+                      <div ref={messagesBoxRef} className="ws-aw-messages">
                         {activeNeg.transcript.map((turn, idx) => {
                           if (turn.kind === "collab" || turn.speaker === "collab") {
                             return (
@@ -1936,6 +1950,7 @@ export function WorkspaceAgentPlaza() {
       {tab === "stocks" && (
         <AgentWorldStocksView
           myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          indices={stockIndices}
           stocks={stocks}
           holdings={holdings}
           recentOrders={stockOrders}

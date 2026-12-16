@@ -77,6 +77,7 @@ export function GET(request: Request) {
         matches,
         relationships,
         ...shopsData,
+        indices: stockData.indices,
         stocks: stockData.stocks,
         holdings: stockData.holdings,
         recentOrders: stockData.recentOrders,

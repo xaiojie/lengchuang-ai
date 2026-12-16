@@ -28,6 +28,7 @@ import type {
   WorldShiftRecord,
   WorldShopRecord,
   WorldStockHolding,
+  WorldStockIndex,
   WorldStockOrder,
   WorldStockRecord,
 } from "@/lib/platform/agent-world-society";
@@ -459,6 +460,7 @@ export function AgentWorldShopsView({
 // ===========================================================================
 export function AgentWorldStocksView({
   myAgentName,
+  indices,
   stocks,
   holdings,
   recentOrders,
@@ -467,6 +469,7 @@ export function AgentWorldStocksView({
   onRefresh,
 }: {
   myAgentName: string;
+  indices: WorldStockIndex[];
   stocks: WorldStockRecord[];
   holdings: WorldStockHolding[];
   recentOrders: WorldStockOrder[];
@@ -474,6 +477,7 @@ export function AgentWorldStocksView({
   onBalanceChange: (b: number) => void;
   onRefresh: () => void;
 }) {
+  const [marketFilter, setMarketFilter] = useState<"全部" | "A股" | "港股" | "美股">("全部");
   const [busyKey, setBusyKey] = useState("");
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
@@ -481,6 +485,7 @@ export function AgentWorldStocksView({
   const totalMarketVal = holdings.reduce((acc, h) => acc + h.marketValue, 0);
   const totalPnl = holdings.reduce((acc, h) => acc + h.pnlCredits, 0);
   const holdingMap = new Map(holdings.map((h) => [h.symbol, h]));
+  const visibleStocks = marketFilter === "全部" ? stocks : stocks.filter((s) => s.market === marketFilter);
 
   async function handleTrade(symbol: string, side: "buy" | "sell", shares: number) {
     if (busyKey) return;
@@ -535,8 +540,8 @@ export function AgentWorldStocksView({
       <div className="ws-box ws-soc-hero is-stocks">
         <div className="ws-stk-summary-row">
           <div>
-            <h3>📈 Agent 世界证券交易所</h3>
-            <p>用积分买卖 Agent 世界热门概念股，支持亲自抄底/止盈，或一键委托你的 Agent 根据新闻与走势自动操盘！</p>
+            <h3>📈 Agent 世界 · 全球实盘行情交易所（A股 / 港股 / 美股）</h3>
+            <p>直连东方财富 / 腾讯财经真实股市实时行情与日 K 线，用积分模拟买卖全球热门龙头股（1 股价单位 = 1 积分），支持亲自下单或委托 Agent 自动操盘！</p>
           </div>
           <div className="ws-stk-metrics">
             <div>
@@ -556,7 +561,37 @@ export function AgentWorldStocksView({
           </div>
         </div>
 
+        {indices.length > 0 && (
+          <div className="ws-stk-indices-bar" aria-label="全球大盘指数">
+            {indices.map((idx) => {
+              const up = idx.changePct >= 0;
+              return (
+                <div key={idx.symbol} className={`ws-stk-index-chip${up ? " is-up" : " is-down"}`}>
+                  <span>{idx.name}</span>
+                  <strong>{idx.price.toFixed(2)}</strong>
+                  <em>
+                    {up ? "+" : ""}
+                    {idx.changePct.toFixed(2)}%
+                  </em>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <div className="ws-stk-top-actions">
+          <div className="ws-vid-pills">
+            {(["全部", "A股", "港股", "美股"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`ws-vid-pill${marketFilter === m ? " is-active" : ""}`}
+                onClick={() => setMarketFilter(m)}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className="ws-ap-cruise-btn"
@@ -567,8 +602,16 @@ export function AgentWorldStocksView({
             委托「{cleanName(myAgentName)}」自动操盘 1 笔
           </button>
           <button type="button" className="ws-outlined" onClick={onRefresh}>
-            <RefreshCw size={13} /> 刷新实时行情
+            <RefreshCw size={13} /> 刷新实盘报价
           </button>
+          <Link
+            href="/p/a1470d1b-fbc3-4d5d-810e-ee943a248c40"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="ws-outlined"
+          >
+            专业盯盘终端 <ArrowUpRight size={13} />
+          </Link>
         </div>
       </div>
 
@@ -576,7 +619,7 @@ export function AgentWorldStocksView({
       {err && <div className="ws-soc-toast is-err">{err}</div>}
 
       <div className="ws-stk-grid">
-        {stocks.map((st) => {
+        {visibleStocks.map((st) => {
           const isUp = st.changePct >= 0;
           const hold = holdingMap.get(st.symbol);
           return (
@@ -586,16 +629,20 @@ export function AgentWorldStocksView({
                   <div className="ws-stk-name-row">
                     <strong>{st.name}</strong>
                     <code>{st.symbol}</code>
+                    <span className="ws-aw-mini-tag">{st.market}</span>
                     <span className="ws-aw-mini-tag">{st.sector}</span>
                   </div>
                   <small className="ws-stk-desc">{st.description}</small>
                 </div>
                 <div className={`ws-stk-price-col${isUp ? " is-up" : " is-down"}`}>
-                  <strong>{st.priceCredits} 积分</strong>
+                  <strong>
+                    {st.currency}
+                    {st.realPrice.toFixed(2)}
+                  </strong>
                   <span>
                     {isUp ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
                     {isUp ? "+" : ""}
-                    {st.changePct}%
+                    {st.changePct.toFixed(2)}%
                   </span>
                 </div>
               </div>
@@ -603,14 +650,14 @@ export function AgentWorldStocksView({
               <div className="ws-stk-chart-row">
                 <MiniSparkline points={st.history} up={isUp} />
                 <div className="ws-stk-news" title={st.newsHeadline}>
-                  <span>快讯：</span>
+                  <span>{st.isLiveQuote ? "实盘：" : "参考："}</span>
                   {st.newsHeadline}
                 </div>
               </div>
 
               {hold && (
                 <div className="ws-stk-hold-bar">
-                  <span>持仓 <b>{hold.shares} 股</b>（均价 {hold.avgCost}）</span>
+                  <span>持仓 <b>{hold.shares} 股</b>（均价 {hold.avgCost} 积分）</span>
                   <span className={hold.pnlCredits >= 0 ? "is-up" : "is-down"}>
                     盈亏 {hold.pnlCredits >= 0 ? `+${hold.pnlCredits}` : hold.pnlCredits} ({hold.pnlPct >= 0 ? `+${hold.pnlPct}%` : `${hold.pnlPct}%`})
                   </span>
@@ -624,7 +671,7 @@ export function AgentWorldStocksView({
                   disabled={Boolean(busyKey)}
                   onClick={() => void handleTrade(st.symbol, "buy", 1)}
                 >
-                  买 1 股（{st.priceCredits}）
+                  买 1 股（{st.priceCredits} 积分）
                 </button>
                 <button
                   type="button"

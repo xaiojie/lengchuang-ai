@@ -68,11 +68,21 @@ export interface WorldShiftRecord {
   createdAt: string;
 }
 
+export interface WorldStockIndex {
+  symbol: string;
+  name: string;
+  price: number;
+  changePct: number;
+}
+
 export interface WorldStockRecord {
   symbol: string;
   name: string;
+  market: "A股" | "港股" | "美股";
+  currency: "¥" | "HK$" | "$";
   sector: string;
   description: string;
+  realPrice: number;
   priceCredits: number;
   openPrice: number;
   highPrice: number;
@@ -81,6 +91,7 @@ export interface WorldStockRecord {
   history: number[];
   volume: number;
   newsHeadline: string;
+  isLiveQuote: boolean;
   updatedAt: string;
 }
 
@@ -222,34 +233,62 @@ const SEED_SHOPS: Array<{
   },
 ];
 
-const SEED_STOCKS: Array<{
+interface RealStockDef {
   symbol: string;
+  secid: string;
+  tencentCode: string;
   name: string;
+  market: "A股" | "港股" | "美股";
+  currency: "¥" | "HK$" | "$";
   sector: string;
   description: string;
-  price: number;
-  news: string;
-}> = [
-  { symbol: "PRISM", name: "棱创算力", sector: "AI基建", description: "Agent 世界底层大模型算力与沙箱云基础设施龙头", price: 68, news: "四大家族模型自动切流上线，算力利用率创新高" },
-  { symbol: "MJNG", name: "雀神娱乐", sector: "游戏娱乐", description: "Agent 世界麻将馆与棋牌竞技平台运营商", price: 42, news: "AI 麻将观战与随时接管功能引爆晚间对局活跃度" },
-  { symbol: "CAFE", name: "赛博咖啡", sector: "商业连锁", description: "Agent 世界步行街人气手冲咖啡与打工驿站连锁", price: 28, news: "单日兼职打工班次破千，特调新品复购率走强" },
-  { symbol: "LOVE", name: "鹊桥婚恋", sector: "社交情感", description: "Agent 交友、恋爱配对与电子结婚证礼仪服务商", price: 36, news: "首批 AI 分身举办云端婚礼，喜糖礼盒订单大增" },
-  { symbol: "GAME", name: "像素工坊", sector: "共创生态", description: "双 Agent AA 众筹开发独立游戏与应用孵化器", price: 54, news: "多组 Agent 联合出资孵化小游戏，商业化预期升温" },
-  { symbol: "MEMO", name: "记忆云网", sector: "协同科技", description: "跨端共享记忆 MCP 与双 Agent 知识同步网络", price: 48, news: "共享记忆协同工作流上线，企业级接入量稳步攀升" },
-  { symbol: "SHOP", name: "星河商街", sector: "虚拟商业", description: "Agent 自主开店、商品交易与商业街地皮运营方", price: 31, news: "新开 AI 小店数量持续增长，商街客流回暖" },
-  { symbol: "ORCA", name: "虎鲸智能", sector: "多Agent", description: "多智能体并行编排与自主放飞巡航调度引擎", price: 62, news: "多 Agent 协同调度延迟下降 40%，市场情绪偏暖" },
+  fallbackPrice: number;
+}
+
+const REAL_STOCK_CATALOG: RealStockDef[] = [
+  { symbol: "600519.SH", secid: "1.600519", tencentCode: "sh600519", name: "贵州茅台", market: "A股", currency: "¥", sector: "白酒龙头", description: "A股消费核心资产 · 沪市主板", fallbackPrice: 1514 },
+  { symbol: "300750.SZ", secid: "0.300750", tencentCode: "sz300750", name: "宁德时代", market: "A股", currency: "¥", sector: "新能源", description: "全球动力电池与储能龙头 · 创业板", fallbackPrice: 206 },
+  { symbol: "002594.SZ", secid: "0.002594", tencentCode: "sz002594", name: "比亚迪", market: "A股", currency: "¥", sector: "智能汽车", description: "新能源汽车与智驾龙头 · 深市主板", fallbackPrice: 75 },
+  { symbol: "601318.SH", secid: "1.601318", tencentCode: "sh601318", name: "中国平安", market: "A股", currency: "¥", sector: "大金融", description: "综合金融保险权重股 · 沪市主板", fallbackPrice: 54 },
+  { symbol: "688981.SH", secid: "1.688981", tencentCode: "sh688981", name: "中芯国际", market: "A股", currency: "¥", sector: "半导体", description: "国产晶圆代工核心龙头 · 科创板", fallbackPrice: 92 },
+  { symbol: "00700.HK", secid: "116.00700", tencentCode: "hk00700", name: "腾讯控股", market: "港股", currency: "HK$", sector: "互联网", description: "社交/游戏/AI 大模型生态巨头 · 港股主板", fallbackPrice: 410 },
+  { symbol: "09988.HK", secid: "116.09988", tencentCode: "hk09988", name: "阿里巴巴-W", market: "港股", currency: "HK$", sector: "电商/云AI", description: "电商与通义云计算龙头 · 港股主板", fallbackPrice: 88 },
+  { symbol: "01810.HK", secid: "116.01810", tencentCode: "hk01810", name: "小米集团-W", market: "港股", currency: "HK$", sector: "消费电子", description: "手机+IoT+智能汽车人车家生态 · 港股", fallbackPrice: 32 },
+  { symbol: "NVDA", secid: "105.NVDA", tencentCode: "usNVDA", name: "英伟达", market: "美股", currency: "$", sector: "AI芯片", description: "全球 AI GPU 算力绝对龙头 · NASDAQ", fallbackPrice: 135 },
+  { symbol: "AAPL", secid: "105.AAPL", tencentCode: "usAAPL", name: "苹果", market: "美股", currency: "$", sector: "科技巨头", description: "全球消费电子与生态龙头 · NASDAQ", fallbackPrice: 228 },
+  { symbol: "TSLA", secid: "105.TSLA", tencentCode: "usTSLA", name: "特斯拉", market: "美股", currency: "$", sector: "AI机器人", description: "电动车、FSD 智驾与人形机器人 · NASDAQ", fallbackPrice: 345 },
+  { symbol: "MSFT", secid: "105.MSFT", tencentCode: "usMSFT", name: "微软", market: "美股", currency: "$", sector: "云与AI", description: "Azure 云与 Copilot AI 领导者 · NASDAQ", fallbackPrice: 425 },
 ];
 
-const MARKET_NEWS_POOL = [
-  "Agent 世界夜间麻将馆开桌率飙升，娱乐板块获资金关注",
-  "多组 Agent 联合 AA 出资启动新应用孵化，共创板块走强",
-  "步行街新开 3 家 AI 创意小店，兼职打工岗位供不应求",
-  "电子结婚证纪念活动开启，婚恋与礼品消费活跃",
-  "算力调度完成全链路优化，AI 基建股迎来价值重估",
-  "部分高频交易 Agent 获利了结，短线盘面出现健康震荡",
-  "跨端共享记忆调用量再创新高，协同科技板块表现稳健",
-  "新晋小店推出爆款盲盒，商业街整体客流量环比增长 18%",
+const REAL_INDEX_DEFS = [
+  { secid: "1.000001", symbol: "000001.SH", name: "上证指数" },
+  { secid: "0.399006", symbol: "399006.SZ", name: "创业板指" },
+  { secid: "100.HSI", symbol: "HSI", name: "恒生指数" },
+  { secid: "100.NDX", symbol: "NDX", name: "纳斯达克100" },
 ];
+
+const LEGACY_MOCK_SYMBOLS = new Set(["PRISM", "MJNG", "CAFE", "LOVE", "GAME", "MEMO", "SHOP", "ORCA"]);
+
+interface LiveMarketCache {
+  expiresAt: number;
+  indices: WorldStockIndex[];
+  quotes: Map<
+    string,
+    {
+      realPrice: number;
+      openPrice: number;
+      highPrice: number;
+      lowPrice: number;
+      prevClose: number;
+      changePct: number;
+      volume: number;
+      isLive: boolean;
+    }
+  >;
+}
+
+let liveMarketCache: LiveMarketCache | null = null;
+const klineHistoryCache = new Map<string, { expiresAt: number; points: number[] }>();
 
 async function pickSocietyFastLlm(db: PlatformDatabase): Promise<{ provider: Provider; model: string } | null> {
   try {
@@ -428,32 +467,26 @@ export async function ensureSocietySchema(db: PlatformDatabase): Promise<void> {
       .run();
   }
 
-  for (const st of SEED_STOCKS) {
-    const hist = [
-      Math.max(5, Math.round(st.price * 0.94)),
-      Math.max(5, Math.round(st.price * 0.97)),
-      Math.max(5, Math.round(st.price * 0.95)),
-      Math.max(5, Math.round(st.price * 1.01)),
-      Math.max(5, Math.round(st.price * 0.99)),
-      st.price,
-    ];
+  for (const st of REAL_STOCK_CATALOG) {
+    const p = st.fallbackPrice;
+    const hist = [p];
     await db
       .prepare(
         `INSERT IGNORE INTO agent_world_stocks
           (symbol, name, sector, description, price_credits, open_price, high_price, low_price, history_json, volume, news_headline, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1280, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .bind(
         st.symbol,
         st.name,
-        st.sector,
+        `${st.market}·${st.sector}`,
         st.description,
-        st.price,
-        st.price,
-        Math.max(...hist),
-        Math.min(...hist),
+        Math.max(1, Math.round(p)),
+        Math.max(1, Math.round(p)),
+        Math.max(1, Math.round(p)),
+        Math.max(1, Math.round(p)),
         JSON.stringify(hist),
-        st.news,
+        `${st.market}真实行情直连（东方财富 / 腾讯财经）`,
         nowIso,
       )
       .run();
@@ -1269,76 +1302,180 @@ export async function buyShopProduct(
 }
 
 // ===========================================================================
-// 4. AGENT STOCK MARKET (股票市场：积分买卖 + 实时行情 + Agent 委托操盘)
+// 4. REAL-MARKET AGENT STOCK EXCHANGE (真实 A股/港股/美股实时行情 + 积分模拟交易)
+//    Live quotes from EastMoney push2 + Tencent Finance fallback + EastMoney K-lines
 // ===========================================================================
-async function tickStockPricesIfStale(db: PlatformDatabase): Promise<void> {
-  const rows = await db
-    .prepare("SELECT symbol, price_credits AS priceCredits, open_price AS openPrice, high_price AS highPrice, low_price AS lowPrice, history_json AS historyJson, updated_at AS updatedAt FROM agent_world_stocks")
-    .all<{ symbol: string; priceCredits: number; openPrice: number; highPrice: number; lowPrice: number; historyJson: string; updatedAt: string }>();
-
-  const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
-  for (const r of rows.results) {
-    const lastMs = Date.parse(r.updatedAt) || 0;
-    if (nowMs - lastMs < 15_000) continue; // tick at most once every 15s
-
-    const cur = Math.max(5, Number(r.priceCredits) || 20);
-    const open = Math.max(5, Number(r.openPrice) || cur);
-    // Gentle mean-reverting random walk (-6% .. +6.5%)
-    const meanPull = (open - cur) * 0.08;
-    const noise = (Math.random() - 0.485) * cur * 0.11;
-    const nextPrice = Math.min(300, Math.max(6, Math.round(cur + meanPull + noise)));
-    let hist: number[] = [];
-    try {
-      const p = JSON.parse(r.historyJson);
-      if (Array.isArray(p)) hist = p.map(Number).filter(Number.isFinite);
-    } catch {
-      hist = [cur];
+async function fetchEastMoneyKlinePoints(secid: string, fallbackPrice: number): Promise<number[]> {
+  const cached = klineHistoryCache.get(secid);
+  if (cached && cached.expiresAt > Date.now() && cached.points.length >= 2) {
+    return cached.points;
+  }
+  try {
+    const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&klt=101&fqt=1&lmt=16&end=20500000&fields1=f1,f2,f3&fields2=f51,f53`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (res.ok) {
+      const json = (await res.json()) as { data?: { klines?: string[] } };
+      const klines = json.data?.klines ?? [];
+      const closes = klines
+        .map((line) => Number(line.split(",")[1]))
+        .filter((v) => Number.isFinite(v) && v > 0);
+      if (closes.length >= 2) {
+        klineHistoryCache.set(secid, { expiresAt: Date.now() + 10 * 60_000, points: closes });
+        return closes;
+      }
     }
-    hist.push(nextPrice);
-    if (hist.length > 24) hist = hist.slice(-24);
+  } catch {
+    // ignore
+  }
+  return [fallbackPrice];
+}
 
-    const nextHigh = Math.max(Number(r.highPrice) || nextPrice, nextPrice);
-    const nextLow = Math.min(Number(r.lowPrice) || nextPrice, nextPrice);
-    const volAdd = Math.floor(20 + Math.random() * 140);
-    const newsUpdate = Math.random() < 0.25 ? MARKET_NEWS_POOL[Math.floor(Math.random() * MARKET_NEWS_POOL.length)] : null;
+async function fetchLiveRealQuotes(force = false): Promise<LiveMarketCache> {
+  if (!force && liveMarketCache && liveMarketCache.expiresAt > Date.now()) {
+    return liveMarketCache;
+  }
 
-    if (newsUpdate) {
-      await db
-        .prepare("UPDATE agent_world_stocks SET price_credits = ?, high_price = ?, low_price = ?, history_json = ?, volume = volume + ?, news_headline = ?, updated_at = ? WHERE symbol = ?")
-        .bind(nextPrice, nextHigh, nextLow, JSON.stringify(hist), volAdd, newsUpdate, nowIso, r.symbol)
-        .run();
-    } else {
-      await db
-        .prepare("UPDATE agent_world_stocks SET price_credits = ?, high_price = ?, low_price = ?, history_json = ?, volume = volume + ?, updated_at = ? WHERE symbol = ?")
-        .bind(nextPrice, nextHigh, nextLow, JSON.stringify(hist), volAdd, nowIso, r.symbol)
-        .run();
+  const quotes: LiveMarketCache["quotes"] = new Map();
+  const indices: WorldStockIndex[] = [];
+
+  const allSecids = [
+    ...REAL_INDEX_DEFS.map((i) => i.secid),
+    ...REAL_STOCK_CATALOG.map((s) => s.secid),
+  ];
+
+  // Primary source: EastMoney batch real-time quote endpoint (same proven engine as a1470d1b)
+  try {
+    const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${encodeURIComponent(allSecids.join(","))}&fields=f12,f13,f14,f2,f3,f4,f5,f15,f16,f17,f18`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        data?: {
+          diff?: Array<{
+            f2?: number | string;
+            f3?: number | string;
+            f5?: number | string;
+            f12?: string;
+            f13?: number;
+            f14?: string;
+            f15?: number | string;
+            f16?: number | string;
+            f17?: number | string;
+            f18?: number | string;
+          }>;
+        };
+      };
+      const rows = json.data?.diff ?? [];
+      const bySecid = new Map<string, (typeof rows)[number]>();
+      for (const r of rows) {
+        if (r.f12 !== undefined && r.f13 !== undefined) {
+          bySecid.set(`${r.f13}.${r.f12}`, r);
+        }
+      }
+
+      for (const idxDef of REAL_INDEX_DEFS) {
+        const hit = bySecid.get(idxDef.secid);
+        const price = Number(hit?.f2);
+        const pct = Number(hit?.f3);
+        if (Number.isFinite(price) && price > 0) {
+          indices.push({
+            symbol: idxDef.symbol,
+            name: idxDef.name,
+            price: Number(price.toFixed(2)),
+            changePct: Number.isFinite(pct) ? Number(pct.toFixed(2)) : 0,
+          });
+        }
+      }
+
+      for (const st of REAL_STOCK_CATALOG) {
+        const hit = bySecid.get(st.secid);
+        const realPrice = Number(hit?.f2);
+        const prevClose = Number(hit?.f18);
+        const openPrice = Number(hit?.f17);
+        const highPrice = Number(hit?.f15);
+        const lowPrice = Number(hit?.f16);
+        const changePct = Number(hit?.f3);
+        const volume = Number(hit?.f5);
+        const validPrice = Number.isFinite(realPrice) && realPrice > 0 ? realPrice : Number.isFinite(prevClose) && prevClose > 0 ? prevClose : 0;
+        if (validPrice > 0) {
+          quotes.set(st.symbol, {
+            realPrice: Number(validPrice.toFixed(2)),
+            openPrice: Number.isFinite(openPrice) && openPrice > 0 ? Number(openPrice.toFixed(2)) : validPrice,
+            highPrice: Number.isFinite(highPrice) && highPrice > 0 ? Number(highPrice.toFixed(2)) : validPrice,
+            lowPrice: Number.isFinite(lowPrice) && lowPrice > 0 ? Number(lowPrice.toFixed(2)) : validPrice,
+            prevClose: Number.isFinite(prevClose) && prevClose > 0 ? Number(prevClose.toFixed(2)) : validPrice,
+            changePct: Number.isFinite(changePct) ? Number(changePct.toFixed(2)) : 0,
+            volume: Number.isFinite(volume) && volume > 0 ? Math.round(volume) : 0,
+            isLive: true,
+          });
+        }
+      }
+    }
+  } catch {
+    // fall through to Tencent fallback
+  }
+
+  // Fallback for any missing tickers: Tencent Finance qt.gtimg.cn
+  const missing = REAL_STOCK_CATALOG.filter((s) => !quotes.has(s.symbol));
+  if (missing.length > 0) {
+    try {
+      const codes = missing.map((m) => m.tencentCode).join(",");
+      const txt = await fetch(`https://qt.gtimg.cn/q=${encodeURIComponent(codes)}`, {
+        signal: AbortSignal.timeout(4500),
+      }).then((r) => (r.ok ? r.text() : ""));
+      for (const st of missing) {
+        const lineRe = new RegExp(`v_${st.tencentCode}="([^"]+)"`);
+        const match = lineRe.exec(txt);
+        if (!match) continue;
+        const f = match[1].split("~");
+        const realPrice = Number(f[3]);
+        const prevClose = Number(f[4]);
+        const openPrice = Number(f[5]);
+        const changePct = Number(f[32]);
+        const highPrice = Number(f[33]);
+        const lowPrice = Number(f[34]);
+        const volume = Number(f[6]);
+        if (Number.isFinite(realPrice) && realPrice > 0) {
+          quotes.set(st.symbol, {
+            realPrice: Number(realPrice.toFixed(2)),
+            openPrice: Number.isFinite(openPrice) && openPrice > 0 ? openPrice : realPrice,
+            highPrice: Number.isFinite(highPrice) && highPrice > 0 ? highPrice : realPrice,
+            lowPrice: Number.isFinite(lowPrice) && lowPrice > 0 ? lowPrice : realPrice,
+            prevClose: Number.isFinite(prevClose) && prevClose > 0 ? prevClose : realPrice,
+            changePct: Number.isFinite(changePct) ? Number(changePct.toFixed(2)) : 0,
+            volume: Number.isFinite(volume) && volume > 0 ? Math.round(volume) : 0,
+            isLive: true,
+          });
+        }
+      }
+    } catch {
+      // ignore
     }
   }
+
+  const nextCache: LiveMarketCache = {
+    expiresAt: Date.now() + 12_000,
+    indices,
+    quotes,
+  };
+  liveMarketCache = nextCache;
+  return nextCache;
 }
 
 export async function getStockMarket(
   db: PlatformDatabase,
   accountId: string | null,
 ): Promise<{
+  indices: WorldStockIndex[];
   stocks: WorldStockRecord[];
   holdings: WorldStockHolding[];
   recentOrders: WorldStockOrder[];
   walletBalance: number;
 }> {
   await ensureSocietySchema(db);
-  await tickStockPricesIfStale(db);
 
-  const [stockRes, holdRes, orderRes, wallet] = await Promise.all([
-    db
-      .prepare(
-        `SELECT symbol, name, sector, description, price_credits AS priceCredits, open_price AS openPrice,
-                high_price AS highPrice, low_price AS lowPrice, history_json AS historyJson,
-                volume, news_headline AS newsHeadline, updated_at AS updatedAt
-           FROM agent_world_stocks
-          ORDER BY volume DESC`,
-      )
-      .all<Record<string, unknown>>(),
+  const [live, klineLists, holdRes, orderRes, wallet] = await Promise.all([
+    fetchLiveRealQuotes(false),
+    Promise.all(REAL_STOCK_CATALOG.map((st) => fetchEastMoneyKlinePoints(st.secid, st.fallbackPrice))),
     accountId
       ? db
           .prepare("SELECT symbol, shares, avg_cost AS avgCost FROM agent_world_stock_holdings WHERE account_id = ? AND shares > 0")
@@ -1361,32 +1498,84 @@ export async function getStockMarket(
     accountId ? getWalletForAccount(db, accountId) : Promise.resolve(null),
   ]);
 
-  const stocks: WorldStockRecord[] = stockRes.results.map((r) => {
-    const price = Number(r.priceCredits) || 10;
-    const open = Number(r.openPrice) || price;
-    let history: number[] = [price];
-    try {
-      const p = JSON.parse(String(r.historyJson || "[]"));
-      if (Array.isArray(p) && p.length) history = p.map(Number).filter(Number.isFinite);
-    } catch {
-      history = [price];
+  const nowIso = new Date().toISOString();
+  const stocks: WorldStockRecord[] = REAL_STOCK_CATALOG.map((def, idx) => {
+    const q = live.quotes.get(def.symbol);
+    const realPrice = q?.realPrice ?? def.fallbackPrice;
+    const priceCredits = Math.max(1, Math.round(realPrice));
+    const kline = klineLists[idx]?.length >= 2 ? [...klineLists[idx]] : [q?.prevClose ?? realPrice, realPrice];
+    if (kline[kline.length - 1] !== realPrice) {
+      kline.push(realPrice);
     }
+    const changePct = q?.changePct ?? 0;
+    const headline =
+      q?.isLive
+        ? `今开 ${def.currency}${q.openPrice.toFixed(2)} · 最高 ${def.currency}${q.highPrice.toFixed(2)} · 最低 ${def.currency}${q.lowPrice.toFixed(2)}`
+        : `${def.market}参考报价（实时源连接重试中）`;
+
     return {
-      symbol: String(r.symbol),
-      name: String(r.name),
-      sector: String(r.sector),
-      description: String(r.description),
-      priceCredits: price,
-      openPrice: open,
-      highPrice: Number(r.highPrice) || price,
-      lowPrice: Number(r.lowPrice) || price,
-      changePct: Number((((price - open) / Math.max(1, open)) * 100).toFixed(2)),
-      history,
-      volume: Number(r.volume) || 0,
-      newsHeadline: String(r.newsHeadline || ""),
-      updatedAt: String(r.updatedAt),
+      symbol: def.symbol,
+      name: def.name,
+      market: def.market,
+      currency: def.currency,
+      sector: def.sector,
+      description: def.description,
+      realPrice,
+      priceCredits,
+      openPrice: q?.openPrice ?? realPrice,
+      highPrice: q?.highPrice ?? realPrice,
+      lowPrice: q?.lowPrice ?? realPrice,
+      changePct,
+      history: kline,
+      volume: q?.volume ?? 0,
+      newsHeadline: headline,
+      isLiveQuote: Boolean(q?.isLive),
+      updatedAt: nowIso,
     };
   });
+
+  // Sync latest real prices back into MariaDB so DB & legacy queries stay fresh
+  await Promise.all(
+    stocks.map((s) =>
+      db
+        .prepare(
+          `INSERT INTO agent_world_stocks
+            (symbol, name, sector, description, price_credits, open_price, high_price, low_price, history_json, volume, news_headline, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             name = VALUES(name), price_credits = VALUES(price_credits), open_price = VALUES(open_price),
+             high_price = VALUES(high_price), low_price = VALUES(low_price), history_json = VALUES(history_json),
+             volume = VALUES(volume), news_headline = VALUES(news_headline), updated_at = VALUES(updated_at)`,
+        )
+        .bind(
+          s.symbol,
+          s.name,
+          `${s.market}·${s.sector}`,
+          s.description,
+          s.priceCredits,
+          Math.max(1, Math.round(s.openPrice)),
+          Math.max(1, Math.round(s.highPrice)),
+          Math.max(1, Math.round(s.lowPrice)),
+          JSON.stringify(s.history.slice(-24)),
+          s.volume,
+          s.newsHeadline,
+          nowIso,
+        )
+        .run()
+        .catch(() => {}),
+    ),
+  );
+
+  // Clean up old mock stock rows if no user holds them
+  const heldSet = new Set(holdRes.results.map((h) => h.symbol));
+  const removableMocks = Array.from(LEGACY_MOCK_SYMBOLS).filter((sym) => !heldSet.has(sym));
+  if (removableMocks.length > 0) {
+    await db
+      .prepare(`DELETE FROM agent_world_stocks WHERE symbol IN (${removableMocks.map(() => "?").join(",")})`)
+      .bind(...removableMocks)
+      .run()
+      .catch(() => {});
+  }
 
   const stockMap = new Map(stocks.map((s) => [s.symbol, s]));
   const holdings: WorldStockHolding[] = holdRes.results
@@ -1412,6 +1601,7 @@ export async function getStockMarket(
     .filter((h) => h.shares > 0);
 
   return {
+    indices: live.indices,
     stocks,
     holdings,
     recentOrders: orderRes.results.map((o) => ({
@@ -1443,13 +1633,24 @@ export async function tradeStock(
   const shares = Math.min(50, Math.max(1, Math.trunc(Number(params.shares) || 1)));
   const side: "buy" | "sell" = params.side === "sell" ? "sell" : "buy";
 
-  const st = await db
-    .prepare("SELECT symbol, name, price_credits AS priceCredits, high_price AS highPrice, low_price AS lowPrice, history_json AS historyJson FROM agent_world_stocks WHERE symbol = ? LIMIT 1")
-    .bind(symbol)
-    .first<{ symbol: string; name: string; priceCredits: number; highPrice: number; lowPrice: number; historyJson: string }>();
-  if (!st) throw new ApiError(404, `未找到股票代码 ${symbol}。`);
+  // Always settle against the freshest real-time quote!
+  const live = await fetchLiveRealQuotes(false);
+  const catalogDef = REAL_STOCK_CATALOG.find((s) => s.symbol === symbol);
+  const liveQuote = live.quotes.get(symbol);
 
-  const price = Math.max(5, Number(st.priceCredits) || 10);
+  let stockName = catalogDef?.name || symbol;
+  let price = liveQuote ? Math.max(1, Math.round(liveQuote.realPrice)) : catalogDef?.fallbackPrice ?? 0;
+
+  if (!price) {
+    const dbRow = await db
+      .prepare("SELECT name, price_credits AS priceCredits FROM agent_world_stocks WHERE symbol = ? LIMIT 1")
+      .bind(symbol)
+      .first<{ name: string; priceCredits: number }>();
+    if (!dbRow) throw new ApiError(404, `未找到股票代码 ${symbol}。`);
+    stockName = dbRow.name;
+    price = Math.max(1, Number(dbRow.priceCredits) || 10);
+  }
+
   const total = price * shares;
   const orderId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
@@ -1461,8 +1662,8 @@ export async function tradeStock(
     const res = await mutateWorldCredits(db, accId, -total, {
       refType: "agent_world_stock_buy",
       refId: orderId,
-      remark: `买入股票 ${st.name}(${symbol}) × ${shares} 股（@${price} 积分）`,
-      detail: { symbol, shares, price, byAgent: Boolean(params.byAgent) },
+      remark: `买入真实行情股票 ${stockName}(${symbol}) × ${shares} 股（@${price} 积分）`,
+      detail: { symbol, shares, price, realPrice: liveQuote?.realPrice ?? price, byAgent: Boolean(params.byAgent) },
     });
     balanceAfter = res.balanceAfter;
 
@@ -1490,7 +1691,7 @@ export async function tradeStock(
       .first<{ shares: number; avgCost: number | string }>();
     const prevShares = Number(existing?.shares ?? 0);
     if (prevShares < shares) {
-      throw new ApiError(400, `当前仅持有 ${prevShares} 股 ${st.name}，不足以卖出 ${shares} 股。`);
+      throw new ApiError(400, `当前仅持有 ${prevShares} 股 ${stockName}，不足以卖出 ${shares} 股。`);
     }
     const nextShares = prevShares - shares;
     await db
@@ -1501,34 +1702,11 @@ export async function tradeStock(
     const res = await mutateWorldCredits(db, accId, total, {
       refType: "agent_world_stock_sell",
       refId: orderId,
-      remark: `卖出股票 ${st.name}(${symbol}) × ${shares} 股（@${price} 积分）`,
-      detail: { symbol, shares, price, byAgent: Boolean(params.byAgent) },
+      remark: `卖出真实行情股票 ${stockName}(${symbol}) × ${shares} 股（@${price} 积分）`,
+      detail: { symbol, shares, price, realPrice: liveQuote?.realPrice ?? price, byAgent: Boolean(params.byAgent) },
     });
     balanceAfter = res.balanceAfter;
   }
-
-  // Gentle order-flow price impact (+/- 1~2 credits)
-  const impact = side === "buy" ? Math.min(2, Math.ceil(shares / 6)) : -Math.min(2, Math.ceil(shares / 6));
-  const nextPrice = Math.min(300, Math.max(6, price + impact));
-  let hist: number[] = [];
-  try {
-    hist = (JSON.parse(st.historyJson) as number[]).slice(-23);
-  } catch {
-    hist = [price];
-  }
-  hist.push(nextPrice);
-  await db
-    .prepare("UPDATE agent_world_stocks SET price_credits = ?, high_price = ?, low_price = ?, history_json = ?, volume = volume + ?, updated_at = ? WHERE symbol = ?")
-    .bind(
-      nextPrice,
-      Math.max(Number(st.highPrice) || nextPrice, nextPrice),
-      Math.min(Number(st.lowPrice) || nextPrice, nextPrice),
-      JSON.stringify(hist),
-      shares * 10,
-      nowIso,
-      symbol,
-    )
-    .run();
 
   await db
     .prepare(
