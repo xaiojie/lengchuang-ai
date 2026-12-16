@@ -56,13 +56,13 @@ export function splitRichMessageContent(raw: string): ParsedSegment[] {
 
 function RichCardBlock({ card }: { card: LcCardPayload }) {
   if (card.type === "shopping_compare") {
-    const { query, shippingCents, mallItems, jdOffers, taobaoOffers, disclaimer } = card.data;
+    const { query, shippingCents, mallItems, jdOffers, taobaoOffers, pddOffers = [], disclaimer } = card.data;
     return (
-      <section className="lc-rich-card" aria-label={`三平台比价：${query}`}>
+      <section className="lc-rich-card" aria-label={`四平台比价：${query}`}>
         <div className="lc-rich-card-head">
           <div className="lc-rich-card-title">
             <ShoppingBag size={15} />
-            <span>三平台智能比价 · 「{query}」</span>
+            <span>四平台智能比价 · 「{query}」</span>
           </div>
           <Link href={`/workspace?view=mall&q=${encodeURIComponent(query)}`} prefetch={false} className="eco-btn-primary">
             <Store size={13} />
@@ -126,6 +126,24 @@ function RichCardBlock({ card }: { card: LcCardPayload }) {
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
                   <strong>{offer.priceText}</strong>
                   <span className="lc-compare-note">{offer.merchant || "淘宝/天猫"}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="lc-compare-col">
+            <h4>
+              <span>拼多多参考</span>
+              <span className="lc-compare-note">外部比价</span>
+            </h4>
+            {pddOffers.map((offer, idx) => (
+              <div key={`pdd-${idx}`} className="lc-compare-item">
+                <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                  {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                </a>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                  <strong>{offer.priceText}</strong>
+                  <span className="lc-compare-note">{offer.merchant || "拼多多"}</span>
                 </div>
               </div>
             ))}

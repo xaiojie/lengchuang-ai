@@ -246,7 +246,7 @@ http_headers = { Authorization = "Bearer ${tokenValue}" }`;
 export function WorkspaceAgentHub({
   onOpenProject,
   onRequireSignIn,
-  hidePlazaTab = false,
+  hidePlazaTab = true,
 }: {
   onOpenProject: (projectId: string) => void;
   onRequireSignIn?: () => void;

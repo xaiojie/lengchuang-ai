@@ -15,7 +15,7 @@ import { assertCanStartGeneration } from "@/lib/platform/wallet";
 
 export const dynamic = "force-dynamic";
 
-const MAX_CHAT_BODY_BYTES = 14 * 1024 * 1024;
+const MAX_CHAT_BODY_BYTES = 28 * 1024 * 1024;
 
 function createSseStream(
   request: Request,

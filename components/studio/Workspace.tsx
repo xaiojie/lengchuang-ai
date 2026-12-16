@@ -65,6 +65,7 @@ import { WorkspaceChat } from "./WorkspaceChat";
 import { WorkspaceImageStudio } from "./WorkspaceImageStudio";
 import { WorkspaceVideoStudio } from "./WorkspaceVideoStudio";
 import { WorkspaceAgentHub } from "./WorkspaceAgentHub";
+import { WorkspaceAgentPlaza } from "./WorkspaceAgentPlaza";
 import { WorkspaceMall } from "./WorkspaceMall";
 import { WorkspaceNews } from "./WorkspaceNews";
 import { WorkspaceTokenCenter } from "./WorkspaceTokenCenter";
@@ -148,7 +149,7 @@ export function Workspace({
   threadId?: string;
   chatId?: string;
   keyProvider?: Provider;
-  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "chat" | "billing" | "mall" | "news" | "tokens";
+  view?: "new" | "projects" | "profile" | "cases" | "plaza" | "images" | "videos" | "agents" | "agent-world" | "chat" | "billing" | "mall" | "news" | "tokens";
   billingTab?: BillingTab;
   plazaBuyProjectId?: string;
   plazaPurchasedProjectId?: string;
@@ -1371,8 +1372,13 @@ export function Workspace({
               onOpenPricing={(targetView, banner) => setShowPricing({ view: targetView, banner })}
             />
           )
+        ) : !projectId && view === "agent-world" ? (
+          <section className="ws-profile ws-hub-page ws-agent-world-page" aria-label="Agent 世界">
+            <WorkspaceAgentPlaza />
+          </section>
         ) : !projectId && view === "agents" ? (
           <WorkspaceAgentHub
+            hidePlazaTab
             onOpenProject={(targetProjectId) => {
               void refreshProjectsList().catch(() => {});
               router.push(workspaceLink(targetProjectId));

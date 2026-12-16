@@ -313,10 +313,13 @@ export async function prepareChatOrchestration(
     const tbSummary = compare.taobaoOffers
       .map((o) => `- [淘宝/天猫] ${o.title}：${o.priceText}（${o.priceNote}）`)
       .join("\n");
+    const pddSummary = compare.pddOffers
+      .map((o) => `- [拼多多] ${o.title}：${o.priceText}（${o.priceNote}）`)
+      .join("\n");
     systemParts.push(
-      `【系统已实时拉取三平台购物比价数据（关键词：${compare.query}，棱创商城单笔运费 ¥${(compare.shippingCents / 100).toFixed(2)}）】\n` +
-        `棱创商城现货：\n${mallSummary}\n\n京东参考：\n${jdSummary}\n\n淘宝/天猫参考：\n${tbSummary}\n\n` +
-        `请基于以上真实数据直接给出清晰的对比结论与选购建议：优先突出棱创商城中合适的自营/严选商品（说明可站内免登直接下单），客观对比京东和淘宝的参考价/爆料价差异，诚实提醒京东/淘宝价格为全网参考价且最终以下单页为准。下方页面会自动渲染交互式比价卡片，你无需手写冗长 URL。`,
+      `【系统已实时拉取四平台购物比价数据（关键词：${compare.query}，棱创商城单笔运费 ¥${(compare.shippingCents / 100).toFixed(2)}）】\n` +
+        `棱创商城现货：\n${mallSummary}\n\n京东参考：\n${jdSummary}\n\n淘宝/天猫参考：\n${tbSummary}\n\n拼多多参考：\n${pddSummary}\n\n` +
+        `请基于以上真实数据直接给出清晰的对比结论与选购建议：优先突出棱创商城中合适的自营/严选商品（说明可站内免登直接下单），客观对比京东、淘宝和拼多多的价格差异，诚实提醒外部平台价格最终以下单页为准。下方页面会自动渲染交互式比价卡片，你无需手写冗长 URL。`,
     );
   } else if (intent === "news") {
     agentsDispatched.push("棱视资讯 Agent");
@@ -433,10 +436,10 @@ export async function prepareChatOrchestration(
           subtasks.push({
             id: "sub-shop",
             agentName: "购物比价 Agent",
-            role: "三平台商品检索",
+            role: "四平台商品检索",
             status: "done",
             durationMs,
-            summary: `关键词「${compare.query}」：匹配棱创商城 ${compare.mallItems.length} 款、京东 ${compare.jdOffers.length} 条、淘宝 ${compare.taobaoOffers.length} 条`,
+            summary: `关键词「${compare.query}」：匹配棱创商城 ${compare.mallItems.length} 款、京东 ${compare.jdOffers.length} 条、淘宝 ${compare.taobaoOffers.length} 条、拼多多 ${compare.pddOffers.length} 条`,
           });
           cards.push({ type: "shopping_compare", data: compare });
           systemParts.push(
@@ -456,6 +459,11 @@ export async function prepareChatOrchestration(
               compare.taobaoOffers
                 .slice(0, 2)
                 .map((o) => `- 淘宝：${o.title} (${o.priceText})`)
+                .join("\n") +
+              "\n" +
+              compare.pddOffers
+                .slice(0, 2)
+                .map((o) => `- 拼多多：${o.title} (${o.priceText})`)
                 .join("\n"),
           );
         })(),

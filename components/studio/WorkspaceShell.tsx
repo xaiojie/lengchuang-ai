@@ -22,21 +22,24 @@ export function WorkspaceShell() {
   const rawThread = projectId ? (threadValues.length > 1 ? "" : (threadValues[0] ?? undefined)) : undefined;
   const threadId = rawThread ? decodeShortUuid(rawThread) : rawThread;
   const rawView = search.get("view");
+  const rawSub = search.get("sub");
   const view =
-    rawView === "profile" ||
-    rawView === "projects" ||
-    rawView === "cases" ||
-    rawView === "plaza" ||
-    rawView === "images" ||
-    rawView === "videos" ||
-    rawView === "agents" ||
-    rawView === "chat" ||
-    rawView === "billing" ||
-    rawView === "mall" ||
-    rawView === "news" ||
-    rawView === "tokens"
-      ? rawView
-      : "new";
+    rawView === "agent-world" || (rawView === "agents" && rawSub === "plaza")
+      ? "agent-world"
+      : rawView === "profile" ||
+          rawView === "projects" ||
+          rawView === "cases" ||
+          rawView === "plaza" ||
+          rawView === "images" ||
+          rawView === "videos" ||
+          rawView === "agents" ||
+          rawView === "chat" ||
+          rawView === "billing" ||
+          rawView === "mall" ||
+          rawView === "news" ||
+          rawView === "tokens"
+        ? rawView
+        : "new";
   const rawTab = search.get("tab");
   const billingTab: BillingTab =
     rawTab === "all" || rawTab === "credits" || rawTab === "plans" || rawTab === "deploy" || rawTab === "storage"

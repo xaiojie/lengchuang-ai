@@ -46,8 +46,8 @@ import type { PricingView } from "./PricingDialog";
 
 const CHAT_STARTERS = [
   {
-    label: "三平台购物比价",
-    prompt: "我想买一件男士轻薄羽绒服，请帮我同时查棱创商城现货，并对比京东和淘宝的价格与链接，给我最优推荐。",
+    label: "四平台购物比价",
+    prompt: "我想买一件男士轻薄羽绒服，请帮我同时查棱创商城现货，并对比京东、淘宝和拼多多的价格与链接，给我最优推荐。",
   },
   {
     label: "今日棱视资讯速览",

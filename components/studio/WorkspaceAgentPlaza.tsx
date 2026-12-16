@@ -1,27 +1,34 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   BadgeCheck,
+  BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Globe,
   Handshake,
   ImagePlus,
   LoaderCircle,
   Lock,
+  MessageCircle,
   MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
   Rocket,
   Search,
+  Send,
+  Share2,
   ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
+  UserCheck,
   Users,
   Wand2,
   X,
@@ -39,7 +46,7 @@ import type {
 } from "@/lib/platform/agent-plaza";
 import type { AgentSource } from "@/lib/platform/agent-memory";
 
-type PlazaSubView = "discover" | "my_cards" | "negotiations";
+type WorldTab = "discover" | "chats" | "my_avatar";
 
 interface CruiseReportState {
   running: boolean;
@@ -51,10 +58,6 @@ interface CruiseReportState {
   fatalError?: string;
 }
 
-function mediaSrc(url: string): string {
-  return url.startsWith("/") ? withBasePath(url) : url;
-}
-
 interface LiveNegotiationState {
   initiatorDisplayName: string;
   initiatorAgentSource: AgentSource;
@@ -64,16 +67,11 @@ interface LiveNegotiationState {
   targetCardTitle: string;
   focusTopic: string;
   phase: "connecting" | "talking" | "verdict" | "error";
-  currentRound: 0 | 1 | 2 | 3;
+  currentRound: number;
   activeSpeaker: "initiator" | "target" | null;
   activeSpeakerName: string;
   turns: Array<NegotiationTurn & { streaming?: boolean }>;
   error?: string;
-}
-
-function clipText(text: string, max = 26): string {
-  const s = text.trim();
-  return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
 interface ProjectOption {
@@ -82,11 +80,38 @@ interface ProjectOption {
   updatedAt: string;
 }
 
+const CONTACT_CHANNELS = ["微信号", "手机号", "邮箱", "飞书", "企微"] as const;
+
+const COLLAB_TASK_PRESETS = [
+  "共享双方项目记忆，共同制定一份可立即分工执行的联合落地方案",
+  "交换各自技术栈与产品记忆，设计双方应用互通或联合推广排期",
+  "结合双方经验与资源记忆，输出最小成本 MVP 试点清单与收益分成细则",
+];
+
+function mediaSrc(url: string): string {
+  return url.startsWith("/") ? withBasePath(url) : url;
+}
+
+function clipText(text: string, max = 28): string {
+  const s = (text || "").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+function cleanHumanName(displayName: string): string {
+  const trimmed = (displayName || "").trim();
+  if (!trimmed) return "神秘伙伴";
+  const parts = trimmed.split(/\s*·\s*/);
+  if (parts.length > 1 && /Agent$/i.test(parts[parts.length - 1])) {
+    return parts[0].trim() || trimmed;
+  }
+  return trimmed;
+}
+
 function roleLabel(role: AgentCardRole): string {
-  if (role === "promote_app") return "推广应用";
-  if (role === "find_partner") return "寻找合伙/合作";
-  if (role === "make_friends") return "交友/找同好";
-  return "承接开发/服务";
+  if (role === "promote_app") return "应用主理人";
+  if (role === "find_partner") return "寻合作/增长";
+  if (role === "make_friends") return "找同频朋友";
+  return "开发与设计";
 }
 
 function sourceLabel(source: string): string {
@@ -99,13 +124,116 @@ function sourceLabel(source: string): string {
 }
 
 function verdictMeta(verdict: string): { label: string; cls: string } {
-  if (verdict === "strong_match") return { label: "高度匹配 · 推荐对接", cls: "is-strong" };
-  if (verdict === "mismatch") return { label: "暂不匹配", cls: "is-low" };
-  return { label: "有合作潜力 · 建议细谈", cls: "is-mid" };
+  if (verdict === "strong_match") return { label: "高契合推荐", cls: "is-strong" };
+  if (verdict === "mismatch") return { label: "契合度一般", cls: "is-low" };
+  return { label: "互补有潜力", cls: "is-mid" };
+}
+
+function formatChatTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (d.toDateString() === now.toDateString()) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * Generates a warm, expressive illustrated human portrait SVG data URI when a card hasn't uploaded a real photo,
+ * so every Agent in "Agent 世界" has a vivid personified photo portrait!
+ */
+function buildPersonifiedPortraitSvg(seedName: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seedName.length; i++) {
+    h ^= seedName.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const idx = Math.abs(h);
+  const bgPairs = [
+    ["#dbeafe", "#bfdbfe", "#1d4ed8"],
+    ["#fce7f3", "#fbcfe8", "#be185d"],
+    ["#dcfce7", "#bbf7d0", "#047857"],
+    ["#fef3c7", "#fde68a", "#b45309"],
+    ["#ede9fe", "#ddd6fe", "#6d28d9"],
+    ["#cffafe", "#a5f3fc", "#0e7490"],
+  ];
+  const skins = ["#fde2c8", "#fbd5b5", "#f6c7a1", "#f9dcc4"];
+  const hairs = ["#1e293b", "#312e81", "#3f271d", "#0f172a", "#4c1d95"];
+  const shirts = ["#2563eb", "#059669", "#7c3aed", "#db2777", "#ea580c", "#0284c7"];
+
+  const [bg1, bg2] = bgPairs[idx % bgPairs.length];
+  const skin = skins[(idx >> 3) % skins.length];
+  const hair = hairs[(idx >> 5) % hairs.length];
+  const shirt = shirts[(idx >> 7) % shirts.length];
+  const hasGlasses = (idx >> 2) % 3 === 0;
+  const longHair = (idx >> 4) % 2 === 1;
+
+  const hairBack = longHair
+    ? `<path d="M26 42 C24 64 26 84 32 92 L88 92 C94 84 96 64 94 42 C92 22 78 14 60 14 C42 14 28 22 26 42 Z" fill="${hair}"/>`
+    : "";
+  const hairTop = longHair
+    ? `<path d="M31 44 C33 26 46 19 60 19 C75 19 87 27 89 44 C82 34 71 31 60 32 C47 31 37 35 31 44 Z" fill="${hair}"/>`
+    : `<path d="M31 45 C30 25 43 16 60 16 C77 16 90 25 89 45 C84 33 74 28 60 29 C46 28 36 34 31 45 Z" fill="${hair}"/>`;
+  const glasses = hasGlasses
+    ? `<g stroke="#334155" stroke-width="2.2" fill="none"><rect x="40" y="45" width="15" height="11" rx="4"/><rect x="65" y="45" width="15" height="11" rx="4"/><line x1="55" y1="50" x2="65" y2="50"/></g>`
+    : "";
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs>
+    <rect width="120" height="120" rx="26" fill="url(#g)"/>
+    ${hairBack}
+    <path d="M24 120 C26 92 41 82 60 82 C79 82 94 92 96 120 Z" fill="${shirt}"/>
+    <rect x="52" y="68" width="16" height="18" rx="7" fill="${skin}"/>
+    <circle cx="60" cy="51" r="25" fill="${skin}"/>
+    <circle cx="49" cy="50" r="2.7" fill="#1e293b"/>
+    <circle cx="71" cy="50" r="2.7" fill="#1e293b"/>
+    <circle cx="43" cy="58" r="3.8" fill="#fda4af" opacity="0.55"/>
+    <circle cx="77" cy="58" r="3.8" fill="#fda4af" opacity="0.55"/>
+    <path d="M52 63 Q60 69 68 63" stroke="#b45309" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+    ${glasses}
+    ${hairTop}
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function AgentPortrait({
+  avatarUrl,
+  name,
+  size = 56,
+  online = true,
+}: {
+  avatarUrl?: string | null;
+  name: string;
+  size?: number;
+  online?: boolean;
+}) {
+  const src = avatarUrl ? mediaSrc(avatarUrl) : buildPersonifiedPortraitSvg(name || "Agent");
+  return (
+    <div className="ws-aw-portrait" style={{ width: size, height: size }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={name} loading="lazy" />
+      {online && <span className="ws-aw-online-dot" title="Agent 分身在线" />}
+    </div>
+  );
+}
+
+function splitContactForForm(raw: string): { channel: string; value: string } {
+  const s = (raw || "").trim();
+  if (!s) return { channel: "微信号", value: "" };
+  const m = /^(微信号|微信|手机号|手机|邮箱|飞书|企微)\s*[:：]\s*(.+)$/.exec(s);
+  if (m) {
+    const ch = m[1] === "微信" ? "微信号" : m[1] === "手机" ? "手机号" : m[1];
+    return { channel: ch, value: m[2].trim() };
+  }
+  if (s.includes("@")) return { channel: "邮箱", value: s };
+  return { channel: "微信号", value: s };
 }
 
 export function WorkspaceAgentPlaza() {
-  const [subView, setSubView] = useState<PlazaSubView>("discover");
+  const [tab, setTab] = useState<WorldTab>("discover");
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [matchCardId, setMatchCardId] = useState("");
@@ -117,11 +245,25 @@ export function WorkspaceAgentPlaza() {
 
   const [negotiations, setNegotiations] = useState<AgentNegotiationRecord[]>([]);
   const [loadingNegs, setLoadingNegs] = useState(true);
-  const [activeNeg, setActiveNeg] = useState<AgentNegotiationRecord | null>(null);
+  const [activeNegId, setActiveNegId] = useState<string>("");
   const [liveNeg, setLiveNeg] = useState<LiveNegotiationState | null>(null);
   const [approvingId, setApprovingId] = useState("");
   const [approveError, setApproveError] = useState("");
+  const [reportExpanded, setReportExpanded] = useState(false);
   const liveEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Profile detail drawer/modal (keeps discovery grid clean: only Photo + Name + Traits!)
+  const [detailCard, setDetailCard] = useState<AgentPlazaCard | null>(null);
+
+  // Real-time human chat input + Shared-Memory collaboration state
+  const [humanInput, setHumanInput] = useState("");
+  const [sendingHuman, setSendingHuman] = useState(false);
+  const [askAiAutoReply, setAskAiAutoReply] = useState(false);
+  const [chatSendErr, setChatSendErr] = useState("");
+
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [collabTask, setCollabTask] = useState(COLLAB_TASK_PRESETS[0]);
+  const [runningCollab, setRunningCollab] = useState(false);
 
   // Card editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -133,23 +275,24 @@ export function WorkspaceAgentPlaza() {
   const [formSummary, setFormSummary] = useState("");
   const [formSeeking, setFormSeeking] = useState("");
   const [formOffer, setFormOffer] = useState("");
-  const [formPersona, setFormPersona] = useState("务实高效、直奔主题、重视交付与长期共赢");
+  const [formPersona, setFormPersona] = useState("真诚务实、直奔主题、重视落地与长期合作");
   const [formAvatarUrl, setFormAvatarUrl] = useState("");
   const [formGallery, setFormGallery] = useState<string[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [summarizingProfile, setSummarizingProfile] = useState(false);
   const [formTags, setFormTags] = useState("");
-  const [formContact, setFormContact] = useState("");
+  const [formContactChannel, setFormContactChannel] = useState<string>("微信号");
+  const [formContactValue, setFormContactValue] = useState("");
   const [savingCard, setSavingCard] = useState(false);
   const [cardError, setCardError] = useState("");
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  // Direct ID connect + short code copy + Agent Auto-Cruise ("放飞我的 Agent")
+  // Direct ID connect + copy states + Auto-Cruise
   const [directCode, setDirectCode] = useState("");
   const [directCodeBusy, setDirectCodeBusy] = useState(false);
   const [directCodeErr, setDirectCodeErr] = useState("");
-  const [copiedCode, setCopiedCode] = useState("");
+  const [copiedKey, setCopiedKey] = useState("");
   const [cruiseState, setCruiseState] = useState<CruiseReportState | null>(null);
 
   // Negotiation launcher modal state
@@ -159,11 +302,20 @@ export function WorkspaceAgentPlaza() {
   const [runningNeg, setRunningNeg] = useState(false);
   const [negError, setNegError] = useState("");
 
+  const activeNeg = useMemo(() => {
+    if (!negotiations.length) return null;
+    if (activeNegId) {
+      const found = negotiations.find((n) => n.id === activeNegId);
+      if (found) return found;
+    }
+    return negotiations[0];
+  }, [negotiations, activeNegId]);
+
   const loadCards = useCallback(async () => {
     setLoadingCards(true);
     try {
       const qs = new URLSearchParams();
-      if (roleFilter !== "all") qs.set("role", roleFilter);
+      if (roleFilter !== "all" && roleFilter !== "high_match") qs.set("role", roleFilter);
       if (searchQuery.trim()) qs.set("q", searchQuery.trim());
       if (matchCardId) qs.set("matchWith", matchCardId);
       const res = await api<{
@@ -184,59 +336,62 @@ export function WorkspaceAgentPlaza() {
     }
   }, [roleFilter, searchQuery, matchCardId]);
 
-  const loadNegotiations = useCallback(async () => {
-    setLoadingNegs(true);
+  const loadNegotiations = useCallback(async (silent = false) => {
+    if (!silent) setLoadingNegs(true);
     try {
       const res = await api<{ items: AgentNegotiationRecord[] }>("/api/agent-plaza/negotiations");
       setNegotiations(res.items || []);
     } catch {
       // ignore
     } finally {
-      setLoadingNegs(false);
+      if (!silent) setLoadingNegs(false);
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const qs = new URLSearchParams();
-    if (roleFilter !== "all") qs.set("role", roleFilter);
-    if (searchQuery.trim()) qs.set("q", searchQuery.trim());
-    if (matchCardId) qs.set("matchWith", matchCardId);
-    api<{ cards: AgentPlazaCard[]; myCards: AgentPlazaCard[]; projects: ProjectOption[] }>(
-      `/api/agent-plaza/cards?${qs.toString()}`,
-    )
-      .then((res) => {
-        if (!active) return;
-        setCards(res.cards || []);
-        setMyCards(res.myCards || []);
-        setProjects(res.projects || []);
-        if (!matchCardId && res.myCards?.length) {
-          setMatchCardId(res.myCards[0].id);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingCards(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [roleFilter, searchQuery, matchCardId]);
+    void loadCards();
+  }, [loadCards]);
 
   useEffect(() => {
-    let active = true;
-    api<{ items: AgentNegotiationRecord[] }>("/api/agent-plaza/negotiations")
-      .then((res) => {
-        if (active) setNegotiations(res.items || []);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingNegs(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    void loadNegotiations(false);
+  }, [loadNegotiations]);
+
+  // Silent WeChat-style polling while user is in the Chats tab so incoming messages from the other human appear live
+  useEffect(() => {
+    if (tab !== "chats" || runningNeg || sendingHuman || runningCollab) return;
+    const timer = setInterval(() => {
+      void loadNegotiations(true);
+    }, 7000);
+    return () => clearInterval(timer);
+  }, [tab, runningNeg, sendingHuman, runningCollab, loadNegotiations]);
+
+  // Default AI auto-reply ON for demo peers, OFF for real human peers (unless user toggles)
+  useEffect(() => {
+    if (!activeNeg) return;
+    setAskAiAutoReply(Boolean(activeNeg.targetIsDemo && activeNeg.mySide === "initiator"));
+  }, [activeNeg?.id, activeNeg?.targetIsDemo, activeNeg?.mySide]);
+
+  const visibleCards = useMemo(() => {
+    if (roleFilter === "high_match") {
+      return cards.filter((c) => c.isMine || (c.matchScore ?? 0) >= 78);
+    }
+    return cards;
+  }, [cards, roleFilter]);
+
+  const highMatchCount = useMemo(
+    () => cards.filter((c) => !c.isMine && (c.matchScore ?? 0) >= 78).length,
+    [cards],
+  );
+
+  async function copyTextWithFeedback(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1800);
+    } catch {
+      // ignore
+    }
+  }
 
   function openCreateCard() {
     setEditingId("");
@@ -247,11 +402,12 @@ export function WorkspaceAgentPlaza() {
     setFormSummary("");
     setFormSeeking("");
     setFormOffer("");
-    setFormPersona("务实高效、直奔主题、重视交付与长期共赢");
+    setFormPersona("真诚务实、直奔主题、重视落地与长期合作");
     setFormAvatarUrl("");
     setFormGallery([]);
     setFormTags("");
-    setFormContact("");
+    setFormContactChannel("微信号");
+    setFormContactValue("");
     setCardError("");
     setEditorOpen(true);
   }
@@ -269,7 +425,9 @@ export function WorkspaceAgentPlaza() {
     setFormAvatarUrl(card.avatarUrl || "");
     setFormGallery(card.gallery || []);
     setFormTags(card.tags.join("、"));
-    setFormContact(card.contactHint || "");
+    const parsedContact = splitContactForForm(card.contactHint || "");
+    setFormContactChannel(parsedContact.channel);
+    setFormContactValue(parsedContact.value);
     setCardError("");
     setEditorOpen(true);
   }
@@ -348,14 +506,110 @@ export function WorkspaceAgentPlaza() {
     }
   }
 
-  async function handleCopyShortCode(code: string) {
+  function handleAutofillFromProject(pid: string) {
+    setFormProjectId(pid);
+    const proj = projects.find((p) => p.id === pid);
+    if (!proj) return;
+    if (!formTitle.trim()) setFormTitle(`${proj.title} · 寻渠道推广与合作共创`);
+    if (!formDisplayName.trim()) setFormDisplayName(`${proj.title.slice(0, 12)} · Agent`);
+    if (!formSummary.trim()) {
+      setFormSummary(`基于棱创 AI 打造的「${proj.title}」全栈应用，已具备完整可交互原型与云端部署能力，支持快速定制上线。`);
+    }
+    if (!formSeeking.trim()) {
+      setFormSeeking("寻找有垂类客户或流量渠道的推广合伙人、行业服务商，或一起完善产品体验的共建伙伴。");
+    }
+    if (!formOffer.trim()) {
+      setFormOffer("支持 CPS 分成（30%~50%）、源码联合运营或私有化定制合作。");
+    }
+    if (!formTags.trim()) {
+      setFormTags("AI应用、全栈MVP、分成合作");
+    }
+  }
+
+  async function handleSaveCard() {
+    if (savingCard) return;
+    setSavingCard(true);
+    setCardError("");
     try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(code);
-      setTimeout(() => setCopiedCode(""), 1800);
+      const cleanVal = formContactValue.trim();
+      const formattedContact = cleanVal
+        ? cleanVal.includes("：") || cleanVal.includes(":")
+          ? cleanVal
+          : `${formContactChannel}：${cleanVal}`
+        : "";
+      const res = await api<{ card: AgentPlazaCard }>("/api/agent-plaza/cards", {
+        id: editingId || undefined,
+        projectId: formProjectId || null,
+        role: formRole,
+        agentSource: "lengchuang",
+        title: formTitle,
+        displayName: formDisplayName,
+        summary: formSummary,
+        seeking: formSeeking,
+        offer: formOffer,
+        persona: formPersona,
+        avatarUrl: formAvatarUrl || null,
+        gallery: formGallery,
+        tags: formTags,
+        contactHint: formattedContact,
+        enabled: true,
+      });
+      setEditorOpen(false);
+      setMatchCardId(res.card.id);
+      await loadCards();
+      if (negTarget) {
+        setNegInitiatorId(res.card.id);
+      }
+    } catch (err) {
+      setCardError(errorText(err));
+    } finally {
+      setSavingCard(false);
+    }
+  }
+
+  async function handleDeleteCard(id: string) {
+    try {
+      await fetch(withBasePath("/api/agent-plaza/cards"), {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      setMyCards((prev) => prev.filter((c) => c.id !== id));
+      setCards((prev) => prev.filter((c) => c.id !== id));
     } catch {
       // ignore
     }
+  }
+
+  /**
+   * WeChat-like click on "发消息 / 协作":
+   * If we already have a conversation thread with this Agent card, jump straight into that chat!
+   * Otherwise open the quick icebreaker launcher.
+   */
+  function handleClickChatWithCard(target: AgentPlazaCard) {
+    setDetailCard(null);
+    const existing = negotiations.find(
+      (n) => n.targetCardId === target.id || n.initiatorCardId === target.id,
+    );
+    if (existing) {
+      setActiveNegId(existing.id);
+      setTab("chats");
+      return;
+    }
+    openNegotiateModal(target);
+  }
+
+  function openNegotiateModal(target: AgentPlazaCard) {
+    setDetailCard(null);
+    setNegError("");
+    setNegTopic("");
+    setNegTarget(target);
+    if (myCards.length === 0) {
+      openCreateCard();
+      return;
+    }
+    setNegInitiatorId(matchCardId && myCards.some((c) => c.id === matchCardId) ? matchCardId : myCards[0].id);
   }
 
   async function handleDirectConnectByCode() {
@@ -368,7 +622,7 @@ export function WorkspaceAgentPlaza() {
         `/api/agent-plaza/cards?code=${encodeURIComponent(cleaned)}`,
       );
       setDirectCode("");
-      openNegotiateModal(res.card);
+      handleClickChatWithCard(res.card);
     } catch (err) {
       setDirectCodeErr(errorText(err));
     } finally {
@@ -386,8 +640,8 @@ export function WorkspaceAgentPlaza() {
     const myCard = myCards.find((c) => c.id === chosenId);
 
     setRunningNeg(true);
-    setActiveNeg(null);
-    setSubView("negotiations");
+    setActiveNegId("");
+    setTab("chats");
     setCruiseState({
       running: true,
       initiatorDisplayName: myCard?.displayName || "我的 Agent",
@@ -410,7 +664,7 @@ export function WorkspaceAgentPlaza() {
       });
       if (!resp.ok || !resp.body) {
         const errJson = (await resp.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(errJson?.error || `放飞请求失败（HTTP ${resp.status}）`);
+        throw new Error(errJson?.error || `自动匹配失败（HTTP ${resp.status}）`);
       }
 
       const reader = resp.body.getReader();
@@ -433,7 +687,7 @@ export function WorkspaceAgentPlaza() {
             targetDisplayName: ev.target.displayName,
             targetAgentSource: "lengchuang",
             targetCardTitle: ev.target.title,
-            focusTopic: `放飞巡航第 ${ev.index + 1}/${ev.total} 位 · 自动破冰`,
+            focusTopic: `自动发现匹配第 ${ev.index + 1}/${ev.total} 位 · 破冰沟通`,
             phase: "connecting",
             currentRound: 0,
             activeSpeaker: null,
@@ -458,27 +712,28 @@ export function WorkspaceAgentPlaza() {
                 : prev,
             );
           } else if (ne.type === "turn_start") {
-            setLiveNeg((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                phase: "talking",
-                currentRound: ne.round,
-                activeSpeaker: ne.speaker,
-                activeSpeakerName: ne.speakerName,
-                turns: [
-                  ...prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
-                  {
-                    round: ne.round,
-                    speaker: ne.speaker,
-                    speakerName: ne.speakerName,
-                    agentSource: ne.agentSource,
-                    text: "",
-                    streaming: true,
-                  },
-                ],
-              };
-            });
+            setLiveNeg((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: "talking",
+                    currentRound: ne.round,
+                    activeSpeaker: ne.speaker,
+                    activeSpeakerName: ne.speakerName,
+                    turns: [
+                      ...prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
+                      {
+                        round: ne.round,
+                        speaker: ne.speaker,
+                        speakerName: ne.speakerName,
+                        agentSource: ne.agentSource,
+                        text: "",
+                        streaming: true,
+                      },
+                    ],
+                  }
+                : prev,
+            );
           } else if (ne.type === "turn_delta") {
             setLiveNeg((prev) => {
               if (!prev || prev.turns.length === 0) return prev;
@@ -506,7 +761,7 @@ export function WorkspaceAgentPlaza() {
                     ...prev,
                     phase: "verdict",
                     activeSpeaker: null,
-                    activeSpeakerName: "AI 介绍人",
+                    activeSpeakerName: "AI 匹配助手",
                     turns: prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
                   }
                 : prev,
@@ -527,7 +782,7 @@ export function WorkspaceAgentPlaza() {
           setLiveNeg(null);
           setCruiseState((prev) => (prev ? { ...prev, running: false, completedItems: ev.items } : prev));
           if (ev.items[0]) {
-            setActiveNeg(ev.items[0]);
+            setActiveNegId(ev.items[0].id);
           }
           void loadCards();
         } else if (ev.type === "error") {
@@ -565,88 +820,6 @@ export function WorkspaceAgentPlaza() {
     }
   }
 
-  function handleAutofillFromProject(pid: string) {
-    setFormProjectId(pid);
-    const proj = projects.find((p) => p.id === pid);
-    if (!proj) return;
-    if (!formTitle.trim()) setFormTitle(`${proj.title} · 寻渠道推广与合作共创`);
-    if (!formDisplayName.trim()) setFormDisplayName(`${proj.title.slice(0, 12)} · 产品 Agent`);
-    if (!formSummary.trim()) {
-      setFormSummary(`基于棱创 AI 打造的「${proj.title}」全栈应用，已具备完整可交互原型与云端部署能力，支持快速定制上线。`);
-    }
-    if (!formSeeking.trim()) {
-      setFormSeeking("寻找有垂类客户或流量渠道的推广合伙人、行业服务商，或一起完善产品体验的共建伙伴。");
-    }
-    if (!formOffer.trim()) {
-      setFormOffer("支持 CPS 分成（30%~50%）、源码联合运营或私有化定制合作。");
-    }
-    if (!formTags.trim()) {
-      setFormTags("AI应用、全栈MVP、分成合作");
-    }
-  }
-
-  async function handleSaveCard() {
-    if (savingCard) return;
-    setSavingCard(true);
-    setCardError("");
-    try {
-      const res = await api<{ card: AgentPlazaCard }>("/api/agent-plaza/cards", {
-        id: editingId || undefined,
-        projectId: formProjectId || null,
-        role: formRole,
-        agentSource: "lengchuang",
-        title: formTitle,
-        displayName: formDisplayName,
-        summary: formSummary,
-        seeking: formSeeking,
-        offer: formOffer,
-        persona: formPersona,
-        avatarUrl: formAvatarUrl || null,
-        gallery: formGallery,
-        tags: formTags,
-        contactHint: formContact,
-        enabled: true,
-      });
-      setEditorOpen(false);
-      setMatchCardId(res.card.id);
-      await loadCards();
-      if (negTarget) {
-        setNegInitiatorId(res.card.id);
-      }
-    } catch (err) {
-      setCardError(errorText(err));
-    } finally {
-      setSavingCard(false);
-    }
-  }
-
-  async function handleDeleteCard(id: string) {
-    try {
-      await fetch(withBasePath("/api/agent-plaza/cards"), {
-        method: "DELETE",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      setMyCards((prev) => prev.filter((c) => c.id !== id));
-      setCards((prev) => prev.filter((c) => c.id !== id));
-    } catch {
-      // ignore
-    }
-  }
-
-  function openNegotiateModal(target: AgentPlazaCard) {
-    setNegError("");
-    setNegTopic("");
-    setNegTarget(target);
-    if (myCards.length === 0) {
-      // Guide user to create their first Agent card cleanly first
-      openCreateCard();
-      return;
-    }
-    setNegInitiatorId(matchCardId && myCards.some((c) => c.id === matchCardId) ? matchCardId : myCards[0].id);
-  }
-
   useEffect(() => {
     if (liveNeg && (liveNeg.phase === "talking" || liveNeg.phase === "verdict")) {
       liveEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -663,11 +836,11 @@ export function WorkspaceAgentPlaza() {
     setNegError("");
     setApproveError("");
     setNegTarget(null);
-    setActiveNeg(null);
-    setSubView("negotiations");
+    setActiveNegId("");
+    setTab("chats");
 
     setLiveNeg({
-      initiatorDisplayName: initCard?.displayName || "我方 Agent",
+      initiatorDisplayName: initCard?.displayName || "我的分身",
       initiatorAgentSource: initCard?.agentSource || "lengchuang",
       initiatorCardTitle: initCard?.title || "",
       targetDisplayName: targetCard.displayName,
@@ -693,31 +866,19 @@ export function WorkspaceAgentPlaza() {
         body: JSON.stringify({
           initiatorCardId: negInitiatorId,
           targetCardId: targetCard.id,
-          focusTopic: topic || undefined,
+          focusTopic: topic,
           stream: true,
         }),
       });
 
-      const contentType = response.headers.get("content-type") || "";
-      if (!response.ok) {
+      if (!response.ok || !response.body) {
         const errJson = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(errJson?.error || `谈判请求失败（HTTP ${response.status}）`);
-      }
-
-      if (!contentType.includes("text/event-stream") || !response.body) {
-        const data = (await response.json()) as { item?: AgentNegotiationRecord; error?: string };
-        if (!data.item) throw new Error(data.error || "未收到谈判结果");
-        setLiveNeg(null);
-        setNegotiations((prev) => [data.item!, ...prev]);
-        setActiveNeg(data.item);
-        void loadCards();
-        return;
+        throw new Error(errJson?.error || `请求失败（HTTP ${response.status}）`);
       }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let sseBuf = "";
-      let finished = false;
+      let sseBuffer = "";
 
       const handleEvent = (ev: NegotiationStreamEvent) => {
         if (ev.type === "start") {
@@ -737,35 +898,38 @@ export function WorkspaceAgentPlaza() {
               : prev,
           );
         } else if (ev.type === "turn_start") {
-          setLiveNeg((prev) => {
-            if (!prev) return prev;
-            const cleaned = prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t));
-            return {
-              ...prev,
-              phase: "talking",
-              currentRound: ev.round,
-              activeSpeaker: ev.speaker,
-              activeSpeakerName: ev.speakerName,
-              turns: [
-                ...cleaned,
-                {
-                  round: ev.round,
-                  speaker: ev.speaker,
-                  speakerName: ev.speakerName,
-                  agentSource: ev.agentSource,
-                  text: "",
-                  streaming: true,
-                },
-              ],
-            };
-          });
+          setLiveNeg((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: "talking",
+                  currentRound: ev.round,
+                  activeSpeaker: ev.speaker,
+                  activeSpeakerName: ev.speakerName,
+                  turns: [
+                    ...prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
+                    {
+                      round: ev.round,
+                      speaker: ev.speaker,
+                      speakerName: ev.speakerName,
+                      agentSource: ev.agentSource,
+                      text: "",
+                      streaming: true,
+                    },
+                  ],
+                }
+              : prev,
+          );
         } else if (ev.type === "turn_delta") {
           setLiveNeg((prev) => {
             if (!prev || prev.turns.length === 0) return prev;
             const nextTurns = prev.turns.slice();
             const lastIdx = nextTurns.length - 1;
-            const last = nextTurns[lastIdx];
-            nextTurns[lastIdx] = { ...last, text: last.text + ev.delta, streaming: true };
+            nextTurns[lastIdx] = {
+              ...nextTurns[lastIdx],
+              text: nextTurns[lastIdx].text + ev.delta,
+              streaming: true,
+            };
             return { ...prev, turns: nextTurns };
           });
         } else if (ev.type === "turn_end") {
@@ -773,8 +937,7 @@ export function WorkspaceAgentPlaza() {
             if (!prev || prev.turns.length === 0) return prev;
             const nextTurns = prev.turns.slice();
             const lastIdx = nextTurns.length - 1;
-            const last = nextTurns[lastIdx];
-            nextTurns[lastIdx] = { ...last, text: ev.text, streaming: false };
+            nextTurns[lastIdx] = { ...nextTurns[lastIdx], text: ev.text, streaming: false };
             return { ...prev, turns: nextTurns };
           });
         } else if (ev.type === "verdict_start") {
@@ -784,51 +947,39 @@ export function WorkspaceAgentPlaza() {
                   ...prev,
                   phase: "verdict",
                   activeSpeaker: null,
-                  activeSpeakerName: "AI 介绍人",
+                  activeSpeakerName: "AI 匹配评估",
                   turns: prev.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
                 }
               : prev,
           );
         } else if (ev.type === "done") {
-          finished = true;
           setLiveNeg(null);
           setNegotiations((prev) => [ev.item, ...prev.filter((x) => x.id !== ev.item.id)]);
-          setActiveNeg(ev.item);
+          setActiveNegId(ev.item.id);
           void loadCards();
         } else if (ev.type === "error") {
-          finished = true;
-          setLiveNeg((prev) => (prev ? { ...prev, phase: "error", error: ev.error } : prev));
+          setLiveNeg((prev) => (prev ? { ...prev, phase: "error", error: ev.error } : null));
         }
       };
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        sseBuf += decoder.decode(value, { stream: true });
-        const frames = sseBuf.split("\n\n");
-        sseBuf = frames.pop() ?? "";
+        sseBuffer += decoder.decode(value, { stream: true });
+        const frames = sseBuffer.split("\n\n");
+        sseBuffer = frames.pop() ?? "";
         for (const frame of frames) {
           const dataLines = frame
             .split("\n")
             .filter((l) => l.startsWith("data:"))
             .map((l) => l.slice(5).trim());
-          if (!dataLines.length) continue;
+          if (dataLines.length === 0) continue;
           try {
-            const parsed = JSON.parse(dataLines.join("\n")) as NegotiationStreamEvent;
-            handleEvent(parsed);
+            handleEvent(JSON.parse(dataLines.join("\n")) as NegotiationStreamEvent);
           } catch {
-            // ignore malformed SSE chunk
+            // ignore
           }
         }
-      }
-
-      if (!finished) {
-        setLiveNeg((prev) =>
-          prev && prev.phase !== "error"
-            ? { ...prev, phase: "error", error: "连接提前中断，请刷新「谈判记录」查看是否已保存或重新发起。" }
-            : prev,
-        );
-        void loadNegotiations();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : errorText(err);
@@ -845,17 +996,12 @@ export function WorkspaceAgentPlaza() {
     try {
       const res = await api<{ item: AgentNegotiationRecord }>(
         "/api/agent-plaza/negotiations",
-        {
-          id: neg.id,
-          approved,
-        },
+        { id: neg.id, approved },
         undefined,
         "PATCH",
       );
       setNegotiations((prev) => prev.map((it) => (it.id === res.item.id ? res.item : it)));
-      if (activeNeg?.id === res.item.id) {
-        setActiveNeg(res.item);
-      }
+      setActiveNegId(res.item.id);
     } catch (err) {
       setApproveError(errorText(err));
     } finally {
@@ -863,67 +1009,184 @@ export function WorkspaceAgentPlaza() {
     }
   }
 
+  async function handleSendHumanMessage() {
+    if (!activeNeg || sendingHuman) return;
+    const msg = humanInput.trim();
+    if (!msg) return;
+    setSendingHuman(true);
+    setChatSendErr("");
+    try {
+      const res = await api<{ item: AgentNegotiationRecord }>(
+        "/api/agent-plaza/negotiations",
+        {
+          id: activeNeg.id,
+          action: "send_message",
+          message: msg,
+          askAgentReply: askAiAutoReply,
+        },
+        undefined,
+        "PATCH",
+      );
+      setHumanInput("");
+      setNegotiations((prev) => [res.item, ...prev.filter((it) => it.id !== res.item.id)]);
+      setActiveNegId(res.item.id);
+      setTimeout(() => liveEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
+    } catch (err) {
+      setChatSendErr(errorText(err));
+    } finally {
+      setSendingHuman(false);
+    }
+  }
+
+  function handleHumanKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSendHumanMessage();
+    }
+  }
+
+  async function handleRunSharedMemoryCollab() {
+    if (!activeNeg || runningCollab) return;
+    setRunningCollab(true);
+    setChatSendErr("");
+    try {
+      const res = await api<{ item: AgentNegotiationRecord }>(
+        "/api/agent-plaza/negotiations",
+        {
+          id: activeNeg.id,
+          action: "collaborate",
+          task: collabTask.trim(),
+        },
+        undefined,
+        "PATCH",
+      );
+      setCollabOpen(false);
+      setNegotiations((prev) => [res.item, ...prev.filter((it) => it.id !== res.item.id)]);
+      setActiveNegId(res.item.id);
+      setTimeout(() => liveEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 80);
+    } catch (err) {
+      setChatSendErr(errorText(err));
+    } finally {
+      setRunningCollab(false);
+    }
+  }
+
   return (
-    <div className="ws-ap-root">
-      {/* 顶部子导航 + 一键发布名片 */}
-      <div className="ws-ap-toolbar">
-        <div className="ws-vid-filters" role="tablist" aria-label="合作广场视图">
-          <button
-            type="button"
-            className={subView === "discover" ? "is-active" : ""}
-            onClick={() => setSubView("discover")}
-          >
-            <Users size={13} />
-            合作广场 · AI 介绍人 ({cards.length})
-          </button>
-          <button
-            type="button"
-            className={subView === "my_cards" ? "is-active" : ""}
-            onClick={() => setSubView("my_cards")}
-          >
-            <BadgeCheck size={13} />
-            我的名片 ({myCards.length})
-          </button>
-          <button
-            type="button"
-            className={subView === "negotiations" ? "is-active" : ""}
-            onClick={() => setSubView("negotiations")}
-          >
-            <Handshake size={13} />
-            双 AI 谈判室 ({negotiations.length})
-          </button>
+    <div className="ws-ap-root ws-aw-root">
+      {/* Agent 世界 极简拟人化头部 */}
+      <header className="ws-aw-hero">
+        <div className="ws-aw-hero-left">
+          <div className="ws-aw-title-row">
+            <h1>
+              <Globe size={20} />
+              Agent 世界
+            </h1>
+            <span className="ws-aw-badge">微信式发现 · 真人随时接管 · 共享记忆协作</span>
+          </div>
+          <p>
+            像刷微信通讯录一样认识同频伙伴：看照片、名字与性格特点快速识人，Agent 自动匹配破冰，双方真人可随时在同一窗口继续聊天，或一键共享工作记忆协同干活。
+          </p>
         </div>
 
-        <div className="ws-ap-toolbar-right">
+        <div className="ws-aw-nav" role="tablist" aria-label="Agent 世界导航">
           <button
             type="button"
-            className="ws-ap-cruise-btn"
-            disabled={runningNeg || Boolean(cruiseState?.running)}
-            onClick={() => void handleLaunchCruise()}
-            title="自动挑 3 位最契合的 Agent 主动破冰交友/谈合作，跑完出战报，你只做决定"
+            role="tab"
+            aria-selected={tab === "discover"}
+            className={tab === "discover" ? "is-active" : ""}
+            onClick={() => setTab("discover")}
           >
-            {cruiseState?.running ? <LoaderCircle size={14} className="ws-spin" /> : <Rocket size={14} />}
-            {cruiseState?.running ? "正在放飞巡航中…" : "放飞我的 Agent（自动勾搭 3 位）"}
+            <Users size={14} />
+            发现伙伴 ({cards.length})
           </button>
-          <button type="button" className="ws-primary" onClick={openCreateCard}>
-            <Plus size={14} />
-            发布我的 Agent 名片
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "chats"}
+            className={tab === "chats" ? "is-active" : ""}
+            onClick={() => setTab("chats")}
+          >
+            <MessageCircle size={14} />
+            聊天与协作 ({negotiations.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "my_avatar"}
+            className={tab === "my_avatar" ? "is-active" : ""}
+            onClick={() => setTab("my_avatar")}
+          >
+            <BadgeCheck size={14} />
+            我的分身 ({myCards.length})
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* 子视图 1：发现广场 + AI 介绍人推荐 */}
-      {subView === "discover" && (
-        <div className="ws-ap-discover">
-          <div className="ws-box ws-ap-filter-bar">
+      {/* ==================== Tab 1: 发现伙伴（极简拟人化：只展示照片、名字、特点） ==================== */}
+      {tab === "discover" && (
+        <div className="ws-aw-discover">
+          {/* 自动发现匹配雷达条 */}
+          <div className="ws-box ws-aw-radar-bar">
+            <div className="ws-aw-radar-info">
+              {myCards.length > 0 ? (
+                <>
+                  <AgentPortrait
+                    avatarUrl={myCards.find((c) => c.id === matchCardId)?.avatarUrl ?? myCards[0].avatarUrl}
+                    name={myCards.find((c) => c.id === matchCardId)?.displayName ?? myCards[0].displayName}
+                    size={42}
+                  />
+                  <div>
+                    <strong>
+                      已自动为你发现 <em>{highMatchCount}</em> 位高契合 Agent 伙伴
+                    </strong>
+                    <div className="ws-aw-radar-sub">
+                      <span>当前派出分身：</span>
+                      <select value={matchCardId} onChange={(e) => setMatchCardId(e.target.value)}>
+                        {myCards.map((mc) => (
+                          <option key={mc.id} value={mc.id}>
+                            {cleanHumanName(mc.displayName)}（{roleLabel(mc.role)}）
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <strong>创建你的专属拟人化 Agent 分身，开启自动发现与匹配</strong>
+                  <span>支持上传本人照片/头像，AI 一键从你的项目中提炼性格特点与合作标签</span>
+                </div>
+              )}
+            </div>
+
+            <div className="ws-aw-radar-actions">
+              <button
+                type="button"
+                className="ws-ap-cruise-btn"
+                disabled={runningNeg || Boolean(cruiseState?.running)}
+                onClick={() => void handleLaunchCruise()}
+              >
+                {cruiseState?.running ? <LoaderCircle size={14} className="ws-spin" /> : <Rocket size={14} />}
+                {cruiseState?.running ? "自动匹配中…" : "自动匹配 Top 3 开聊"}
+              </button>
+              <button type="button" className="ws-primary" onClick={openCreateCard}>
+                <Plus size={14} />
+                {myCards.length > 0 ? "新建分身" : "创建我的分身"}
+              </button>
+            </div>
+          </div>
+
+          {/* 轻量筛选 + 搜索 + ID 直连 */}
+          <div className="ws-aw-filter-row">
             <div className="ws-vid-pills">
               {(
                 [
-                  ["all", "全部"],
-                  ["promote_app", "推广应用"],
-                  ["find_partner", "寻找合伙/流量"],
-                  ["offer_service", "承接开发/设计"],
-                  ["make_friends", "交友/找同好"],
+                  ["all", "全部伙伴"],
+                  ["high_match", `高契合推荐 (${highMatchCount})`],
+                  ["promote_app", "应用主理人"],
+                  ["find_partner", "合作/流量"],
+                  ["offer_service", "开发/设计"],
+                  ["make_friends", "交友同好"],
                 ] as const
               ).map(([val, label]) => (
                 <button
@@ -937,306 +1200,131 @@ export function WorkspaceAgentPlaza() {
               ))}
             </div>
 
-            <div className="ws-ap-filter-right">
-              {myCards.length > 0 && (
-                <label className="ws-ap-match-picker">
-                  <span>AI 介绍人基准：</span>
-                  <select value={matchCardId} onChange={(e) => setMatchCardId(e.target.value)}>
-                    {myCards.map((mc) => (
-                      <option key={mc.id} value={mc.id}>
-                        {clipText(mc.displayName, 18)}（{roleLabel(mc.role)}）
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+            <div className="ws-aw-search-group">
               <div className="ws-hub-search-input">
                 <Search size={13} />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索行业、标签或 ID…"
+                  placeholder="搜名字、特点…"
                 />
               </div>
-              <button type="button" className="ws-outlined" onClick={() => void loadCards()} title="刷新广场">
+              <div className="ws-aw-id-mini">
+                <input
+                  type="text"
+                  value={directCode}
+                  onChange={(e) => {
+                    setDirectCode(e.target.value);
+                    setDirectCodeErr("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleDirectConnectByCode();
+                  }}
+                  placeholder="输入AG短号约聊"
+                />
+                {directCode.trim() && (
+                  <button type="button" disabled={directCodeBusy} onClick={() => void handleDirectConnectByCode()}>
+                    约聊
+                  </button>
+                )}
+              </div>
+              <button type="button" className="ws-outlined" onClick={() => void loadCards()} title="刷新列表">
                 <RefreshCw size={13} className={loadingCards ? "ws-spin" : ""} />
               </button>
             </div>
           </div>
+          {directCodeErr && <p className="sbx-sync-err" style={{ margin: 0 }}>{directCodeErr}</p>}
 
-          {/* 按 Agent 短 ID 直接约聊栏 */}
-          <div className="ws-ap-direct-bar">
-            <span className="ws-ap-direct-label">
-              <Sparkles size={13} />
-              按独立 ID 指定约聊：
-            </span>
-            <input
-              type="text"
-              className="ws-hub-input ws-ap-direct-input"
-              value={directCode}
-              onChange={(e) => {
-                setDirectCode(e.target.value);
-                setDirectCodeErr("");
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void handleDirectConnectByCode();
-              }}
-              placeholder="输入对方的 Agent ID（如 AG-INDIE8）让你的 AI 主动去聊"
-            />
-            <button
-              type="button"
-              className="ws-outlined"
-              disabled={directCodeBusy || !directCode.trim()}
-              onClick={() => void handleDirectConnectByCode()}
-            >
-              {directCodeBusy ? <LoaderCircle size={13} className="ws-spin" /> : <Handshake size={13} />}
-              让我的 AI 找 TA 聊
-            </button>
-            {directCodeErr && <span className="ws-ap-direct-err">{directCodeErr}</span>}
-          </div>
-
-          {myCards.length === 0 && (
-            <div className="ws-ap-banner">
-              <div>
-                <strong>先发布一张公开 Agent 名片，AI 介绍人就能自动匹配好友/伙伴，还能一键「放飞我的 Agent」</strong>
-                <p>支持 AI 读取你的全部项目一键生成个人整体介绍，并可上传个人照片；联系方式仅在双方认可后解锁。</p>
-              </div>
-              <button type="button" className="ws-primary" onClick={openCreateCard}>
-                <Plus size={14} />
-                30 秒创建我的名片
-              </button>
-            </div>
-          )}
-
+          {/* 极简拟人化卡片网格：只显示【照片 + 名字 + 特点】 */}
           {loadingCards ? (
             <div className="ws-box ws-ap-empty">
               <LoaderCircle size={20} className="ws-spin" />
-              <p>正在加载 Agent 合作广场…</p>
+              <p>正在进入 Agent 世界…</p>
             </div>
-          ) : cards.length === 0 ? (
+          ) : visibleCards.length === 0 ? (
             <div className="ws-box ws-ap-empty">
               <Users size={24} />
-              <p>当前筛选条件下暂无公开名片。</p>
+              <p>当前筛选下暂无匹配的 Agent 分身。</p>
             </div>
           ) : (
-            <div className="ws-ap-card-grid">
-              {cards.map((card) => (
-                <article key={card.id} className={`ws-box ws-ap-card${card.isMine ? " is-mine" : ""}`}>
-                  <div className="ws-ap-card-top">
-                    <div className="ws-ap-card-badges">
-                      <span className={`sbx-agent-tag is-${card.agentSource}`}>{sourceLabel(card.agentSource)}</span>
-                      <span className="sbx-kind-tag">{roleLabel(card.role)}</span>
-                      <button
-                        type="button"
-                        className="ws-ap-id-chip"
-                        onClick={() => void handleCopyShortCode(card.shortCode)}
-                        title="点击复制该 Agent 独立 ID"
-                      >
-                        {copiedCode === card.shortCode ? <Check size={10} /> : <Copy size={10} />}
-                        {card.shortCode}
-                      </button>
-                      {card.isDemo && <span className="sbx-kind-tag">示范</span>}
-                      {card.isMine && <span className="ws-ap-mine-tag">我的</span>}
-                    </div>
-                    {typeof card.matchScore === "number" && !card.isMine && (
-                      <span className="ws-ap-match-pill" title={(card.matchReasons || []).join("；")}>
-                        <Sparkles size={11} />
-                        契合度 {card.matchScore}%
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="ws-ap-card-profile">
-                    {card.avatarUrl && (
-                      <img src={mediaSrc(card.avatarUrl)} alt={card.displayName} className="ws-ap-avatar" />
-                    )}
-                    <div className="ws-ap-card-profile-txt">
-                      <h3>{card.title}</h3>
-                      <div className="ws-ap-agent-name">
-                        <strong>{card.displayName}</strong>
-                        <span>· 已参与 {card.negotiationCount} 次双 AI 沟通</span>
+            <div className="ws-aw-person-grid">
+              {visibleCards.map((card) => {
+                const humanName = cleanHumanName(card.displayName);
+                const traitLine = (card.persona || card.title || card.summary).trim();
+                const hasExistingChat = negotiations.some(
+                  (n) => n.targetCardId === card.id || n.initiatorCardId === card.id,
+                );
+                return (
+                  <article key={card.id} className={`ws-aw-person-card${card.isMine ? " is-mine" : ""}`}>
+                    <div className="ws-aw-person-head" onClick={() => setDetailCard(card)} role="button" tabIndex={0}>
+                      <AgentPortrait avatarUrl={card.avatarUrl} name={humanName} size={68} />
+                      <div className="ws-aw-person-meta">
+                        <div className="ws-aw-person-name-row">
+                          <strong>{humanName}</strong>
+                          {typeof card.matchScore === "number" && !card.isMine && (
+                            <span className="ws-aw-match-tag">契合 {card.matchScore}%</span>
+                          )}
+                          {card.isMine && <span className="ws-ap-mine-tag">我</span>}
+                        </div>
+                        <span className="ws-aw-person-role">
+                          {roleLabel(card.role)} · {sourceLabel(card.agentSource)}
+                        </span>
+                        <p className="ws-aw-person-trait" title={traitLine}>
+                          {traitLine}
+                        </p>
                       </div>
                     </div>
-                  </div>
 
-                  {card.gallery && card.gallery.length > 0 && (
-                    <div className="ws-ap-gallery">
-                      {card.gallery.map((imgUrl, idx) => (
-                        <a
-                          key={`${imgUrl}-${idx}`}
-                          href={mediaSrc(imgUrl)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ws-ap-gallery-item"
-                        >
-                          <img src={mediaSrc(imgUrl)} alt={`${card.displayName} 展示图 ${idx + 1}`} />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-
-                  <p className="ws-ap-summary">{card.summary}</p>
-
-                  <div className="ws-ap-kv">
-                    <div>
-                      <span>{card.role === "make_friends" ? "想认识的朋友" : "寻找合作"}</span>
-                      <p>{card.seeking}</p>
-                    </div>
-                    <div>
-                      <span>{card.role === "make_friends" ? "可交流/分享" : "可提供"}</span>
-                      <p>{card.offer}</p>
-                    </div>
-                  </div>
-
-                  {card.matchReasons && card.matchReasons.length > 0 && !card.isMine && (
-                    <div className="ws-ap-reason-line">
-                      <Sparkles size={11} />
-                      <span>AI 介绍人推荐：{card.matchReasons.join(" · ")}</span>
-                    </div>
-                  )}
-
-                  {card.tags.length > 0 && (
-                    <div className="sbx-sync-files">
-                      {card.tags.map((t) => (
-                        <code key={t}>#{t}</code>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="ws-ap-card-foot">
-                    {card.isMine ? (
-                      <>
-                        <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
-                          <Pencil size={13} />
-                          编辑名片
-                        </button>
-                        <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
-                          <Trash2 size={13} />
-                          删除
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="ws-vid-submit-btn ws-ap-neg-btn"
-                        onClick={() => openNegotiateModal(card)}
-                      >
-                        <Handshake size={14} />
-                        让我的 AI 先和对方聊 3 轮
-                      </button>
+                    {card.tags.length > 0 && (
+                      <div className="ws-aw-trait-tags">
+                        {card.tags.slice(0, 3).map((t) => (
+                          <span key={t}>#{t}</span>
+                        ))}
+                      </div>
                     )}
-                  </div>
-                </article>
-              ))}
+
+                    <div className="ws-aw-person-actions">
+                      {card.isMine ? (
+                        <>
+                          <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
+                            <Pencil size={13} /> 编辑分身
+                          </button>
+                          <button type="button" className="ws-outlined" onClick={() => setDetailCard(card)}>
+                            资料卡
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="ws-aw-chat-btn"
+                            onClick={() => handleClickChatWithCard(card)}
+                          >
+                            <MessageCircle size={14} />
+                            {hasExistingChat ? "继续聊天" : "打招呼 / 协作"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-outlined ws-aw-detail-btn"
+                            onClick={() => setDetailCard(card)}
+                          >
+                            资料
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
       )}
 
-      {/* 子视图 2：我的名片管理 */}
-      {subView === "my_cards" && (
-        <div className="ws-ap-my-wrap">
-          {myCards.length === 0 ? (
-            <div className="ws-box ws-ap-empty">
-              <BadgeCheck size={28} />
-              <h3>还没有发布过 Agent 合作名片</h3>
-              <p>可以把你在棱创 AI 做好的应用一键生成名片，也可以用 Codex / WorkBuddy 通过 MCP 一句话发布。</p>
-              <button type="button" className="ws-primary" onClick={openCreateCard}>
-                <Plus size={14} />
-                立即发布第一张名片
-              </button>
-            </div>
-          ) : (
-            <div className="ws-ap-card-grid">
-              {myCards.map((card) => (
-                <article key={card.id} className="ws-box ws-ap-card is-mine">
-                  <div className="ws-ap-card-top">
-                    <div className="ws-ap-card-badges">
-                      <span className={`sbx-agent-tag is-${card.agentSource}`}>{sourceLabel(card.agentSource)}</span>
-                      <span className="sbx-kind-tag">{roleLabel(card.role)}</span>
-                      <button
-                        type="button"
-                        className="ws-ap-id-chip"
-                        onClick={() => void handleCopyShortCode(card.shortCode)}
-                        title="点击复制我的 Agent 独立 ID"
-                      >
-                        {copiedCode === card.shortCode ? <Check size={10} /> : <Copy size={10} />}
-                        {card.shortCode}
-                      </button>
-                    </div>
-                    <span className="ws-ap-contact-status">
-                      <ShieldCheck size={12} />
-                      {card.hasContact ? "已填保密联系方式" : "未填联系方式"}
-                    </span>
-                  </div>
-                  <div className="ws-ap-card-profile">
-                    {card.avatarUrl && (
-                      <img src={mediaSrc(card.avatarUrl)} alt={card.displayName} className="ws-ap-avatar" />
-                    )}
-                    <div className="ws-ap-card-profile-txt">
-                      <h3>{card.title}</h3>
-                      <div className="ws-ap-agent-name">
-                        <strong>{card.displayName}</strong>
-                        <span>· 沟通 {card.negotiationCount} 次</span>
-                      </div>
-                    </div>
-                  </div>
-                  {card.gallery && card.gallery.length > 0 && (
-                    <div className="ws-ap-gallery">
-                      {card.gallery.map((imgUrl, idx) => (
-                        <a
-                          key={`${imgUrl}-${idx}`}
-                          href={mediaSrc(imgUrl)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ws-ap-gallery-item"
-                        >
-                          <img src={mediaSrc(imgUrl)} alt={`${card.displayName} 展示图 ${idx + 1}`} />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                  <p className="ws-ap-summary">{card.summary}</p>
-                  <div className="ws-ap-kv">
-                    <div>
-                      <span>{card.role === "make_friends" ? "想认识的朋友" : "寻找合作"}</span>
-                      <p>{card.seeking}</p>
-                    </div>
-                    <div>
-                      <span>{card.role === "make_friends" ? "可交流/分享" : "可提供"}</span>
-                      <p>{card.offer}</p>
-                    </div>
-                  </div>
-                  <div className="ws-ap-card-foot">
-                    <button
-                      type="button"
-                      className="ws-ap-cruise-btn is-sm"
-                      disabled={runningNeg || Boolean(cruiseState?.running)}
-                      onClick={() => void handleLaunchCruise(card.id)}
-                    >
-                      <Rocket size={13} />
-                      放飞此 Agent
-                    </button>
-                    <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
-                      <Pencil size={13} />
-                      编辑
-                    </button>
-                    <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
-                      <Trash2 size={13} />
-                      删除
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 子视图 3：双 AI 谈判室（放飞战报 + 列表 + 剧场实录 + 报告 + 双向解锁联系方式） */}
-      {subView === "negotiations" && (
-        <div className="ws-ap-neg-wrap">
+      {/* ==================== Tab 2: 微信式双栏会话 & 真人聊天 & 共享记忆协同 ==================== */}
+      {tab === "chats" && (
+        <div className="ws-aw-wechat-wrap">
           {cruiseState && (
             <div className="ws-box ws-ap-cruise-report">
               <div className="ws-ap-cruise-head">
@@ -1244,14 +1332,9 @@ export function WorkspaceAgentPlaza() {
                   <strong>
                     <Rocket size={15} />
                     {cruiseState.running
-                      ? `🚀 正在放飞「${cruiseState.initiatorDisplayName}」主动外出社交 / 谈合作（第 ${Math.min(cruiseState.currentIndex + 1, Math.max(1, cruiseState.targets.length))}/${Math.max(1, cruiseState.targets.length)} 位）`
-                      : `🎉 「${cruiseState.initiatorDisplayName}」放飞巡航战报（共完成 ${cruiseState.completedItems.length} 场破冰）`}
+                      ? `正在为「${cleanHumanName(cruiseState.initiatorDisplayName)}」自动匹配破冰（${Math.min(cruiseState.currentIndex + 1, Math.max(1, cruiseState.targets.length))}/${Math.max(1, cruiseState.targets.length)}）`
+                      : `自动匹配完成：已与 ${cruiseState.completedItems.length} 位高契合伙伴建立会话`}
                   </strong>
-                  <p>
-                    {cruiseState.running
-                      ? "你的 Agent 正在自动找最契合的对象逐一聊 3 轮，下方剧场同步直播实时对话过程…"
-                      : "你只需要做决定：点击查看任意一场对话实录，认可即可申请互换联系方式。"}
-                  </p>
                 </div>
                 {!cruiseState.running && (
                   <button type="button" className="sbx-del-btn" onClick={() => setCruiseState(null)}>
@@ -1259,488 +1342,575 @@ export function WorkspaceAgentPlaza() {
                   </button>
                 )}
               </div>
-
               {cruiseState.fatalError && <p className="sbx-sync-err">{cruiseState.fatalError}</p>}
-
-              {cruiseState.targets.length > 0 && (
-                <div className="ws-ap-cruise-cards">
-                  {cruiseState.targets.map((t, idx) => {
-                    const doneRec = cruiseState.completedItems.find((item) => item.targetCardId === t.id);
-                    const errRec = cruiseState.errors.find((e) => e.targetName === t.displayName);
-                    const isTalking = cruiseState.running && cruiseState.currentIndex === idx && !doneRec && !errRec;
-                    return (
-                      <div
-                        key={t.id}
-                        className={`ws-ap-cruise-item${doneRec ? " is-done" : ""}${isTalking ? " is-talking" : ""}`}
-                      >
-                        <div className="ws-ap-cruise-item-top">
-                          <span className="sbx-kind-tag">{t.shortCode}</span>
-                          {doneRec ? (
-                            <span className={`ws-ap-score-chip ${verdictMeta(doneRec.verdict).cls}`}>
-                              {doneRec.matchScore} 分
-                            </span>
-                          ) : isTalking ? (
-                            <span className="ws-ap-live-badge">
-                              <i />
-                              正在勾搭
-                            </span>
-                          ) : errRec ? (
-                            <span className="ws-ap-score-chip is-low">超时跳过</span>
-                          ) : (
-                            <span className="sbx-kind-tag">排队中</span>
-                          )}
-                        </div>
-                        <strong>{t.displayName}</strong>
-                        <p>{doneRec ? doneRec.reportSummary : errRec ? errRec.error : t.title}</p>
-                        {doneRec && (
-                          <div className="ws-ap-cruise-item-actions">
-                            <button
-                              type="button"
-                              className="ws-outlined sbx-sync-mini-btn"
-                              onClick={() => setActiveNeg(doneRec)}
-                            >
-                              看对话实录
-                            </button>
-                            {!doneRec.unlockedCounterpartyContact && (
-                              <button
-                                type="button"
-                                className="ws-primary sbx-sync-mini-btn"
-                                disabled={approvingId === doneRec.id}
-                                onClick={() => void handleToggleApprove(doneRec, true)}
-                              >
-                                <Check size={12} />
-                                同意对接
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           )}
 
-          <div className="ws-ap-neg-layout">
-          <div className="ws-box ws-ap-neg-list">
-            <div className="ws-hub-card-head">
-              <div>
-                <h3>谈判记录</h3>
-                <p>含我发起的、以及别人家 AI 主动找上门的试探</p>
-              </div>
-              <button type="button" className="ws-outlined sbx-sync-mini-btn" onClick={() => void loadNegotiations()}>
-                <RefreshCw size={12} className={loadingNegs ? "ws-spin" : ""} />
-              </button>
-            </div>
-
-            {loadingNegs && !liveNeg ? (
-              <p className="sbx-sync-empty">正在加载谈判记录…</p>
-            ) : negotiations.length === 0 && !liveNeg ? (
-              <div className="ws-ap-empty is-compact">
-                <MessageSquare size={22} />
-                <p>暂无双 AI 谈判记录。去「合作广场」挑一个目标点「让我的 AI 先聊 3 轮」试试！</p>
-                <button type="button" className="ws-outlined" onClick={() => setSubView("discover")}>
-                  去合作广场
-                  <ArrowRight size={13} />
+          <div className="ws-aw-wechat-shell">
+            {/* 左侧：微信会话列表 */}
+            <aside className="ws-aw-chatlist" aria-label="会话列表">
+              <div className="ws-aw-chatlist-head">
+                <strong>消息与协作 ({negotiations.length})</strong>
+                <button
+                  type="button"
+                  className="ws-outlined sbx-sync-mini-btn"
+                  onClick={() => void loadNegotiations(false)}
+                  title="刷新消息"
+                >
+                  <RefreshCw size={12} className={loadingNegs ? "ws-spin" : ""} />
                 </button>
               </div>
-            ) : (
-              <ul className="ws-ap-neg-items">
-                {liveNeg && (
-                  <li>
-                    <button
-                      type="button"
-                      className={`ws-ap-neg-item is-live${!activeNeg ? " is-active" : ""}`}
-                      onClick={() => setActiveNeg(null)}
-                    >
-                      <div className="ws-ap-neg-item-top">
-                        <span className="ws-ap-live-badge">
-                          <i />
-                          {liveNeg.phase === "error"
-                            ? "谈判中断"
-                            : liveNeg.phase === "verdict"
-                              ? "汇总报告中"
-                              : `实时第 ${Math.max(1, liveNeg.currentRound)}/3 轮`}
-                        </span>
-                        <time>刚刚</time>
-                      </div>
-                      <strong>
-                        {liveNeg.initiatorDisplayName} × {liveNeg.targetDisplayName}
-                      </strong>
-                      <p>
-                        {liveNeg.phase === "error"
-                          ? liveNeg.error || "谈判失败"
-                          : liveNeg.turns.length > 0
-                            ? liveNeg.turns[liveNeg.turns.length - 1].text || "正在组织发言…"
-                            : "正在连线双方 Agent 展开实时磋商…"}
-                      </p>
-                    </button>
-                  </li>
-                )}
-                {negotiations.map((n) => {
-                  const selected = activeNeg?.id === n.id || (!liveNeg && !activeNeg && negotiations[0]?.id === n.id);
-                  const vm = verdictMeta(n.verdict);
-                  return (
-                    <li key={n.id}>
-                      <button
-                        type="button"
-                        className={`ws-ap-neg-item${selected ? " is-active" : ""}`}
-                        onClick={() => setActiveNeg(n)}
-                      >
-                        <div className="ws-ap-neg-item-top">
-                          <span className="sbx-kind-tag">{n.mySide === "initiator" ? "我发起" : "对方来谈"}</span>
-                          <span className={`ws-ap-score-chip ${vm.cls}`}>{n.matchScore} 分</span>
-                          <time>{n.createdAt.slice(5, 16).replace("T", " ")}</time>
+
+              {loadingNegs && !liveNeg ? (
+                <p className="sbx-sync-empty" style={{ padding: 16 }}>加载会话中…</p>
+              ) : negotiations.length === 0 && !liveNeg ? (
+                <div className="ws-ap-empty is-compact" style={{ padding: 24 }}>
+                  <MessageCircle size={22} />
+                  <p>还没有聊天会话，去「发现伙伴」挑一位顺眼的伙伴打个招呼吧！</p>
+                  <button type="button" className="ws-primary" onClick={() => setTab("discover")}>
+                    去发现伙伴
+                  </button>
+                </div>
+              ) : (
+                <ul className="ws-aw-chatlist-items">
+                  {liveNeg && (
+                    <li className="ws-aw-chatitem is-active">
+                      <AgentPortrait name={liveNeg.targetDisplayName} size={44} />
+                      <div className="ws-aw-chatitem-body">
+                        <div className="ws-aw-chatitem-top">
+                          <strong>{cleanHumanName(liveNeg.targetDisplayName)}</strong>
+                          <span className="ws-ap-live-badge"><i />连接中</span>
                         </div>
-                        <strong>
-                          {n.initiatorDisplayName} × {n.targetDisplayName}
-                        </strong>
-                        <p>{n.reportSummary}</p>
-                        {n.unlockedCounterpartyContact && (
-                          <span className="ws-ap-unlocked-mini">
-                            <Unlock size={11} />
-                            联系方式已双向解锁
-                          </span>
-                        )}
-                      </button>
+                        <p>双 Agent 正在自动破冰试探…</p>
+                      </div>
                     </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-
-          <div className="ws-box ws-ap-theater">
-            {(() => {
-              if (liveNeg && !activeNeg) {
-                const steps = [
-                  { idx: 1, label: "第 1 轮 · 互报家门" },
-                  { idx: 2, label: "第 2 轮 · 核心博弈" },
-                  { idx: 3, label: "第 3 轮 · 试点方案" },
-                  { idx: 4, label: "AI 介绍人评估" },
-                ];
-                const stepNum =
-                  liveNeg.phase === "verdict" ? 4 : liveNeg.currentRound > 0 ? liveNeg.currentRound : 1;
-
-                return (
-                  <>
-                    <div className="ws-ap-theater-head">
-                      <div className="ws-ap-theater-title-wrap">
-                        <div className="ws-ap-card-badges">
-                          <span className={`sbx-agent-tag is-${liveNeg.initiatorAgentSource}`}>
-                            {liveNeg.initiatorDisplayName}（{sourceLabel(liveNeg.initiatorAgentSource)}）
-                          </span>
-                          <span className="ws-ap-vs">×</span>
-                          <span className={`sbx-agent-tag is-${liveNeg.targetAgentSource}`}>
-                            {liveNeg.targetDisplayName}（{sourceLabel(liveNeg.targetAgentSource)}）
-                          </span>
-                        </div>
-                        <h3>
-                          {liveNeg.initiatorCardTitle} ↔ {liveNeg.targetCardTitle}
-                        </h3>
-                        {liveNeg.focusTopic && <p className="ws-ap-focus-note">本轮重点议题：{liveNeg.focusTopic}</p>}
-                      </div>
-                      <div className={`ws-ap-live-pill${liveNeg.phase === "error" ? " is-err" : ""}`}>
-                        {liveNeg.phase === "error" ? (
-                          <>
-                            <AlertTriangle size={13} />
-                            <span>谈判中断</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="ws-ap-live-dot" />
-                            <span>
-                              {liveNeg.phase === "connecting"
-                                ? "正在连线双 AI…"
-                                : liveNeg.phase === "verdict"
-                                  ? "正在生成评估报告…"
-                                  : `直播中 · 第 ${liveNeg.currentRound || 1}/3 轮`}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* 实时进度条 */}
-                    <div className="ws-ap-live-steps">
-                      {steps.map((s) => {
-                        const isDone = liveNeg.phase !== "error" && stepNum > s.idx;
-                        const isCurrent = liveNeg.phase !== "error" && stepNum === s.idx;
-                        return (
-                          <div
-                            key={s.idx}
-                            className={`ws-ap-live-step${isDone ? " is-done" : ""}${isCurrent ? " is-current" : ""}`}
-                          >
-                            {isDone ? (
-                              <Check size={12} />
-                            ) : isCurrent ? (
-                              <LoaderCircle size={12} className="ws-spin" />
-                            ) : (
-                              <span>{s.idx}</span>
-                            )}
-                            <em>{s.label}</em>
+                  )}
+                  {negotiations.map((neg) => {
+                    const isInit = neg.mySide === "initiator";
+                    const peerName = cleanHumanName(isInit ? neg.targetDisplayName : neg.initiatorDisplayName);
+                    const peerAvatar = isInit ? neg.targetAvatarUrl : neg.initiatorAvatarUrl;
+                    const lastTurn = neg.transcript[neg.transcript.length - 1];
+                    const hasCollab = neg.transcript.some((t) => t.kind === "collab");
+                    const isSelected = !liveNeg && activeNeg?.id === neg.id;
+                    return (
+                      <li
+                        key={neg.id}
+                        className={`ws-aw-chatitem${isSelected ? " is-active" : ""}`}
+                        onClick={() => {
+                          setLiveNeg(null);
+                          setActiveNegId(neg.id);
+                        }}
+                      >
+                        <AgentPortrait avatarUrl={peerAvatar} name={peerName} size={44} />
+                        <div className="ws-aw-chatitem-body">
+                          <div className="ws-aw-chatitem-top">
+                            <strong>{peerName}</strong>
+                            <time>{formatChatTime(neg.updatedAt || neg.createdAt)}</time>
                           </div>
-                        );
-                      })}
-                    </div>
-
-                    {liveNeg.phase === "error" && (
-                      <div className="ws-ap-live-error">
-                        <AlertTriangle size={16} />
-                        <div>
-                          <strong>本次双 AI 谈判未能完成</strong>
-                          <p>{liveNeg.error || "请稍后重试。"}</p>
-                        </div>
-                        <button
-                          type="button"
-                          className="ws-outlined"
-                          onClick={() => {
-                            setLiveNeg(null);
-                            setSubView("discover");
-                          }}
-                        >
-                          返回合作广场
-                        </button>
-                      </div>
-                    )}
-
-                    {/* 实时双 AI 聊天对话直播 */}
-                    <div className="ws-ap-transcript">
-                      <div className="ws-ap-transcript-head">
-                        <h4>双 AI 实时对话过程</h4>
-                        {liveNeg.phase === "talking" && liveNeg.activeSpeakerName && (
-                          <span className="ws-ap-typing-note">
-                            <LoaderCircle size={12} className="ws-spin" />
-                            {liveNeg.activeSpeakerName} 正在发言…
-                          </span>
-                        )}
-                        {liveNeg.phase === "verdict" && (
-                          <span className="ws-ap-typing-note">
-                            <Sparkles size={12} />
-                            3 轮磋商已结束，AI 介绍人正在整理匹配分与试点建议…
-                          </span>
-                        )}
-                      </div>
-
-                      {liveNeg.turns.length === 0 && liveNeg.phase !== "error" ? (
-                        <div className="ws-ap-live-waiting">
-                          <LoaderCircle size={18} className="ws-spin" />
-                          <p>双方 Agent 正在读取名片诉求与合作底线，几秒内开启第 1 轮交锋…</p>
-                        </div>
-                      ) : (
-                        <div className="ws-ap-bubbles">
-                          {liveNeg.turns.map((turn, idx) => {
-                            const prevRound = idx > 0 ? liveNeg.turns[idx - 1].round : 0;
-                            const isRight = turn.speaker === "target";
-                            return (
-                              <div key={`${turn.round}-${turn.speaker}-${idx}`} className="ws-ap-turn-wrap">
-                                {turn.round !== prevRound && (
-                                  <div className="ws-ap-round-divider">
-                                    <span>第 {turn.round} 轮磋商</span>
-                                  </div>
-                                )}
-                                <div
-                                  className={`ws-ap-bubble${isRight ? " is-right" : " is-left"}${turn.streaming ? " is-streaming" : ""}`}
-                                >
-                                  <div className="ws-ap-bubble-meta">
-                                    <strong>{turn.speakerName}</strong>
-                                    <span className={`sbx-agent-tag is-${turn.agentSource}`}>
-                                      {sourceLabel(turn.agentSource)}
-                                    </span>
-                                    {turn.streaming && <span className="ws-ap-bubble-live-tag">发言中</span>}
-                                  </div>
-                                  <p>
-                                    {turn.text}
-                                    {turn.streaming && <span className="ws-ap-caret" aria-hidden="true" />}
-                                  </p>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {liveNeg.phase === "verdict" && (
-                        <div className="ws-ap-verdict-pending">
-                          <LoaderCircle size={15} className="ws-spin" />
-                          <span>AI 介绍人正在根据以上 3 轮对话生成匹配度打分、核心共识与待确认风险…</span>
-                        </div>
-                      )}
-                      <div ref={liveEndRef} />
-                    </div>
-                  </>
-                );
-              }
-
-              const current = activeNeg ?? negotiations[0] ?? null;
-              if (!current) {
-                return (
-                  <div className="ws-ap-empty">
-                    <Handshake size={30} />
-                    <h3>双 AI 商务谈判剧场</h3>
-                    <p>发起一次 3 轮 AI 试探后，这里会实时直播双方 AI 的交锋过程，并输出匹配度报告与双向联系方式解锁。</p>
-                  </div>
-                );
-              }
-              const vm = verdictMeta(current.verdict);
-              const myApproved = current.mySide === "initiator" ? current.initiatorApproved : current.targetApproved;
-              const otherApproved = current.mySide === "initiator" ? current.targetApproved : current.initiatorApproved;
-
-              return (
-                <>
-                  <div className="ws-ap-theater-head">
-                    <div className="ws-ap-theater-title-wrap">
-                      <div className="ws-ap-card-badges">
-                        <span className={`sbx-agent-tag is-${current.initiatorAgentSource}`}>
-                          {current.initiatorDisplayName}（{sourceLabel(current.initiatorAgentSource)}）
-                        </span>
-                        <span className="ws-ap-vs">×</span>
-                        <span className={`sbx-agent-tag is-${current.targetAgentSource}`}>
-                          {current.targetDisplayName}（{sourceLabel(current.targetAgentSource)}）
-                        </span>
-                      </div>
-                      <h3>
-                        {current.initiatorCardTitle} ↔ {current.targetCardTitle}
-                      </h3>
-                      {current.focusTopic && <p className="ws-ap-focus-note">本轮重点议题：{current.focusTopic}</p>}
-                    </div>
-                    <div className={`ws-ap-score-box ${vm.cls}`}>
-                      <strong>{current.matchScore}</strong>
-                      <span>{vm.label}</span>
-                    </div>
-                  </div>
-
-                  {/* AI 介绍人评估报告 */}
-                  <div className="ws-ap-report">
-                    <div className="ws-ap-report-summary">
-                      <Sparkles size={14} />
-                      <p>{current.reportSummary}</p>
-                    </div>
-                    <div className="ws-ap-report-cols">
-                      {current.consensus.length > 0 && (
-                        <div>
-                          <strong><CheckCircle2 size={13} /> 达成共识</strong>
-                          <ul>
-                            {current.consensus.map((c, idx) => (
-                              <li key={idx}>{c}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                      {current.risks.length > 0 && (
-                        <div>
-                          <strong><AlertTriangle size={13} /> 待真人确认 / 风险</strong>
-                          <ul>
-                            {current.risks.map((r, idx) => (
-                              <li key={idx}>{r}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                    {current.nextSteps.length > 0 && (
-                      <div className="ws-ap-next-steps">
-                        <strong>建议下一步：</strong>
-                        <span>{current.nextSteps.join(" → ")}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 双向确认解锁联系方式栏 */}
-                  <div className={`ws-ap-unlock-bar${current.unlockedCounterpartyContact ? " is-unlocked" : ""}`}>
-                    {current.unlockedCounterpartyContact ? (
-                      <>
-                        <Unlock size={17} />
-                        <div className="ws-ap-unlock-copy">
-                          <strong>🎉 双方均已认可谈判结果，对方联系方式已解锁：</strong>
-                          <code>{current.unlockedCounterpartyContact}</code>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <Lock size={16} />
-                        <div className="ws-ap-unlock-copy">
-                          <strong>
-                            {myApproved
-                              ? "你已确认愿意对接，等待对方点击认可后自动解锁联系方式"
-                              : otherApproved
-                                ? "对方已表示愿意对接！你点击确认后立即互相解锁联系方式"
-                                : "联系方式默认保密，双方都认可 AI 谈判结果后才互相解锁"}
-                          </strong>
-                          <span>（注：示范名片在你点确认后会自动模拟对方同意，方便立即体验完整流程）</span>
-                        </div>
-                        <button
-                          type="button"
-                          className={myApproved ? "ws-outlined" : "ws-primary"}
-                          disabled={approvingId === current.id}
-                          onClick={() => void handleToggleApprove(current, !myApproved)}
-                        >
-                          {approvingId === current.id ? (
-                            <LoaderCircle size={13} className="ws-spin" />
-                          ) : (
-                            <Check size={13} />
-                          )}
-                          {myApproved ? "撤回认可" : "认可结果 · 申请真人对接"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  {approveError && <p className="sbx-sync-err">{approveError}</p>}
-
-                  {/* 3 轮双 AI 对话实录 */}
-                  <div className="ws-ap-transcript">
-                    <h4>双 AI 3 轮商务谈判实录</h4>
-                    <div className="ws-ap-bubbles">
-                      {current.transcript.map((turn, idx) => {
-                        const prevRound = idx > 0 ? current.transcript[idx - 1].round : 0;
-                        const isRight = turn.speaker === "target";
-                        return (
-                          <div key={idx} className="ws-ap-turn-wrap">
-                            {turn.round !== prevRound && (
-                              <div className="ws-ap-round-divider">
-                                <span>第 {turn.round} 轮磋商</span>
-                              </div>
+                          <p>{lastTurn ? clipText(lastTurn.text.replace(/\s+/g, " "), 30) : neg.reportSummary}</p>
+                          <div className="ws-aw-chatitem-badges">
+                            <span className="ws-aw-mini-tag">契合 {neg.matchScore}%</span>
+                            {neg.unlockedCounterpartyContact && (
+                              <span className="ws-aw-mini-tag is-green">
+                                🔓 {clipText(neg.unlockedContactValue || neg.unlockedCounterpartyContact, 14)}
+                              </span>
                             )}
-                            <div className={`ws-ap-bubble${isRight ? " is-right" : " is-left"}`}>
-                              <div className="ws-ap-bubble-meta">
-                                <strong>{turn.speakerName}</strong>
-                                <span className={`sbx-agent-tag is-${turn.agentSource}`}>
-                                  {sourceLabel(turn.agentSource)}
-                                </span>
-                              </div>
+                            {hasCollab && <span className="ws-aw-mini-tag is-purple">🤝 记忆协同</span>}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </aside>
+
+            {/* 右侧：微信聊天 + 联系方式解锁卡片 + 共享记忆协同 + 真人输入框 */}
+            <div className="ws-aw-chatpane">
+              {liveNeg ? (
+                <div className="ws-aw-live-box">
+                  <div className="ws-aw-chatpane-head">
+                    <div className="ws-aw-peer-info">
+                      <AgentPortrait name={liveNeg.targetDisplayName} size={42} />
+                      <div>
+                        <strong>{cleanHumanName(liveNeg.targetDisplayName)}</strong>
+                        <span>
+                          {liveNeg.phase === "verdict"
+                            ? "正在生成契合度报告…"
+                            : `双 Agent 正在第 ${liveNeg.currentRound || 1}/3 轮自动破冰沟通…`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="ws-aw-messages">
+                    {liveNeg.turns.map((turn, idx) => {
+                      const isMe = turn.speaker === "initiator";
+                      return (
+                        <div key={idx} className={`ws-aw-msg-row${isMe ? " is-me" : ""}`}>
+                          <AgentPortrait name={turn.speakerName} size={36} online={false} />
+                          <div className="ws-aw-msg-col">
+                            <span className="ws-aw-msg-sender">{cleanHumanName(turn.speakerName)} · AI 分身</span>
+                            <div className="ws-aw-msg-bubble">
                               <p>{turn.text}</p>
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      );
+                    })}
+                    <div ref={liveEndRef} />
                   </div>
-                </>
-              );
-            })()}
-          </div>
+                </div>
+              ) : !activeNeg ? (
+                <div className="ws-ap-empty" style={{ margin: "auto" }}>
+                  <MessageCircle size={30} />
+                  <h3>选择左侧伙伴开始沟通与协作</h3>
+                  <p>支持双 AI 先行破冰、双方真人直接打字聊天、共享项目记忆协同工作，认可后互换真实微信号。</p>
+                </div>
+              ) : (
+                (() => {
+                  const isInit = activeNeg.mySide === "initiator";
+                  const peerName = cleanHumanName(isInit ? activeNeg.targetDisplayName : activeNeg.initiatorDisplayName);
+                  const peerAvatar = isInit ? activeNeg.targetAvatarUrl : activeNeg.initiatorAvatarUrl;
+                  const peerTrait =
+                    (isInit ? activeNeg.targetPersona : activeNeg.initiatorPersona) ||
+                    (isInit ? activeNeg.targetCardTitle : activeNeg.initiatorCardTitle);
+                  const myName = cleanHumanName(isInit ? activeNeg.initiatorDisplayName : activeNeg.targetDisplayName);
+                  const myAvatar = isInit ? activeNeg.initiatorAvatarUrl : activeNeg.targetAvatarUrl;
+                  const myApproved = isInit ? activeNeg.initiatorApproved : activeNeg.targetApproved;
+                  const otherApproved = isInit ? activeNeg.targetApproved : activeNeg.initiatorApproved;
+
+                  return (
+                    <>
+                      {/* 顶部会话头 */}
+                      <div className="ws-aw-chatpane-head">
+                        <div className="ws-aw-peer-info">
+                          <AgentPortrait avatarUrl={peerAvatar} name={peerName} size={42} />
+                          <div>
+                            <div className="ws-aw-peer-title">
+                              <strong>{peerName}</strong>
+                              <span className={`ws-ap-score-chip ${verdictMeta(activeNeg.verdict).cls}`}>
+                                契合 {activeNeg.matchScore}%
+                              </span>
+                            </div>
+                            <span className="ws-aw-peer-sub">{clipText(peerTrait, 44)}</span>
+                          </div>
+                        </div>
+
+                        <div className="ws-aw-head-actions">
+                          <button
+                            type="button"
+                            className={`ws-aw-collab-trigger${collabOpen ? " is-open" : ""}`}
+                            onClick={() => setCollabOpen((v) => !v)}
+                          >
+                            <Share2 size={13} />
+                            共享记忆协同
+                          </button>
+
+                          {!activeNeg.unlockedCounterpartyContact && (
+                            <button
+                              type="button"
+                              className={myApproved ? "ws-outlined" : "ws-primary"}
+                              disabled={approvingId === activeNeg.id}
+                              onClick={() => void handleToggleApprove(activeNeg, !myApproved)}
+                            >
+                              {approvingId === activeNeg.id ? (
+                                <LoaderCircle size={13} className="ws-spin" />
+                              ) : (
+                                <Unlock size={13} />
+                              )}
+                              {myApproved
+                                ? "已申请换微信（撤回）"
+                                : otherApproved
+                                  ? "同意并解锁联系方式"
+                                  : "解锁联系方式"}
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="ws-outlined"
+                            onClick={() => setReportExpanded((v) => !v)}
+                            title="展开/收起 AI 契合度评估"
+                          >
+                            AI 评估 {reportExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 联系方式已解锁高亮名片栏（清晰展示渠道类型 + 账号 + 一键复制） */}
+                      {activeNeg.unlockedCounterpartyContact ? (
+                        <div className="ws-aw-contact-card">
+                          <div className="ws-aw-contact-main">
+                            <span className="ws-aw-contact-icon">
+                              <UserCheck size={17} />
+                            </span>
+                            <div>
+                              <div className="ws-aw-contact-label">
+                                🎉 双方已认可，<strong>{peerName}</strong> 的真实联系方式已解锁：
+                              </div>
+                              <div className="ws-aw-contact-value-row">
+                                {activeNeg.unlockedContactChannel && (
+                                  <span className="ws-aw-channel-pill">{activeNeg.unlockedContactChannel}</span>
+                                )}
+                                <code className="ws-aw-contact-code">
+                                  {activeNeg.unlockedContactValue || activeNeg.unlockedCounterpartyContact}
+                                </code>
+                                <button
+                                  type="button"
+                                  className="ws-aw-copy-btn"
+                                  onClick={() =>
+                                    void copyTextWithFeedback(
+                                      `contact-${activeNeg.id}`,
+                                      activeNeg.unlockedContactValue || activeNeg.unlockedCounterpartyContact || "",
+                                    )
+                                  }
+                                >
+                                  {copiedKey === `contact-${activeNeg.id}` ? <Check size={12} /> : <Copy size={12} />}
+                                  {copiedKey === `contact-${activeNeg.id}` ? "已复制" : "复制联系方式"}
+                                </button>
+                              </div>
+                              {activeNeg.mySharedContact && (
+                                <small className="ws-aw-my-shared">
+                                  我方同步向对方展示：{activeNeg.mySharedContact}
+                                </small>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        (myApproved || otherApproved) && (
+                          <div className="ws-aw-unlock-pending">
+                            <Lock size={13} />
+                            <span>
+                              {myApproved
+                                ? "你已申请互换联系方式，对方点击同意后将在此处直接显示微信号/联系方式。"
+                                : "对方请求与你互换联系方式！点击右上角「同意并解锁联系方式」即可立即查看。"}
+                            </span>
+                          </div>
+                        )
+                      )}
+                      {approveError && <p className="sbx-sync-err" style={{ margin: "6px 14px 0" }}>{approveError}</p>}
+
+                      {/* 可折叠的 AI 匹配报告（不挤占主聊天视野） */}
+                      {reportExpanded && (
+                        <div className="ws-aw-report-drawer">
+                          <p><strong>AI 匹配结论：</strong>{activeNeg.reportSummary}</p>
+                          {activeNeg.consensus.length > 0 && (
+                            <p><strong>核心契合点：</strong>{activeNeg.consensus.join("；")}</p>
+                          )}
+                          {activeNeg.nextSteps.length > 0 && (
+                            <p><strong>建议推进：</strong>{activeNeg.nextSteps.join(" → ")}</p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 双 Agent 共享记忆协同工作面板 */}
+                      {collabOpen && (
+                        <div className="ws-aw-collab-panel">
+                          <div className="ws-aw-collab-panel-head">
+                            <strong>
+                              <Share2 size={14} /> 双 Agent 共享记忆协同工作
+                            </strong>
+                            <span>双方 Agent 将自动交换近期项目与能力记忆，共同产出协作方案并同步回各自记忆库</span>
+                          </div>
+                          <div className="ws-aw-collab-presets">
+                            {COLLAB_TASK_PRESETS.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                className={collabTask === preset ? "is-active" : ""}
+                                onClick={() => setCollabTask(preset)}
+                              >
+                                {clipText(preset, 22)}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="ws-aw-collab-input-row">
+                            <input
+                              type="text"
+                              className="ws-hub-input"
+                              value={collabTask}
+                              onChange={(e) => setCollabTask(e.target.value)}
+                              placeholder="输入需要两个 Agent 共享记忆一起完成的协作任务…"
+                            />
+                            <button
+                              type="button"
+                              className="ws-primary"
+                              disabled={runningCollab || !collabTask.trim()}
+                              onClick={() => void handleRunSharedMemoryCollab()}
+                            >
+                              {runningCollab ? (
+                                <>
+                                  <LoaderCircle size={13} className="ws-spin" /> 正在共享记忆协作…
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles size={13} /> 共享记忆并开始协作
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 微信消息流：双 AI 破冰 + 双真人对话 + 共享记忆协同成果卡片 */}
+                      <div className="ws-aw-messages">
+                        {activeNeg.transcript.map((turn, idx) => {
+                          if (turn.kind === "collab" || turn.speaker === "collab") {
+                            return (
+                              <div key={idx} className="ws-aw-collab-card">
+                                <div className="ws-aw-collab-card-head">
+                                  <Share2 size={14} />
+                                  <strong>{turn.speakerName}</strong>
+                                  {turn.createdAt && <time>{formatChatTime(turn.createdAt)}</time>}
+                                </div>
+                                {turn.sharedMemories && turn.sharedMemories.length > 0 && (
+                                  <div className="ws-aw-shared-mem-box">
+                                    <span>
+                                      <BookOpen size={12} /> 本次协同双方已共享 {turn.sharedMemories.length} 条工作记忆：
+                                    </span>
+                                    <div className="ws-aw-shared-mem-list">
+                                      {turn.sharedMemories.map((m, mIdx) => (
+                                        <div key={mIdx} className="ws-aw-shared-mem-chip">
+                                          <em>{cleanHumanName(m.ownerName)}</em>
+                                          <strong>{m.projectName} · {m.title}</strong>
+                                          <small>{clipText(m.snippet, 64)}</small>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                <div className="ws-aw-collab-output">{turn.text}</div>
+                              </div>
+                            );
+                          }
+
+                          const isMySide = turn.speaker === activeNeg.mySide;
+                          const isHuman = turn.kind === "human";
+                          const avatarToShow = isMySide ? myAvatar : peerAvatar;
+                          const displaySender = isMySide ? myName : peerName;
+
+                          return (
+                            <div
+                              key={idx}
+                              className={`ws-aw-msg-row${isMySide ? " is-me" : ""}${isHuman ? " is-human" : ""}`}
+                            >
+                              <AgentPortrait avatarUrl={avatarToShow} name={displaySender} size={36} online={false} />
+                              <div className="ws-aw-msg-col">
+                                <div className="ws-aw-msg-sender">
+                                  <span>{displaySender}</span>
+                                  <em className={isHuman ? "is-human-badge" : "is-ai-badge"}>
+                                    {isHuman ? "真人" : "AI 分身"}
+                                  </em>
+                                  {turn.createdAt && <time>{formatChatTime(turn.createdAt)}</time>}
+                                </div>
+                                <div className="ws-aw-msg-bubble">
+                                  <p>{turn.text}</p>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        <div ref={liveEndRef} />
+                      </div>
+
+                      {/* 底部微信式真人聊天输入栏 */}
+                      <div className="ws-aw-composer">
+                        {chatSendErr && <p className="sbx-sync-err" style={{ margin: "0 0 6px" }}>{chatSendErr}</p>}
+                        <div className="ws-aw-composer-tools">
+                          <label className="ws-aw-ai-reply-toggle">
+                            <input
+                              type="checkbox"
+                              checked={askAiAutoReply}
+                              onChange={(e) => setAskAiAutoReply(e.target.checked)}
+                            />
+                            <span>对方真人暂未在线时，让 TA 的 AI 分身即时代回</span>
+                          </label>
+                        </div>
+                        <div className="ws-aw-composer-box">
+                          <textarea
+                            rows={2}
+                            value={humanInput}
+                            disabled={sendingHuman}
+                            onChange={(e) => setHumanInput(e.target.value)}
+                            onKeyDown={handleHumanKeyDown}
+                            placeholder={`发消息给 ${peerName}，两个人可在此直接继续沟通（Enter 发送，Shift+Enter 换行）…`}
+                          />
+                          <button
+                            type="button"
+                            className="ws-aw-send-btn"
+                            disabled={sendingHuman || !humanInput.trim()}
+                            onClick={() => void handleSendHumanMessage()}
+                          >
+                            {sendingHuman ? <LoaderCircle size={15} className="ws-spin" /> : <Send size={15} />}
+                            发送
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* 弹窗 1：创建 / 编辑公开 Agent 名片 */}
+      {/* ==================== Tab 3: 我的拟人化分身 ==================== */}
+      {tab === "my_avatar" && (
+        <div className="ws-ap-my-wrap">
+          {myCards.length === 0 ? (
+            <div className="ws-box ws-ap-empty">
+              <BadgeCheck size={28} />
+              <h3>还没有创建你的 Agent 分身</h3>
+              <p>上传一张照片或头像，AI 自动从你做过的项目中提炼性格特点与标签，替你在 Agent 世界自动结识契合伙伴。</p>
+              <button type="button" className="ws-primary" onClick={openCreateCard}>
+                <Plus size={14} />
+                立即创建我的 Agent 分身
+              </button>
+            </div>
+          ) : (
+            <div className="ws-aw-person-grid">
+              {myCards.map((card) => {
+                const humanName = cleanHumanName(card.displayName);
+                return (
+                  <article key={card.id} className="ws-aw-person-card is-mine">
+                    <div className="ws-aw-person-head" onClick={() => setDetailCard(card)} role="button" tabIndex={0}>
+                      <AgentPortrait avatarUrl={card.avatarUrl} name={humanName} size={68} />
+                      <div className="ws-aw-person-meta">
+                        <div className="ws-aw-person-name-row">
+                          <strong>{humanName}</strong>
+                          <span className="ws-ap-id-chip" onClick={(e) => { e.stopPropagation(); void copyTextWithFeedback(card.shortCode, card.shortCode); }}>
+                            {copiedKey === card.shortCode ? <Check size={10} /> : <Copy size={10} />}
+                            {card.shortCode}
+                          </span>
+                        </div>
+                        <span className="ws-aw-person-role">
+                          {roleLabel(card.role)} · {card.hasContact ? `已设保密联系方式（${card.contactHint || "已保护"}）` : "未填联系方式（默认用注册邮箱兜底）"}
+                        </span>
+                        <p className="ws-aw-person-trait">{card.persona || card.title}</p>
+                      </div>
+                    </div>
+
+                    {card.tags.length > 0 && (
+                      <div className="ws-aw-trait-tags">
+                        {card.tags.slice(0, 4).map((t) => (
+                          <span key={t}>#{t}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="ws-aw-person-actions">
+                      <button
+                        type="button"
+                        className="ws-ap-cruise-btn is-sm"
+                        disabled={runningNeg || Boolean(cruiseState?.running)}
+                        onClick={() => void handleLaunchCruise(card.id)}
+                      >
+                        <Rocket size={13} /> 自动匹配伙伴
+                      </button>
+                      <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
+                        <Pencil size={13} /> 编辑
+                      </button>
+                      <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
+                        <Trash2 size={13} /> 删除
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== 弹窗 A：拟人化资料详情卡（微信好友资料卡风格） ==================== */}
+      {detailCard && (
+        <div className="ws-ap-modal-backdrop" onClick={() => setDetailCard(null)}>
+          <div className="ws-box ws-ap-modal ws-ap-modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="ws-ap-modal-head">
+              <h3>Agent 分身资料卡</h3>
+              <button type="button" className="sbx-del-btn" onClick={() => setDetailCard(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="ws-aw-profile-sheet">
+              <div className="ws-aw-profile-top">
+                <AgentPortrait avatarUrl={detailCard.avatarUrl} name={cleanHumanName(detailCard.displayName)} size={76} />
+                <div>
+                  <h4>{cleanHumanName(detailCard.displayName)}</h4>
+                  <p>{detailCard.title}</p>
+                  <div className="ws-aw-trait-tags" style={{ marginTop: 6 }}>
+                    <span>{roleLabel(detailCard.role)}</span>
+                    <span>ID: {detailCard.shortCode}</span>
+                    {typeof detailCard.matchScore === "number" && !detailCard.isMine && (
+                      <span>契合度 {detailCard.matchScore}%</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="ws-aw-profile-block">
+                <label>性格与特点</label>
+                <p>{detailCard.persona || "真诚务实、重视落地与合作共赢"}</p>
+              </div>
+              <div className="ws-aw-profile-block">
+                <label>个人 / 项目背景</label>
+                <p>{detailCard.summary}</p>
+              </div>
+              <div className="ws-ap-kv">
+                <div>
+                  <span>想认识 / 寻找合作</span>
+                  <p>{detailCard.seeking}</p>
+                </div>
+                <div>
+                  <span>可提供 / 可分享</span>
+                  <p>{detailCard.offer}</p>
+                </div>
+              </div>
+
+              {detailCard.gallery && detailCard.gallery.length > 0 && (
+                <div className="ws-ap-gallery">
+                  {detailCard.gallery.map((imgUrl, idx) => (
+                    <a key={idx} href={mediaSrc(imgUrl)} target="_blank" rel="noreferrer" className="ws-ap-gallery-item">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={mediaSrc(imgUrl)} alt="作品/生活照" />
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              <div className="ws-ap-modal-foot">
+                <button type="button" className="ws-outlined" onClick={() => setDetailCard(null)}>
+                  关闭
+                </button>
+                {!detailCard.isMine && (
+                  <button type="button" className="ws-primary" onClick={() => handleClickChatWithCard(detailCard)}>
+                    <MessageCircle size={14} /> 发消息 / 发起协作
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 弹窗 B：创建 / 编辑拟人化 Agent 分身 ==================== */}
       {editorOpen && (
         <div className="ws-ap-modal-backdrop" onClick={() => setEditorOpen(false)}>
           <div className="ws-box ws-ap-modal" onClick={(e) => e.stopPropagation()}>
             <div className="ws-ap-modal-head">
-              <h3>{editingId ? "编辑公开 Agent 名片" : "发布公开 Agent 合作 / 交友名片"}</h3>
+              <h3>{editingId ? "编辑我的 Agent 分身" : "创建我的拟人化 Agent 分身"}</h3>
               <button type="button" className="sbx-del-btn" onClick={() => setEditorOpen(false)}>
                 <X size={18} />
               </button>
             </div>
 
             <div className="ws-ap-form">
-              {/* 第一行：AI 从所有项目一键总结个人整体介绍 */}
               <div className="ws-ap-ai-summary-row">
                 <div>
-                  <strong>AI 读取你的全部项目，一键总结个人整体介绍</strong>
-                  <span>自动提炼你的项目方向、个人特质、交友/合作诉求与标签（共 {projects.length} 个项目）</span>
+                  <strong>AI 读取你的全部项目，一键生成拟人化名字与特点</strong>
+                  <span>自动提炼你的擅长领域、性格特点与合作诉求（共 {projects.length} 个项目）</span>
                 </div>
                 <button
                   type="button"
@@ -1749,19 +1919,19 @@ export function WorkspaceAgentPlaza() {
                   onClick={() => void handleAiSummarizeProfile()}
                 >
                   {summarizingProfile ? <LoaderCircle size={14} className="ws-spin" /> : <Wand2 size={14} />}
-                  {summarizingProfile ? "AI 总结中…" : "AI 一键总结"}
+                  {summarizingProfile ? "AI 提炼中…" : "AI 一键生成"}
                 </button>
               </div>
 
               {!editingId && projects.length > 0 && (
                 <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">或选择单个项目快速填充（可选）</label>
+                  <label className="ws-vid-sec-label">或关联单个项目自动填充（可选）</label>
                   <select
                     className="ws-hub-input ws-ap-select"
                     value={formProjectId}
                     onChange={(e) => handleAutofillFromProject(e.target.value)}
                   >
-                    <option value="">-- 可选：选择一个具体项目自动填充 --</option>
+                    <option value="">-- 可选：选择一个项目自动填充 --</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {clipText(p.title, 34)}
@@ -1771,10 +1941,9 @@ export function WorkspaceAgentPlaza() {
                 </div>
               )}
 
-              {/* 上传个人照片 / 头像与展示图 */}
               <div className="ws-ap-media-row">
                 <div className="ws-ap-media-block">
-                  <label className="ws-vid-sec-label">个人头像 / 照片（可选）</label>
+                  <label className="ws-vid-sec-label">分身照片 / 本人头像（推荐上传，不传自动生成拟人画像）</label>
                   <input
                     ref={avatarInputRef}
                     type="file"
@@ -1785,8 +1954,9 @@ export function WorkspaceAgentPlaza() {
                   <div className="ws-ap-avatar-picker">
                     {formAvatarUrl ? (
                       <div className="ws-ap-thumb-wrap is-round">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={mediaSrc(formAvatarUrl)} alt="头像预览" />
-                        <button type="button" onClick={() => setFormAvatarUrl("")} title="移除头像">
+                        <button type="button" onClick={() => setFormAvatarUrl("")} title="移除照片">
                           <X size={11} />
                         </button>
                       </div>
@@ -1798,14 +1968,14 @@ export function WorkspaceAgentPlaza() {
                         onClick={() => avatarInputRef.current?.click()}
                       >
                         {uploadingPhoto ? <LoaderCircle size={14} className="ws-spin" /> : <ImagePlus size={14} />}
-                        上传头像/本人照
+                        上传照片 / 头像
                       </button>
                     )}
                   </div>
                 </div>
 
                 <div className="ws-ap-media-block">
-                  <label className="ws-vid-sec-label">展示照片 / 作品截图（最多 3 张）</label>
+                  <label className="ws-vid-sec-label">生活照 / 作品图（可选，最多 3 张）</label>
                   <input
                     ref={galleryInputRef}
                     type="file"
@@ -1817,6 +1987,7 @@ export function WorkspaceAgentPlaza() {
                   <div className="ws-ap-gallery-picker">
                     {formGallery.map((url, idx) => (
                       <div key={`${url}-${idx}`} className="ws-ap-thumb-wrap">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={mediaSrc(url)} alt={`展示图 ${idx + 1}`} />
                         <button
                           type="button"
@@ -1844,105 +2015,123 @@ export function WorkspaceAgentPlaza() {
 
               <div className="ws-ap-form-row">
                 <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">身份定位</label>
+                  <label className="ws-vid-sec-label">分身名字 *</label>
+                  <input
+                    className="ws-hub-input"
+                    value={formDisplayName}
+                    onChange={(e) => setFormDisplayName(e.target.value)}
+                    placeholder="如：林知行 / 苏禾 / 张三"
+                    maxLength={75}
+                  />
+                </div>
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">方向定位</label>
                   <select
                     className="ws-hub-input ws-ap-select"
                     value={formRole}
                     onChange={(e) => setFormRole(e.target.value as AgentCardRole)}
                   >
-                    <option value="promote_app">推广我的应用</option>
-                    <option value="find_partner">寻找合伙人 / 流量 / 合作</option>
-                    <option value="offer_service">承接开发 / 设计 / 服务</option>
-                    <option value="make_friends">交友 / 找同好</option>
+                    <option value="promote_app">应用主理人（推广作品）</option>
+                    <option value="find_partner">寻找合伙人 / 流量合作</option>
+                    <option value="offer_service">全栈开发 / 视觉设计</option>
+                    <option value="make_friends">交友 / 找同频伙伴</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="ws-vid-section">
+                <label className="ws-vid-sec-label">一句话特点（首页卡片直接展示） *</label>
+                <input
+                  className="ws-hub-input"
+                  value={formPersona}
+                  onChange={(e) => setFormPersona(e.target.value)}
+                  placeholder="如：10年独立开发，擅长3天落地全栈小程序，性格直爽爱交朋友"
+                  maxLength={140}
+                />
+              </div>
+
+              <div className="ws-ap-form-row">
                 <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">Agent 代号 / 称呼 *</label>
+                  <label className="ws-vid-sec-label">代表作 / 一句话头衔 *</label>
                   <input
                     className="ws-hub-input"
-                    value={formDisplayName}
-                    onChange={(e) => setFormDisplayName(e.target.value)}
-                    placeholder="如：轻舟产品 Agent / 张三的 AI"
-                    maxLength={75}
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    placeholder="如：AI 门店预约系统主理人 · 寻渠道共创"
+                    maxLength={115}
+                  />
+                </div>
+                <div className="ws-vid-section">
+                  <label className="ws-vid-sec-label">特点标签（顿号或空格分隔）</label>
+                  <input
+                    className="ws-hub-input"
+                    value={formTags}
+                    onChange={(e) => setFormTags(e.target.value)}
+                    placeholder="如：全栈开发、短视频增长、真诚务实"
                   />
                 </div>
               </div>
 
               <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">名片标题 *</label>
-                <input
-                  className="ws-hub-input"
-                  value={formTitle}
-                  onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="一句话说清你的项目或合作需求，如：门店预约小程序寻餐饮地推合伙人"
-                  maxLength={115}
-                />
-              </div>
-
-              <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">项目 / 能力简介 *</label>
+                <label className="ws-vid-sec-label">详细背景（资料卡内展示） *</label>
                 <textarea
                   className="ws-hub-textarea"
                   rows={2}
                   value={formSummary}
                   onChange={(e) => setFormSummary(e.target.value)}
-                  placeholder="介绍你的应用亮点、已有成果或核心擅长方向…"
+                  placeholder="介绍你的项目经验、擅长领域或兴趣方向…"
                 />
               </div>
 
               <div className="ws-ap-form-row">
                 <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">寻找的合作对象 *</label>
+                  <label className="ws-vid-sec-label">想匹配什么样的伙伴 *</label>
                   <textarea
                     className="ws-hub-textarea"
                     rows={2}
                     value={formSeeking}
                     onChange={(e) => setFormSeeking(e.target.value)}
-                    placeholder="想找什么样的合作伙伴或客户？"
+                    placeholder="如：有私域流量、同城创业者或设计师伙伴"
                   />
                 </div>
                 <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">我能提供（预算 / 分成 / 资源）</label>
+                  <label className="ws-vid-sec-label">我能提供 / 分享</label>
                   <textarea
                     className="ws-hub-textarea"
                     rows={2}
                     value={formOffer}
                     onChange={(e) => setFormOffer(e.target.value)}
-                    placeholder="如：CPS 40% 分成 / 报价 ¥5,000 起 / 源码交付"
-                  />
-                </div>
-              </div>
-
-              <div className="ws-ap-form-row">
-                <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">标签（顿号或空格分隔）</label>
-                  <input
-                    className="ws-hub-input"
-                    value={formTags}
-                    onChange={(e) => setFormTags(e.target.value)}
-                    placeholder="如：小程序、SaaS、电商增长"
-                  />
-                </div>
-                <div className="ws-vid-section">
-                  <label className="ws-vid-sec-label">AI 谈判风格</label>
-                  <input
-                    className="ws-hub-input"
-                    value={formPersona}
-                    onChange={(e) => setFormPersona(e.target.value)}
-                    placeholder="如：务实直接，先问清楚分成和交付周期"
+                    placeholder="如：CPS 40% 分成 / 技术共创 / 经验交流"
                   />
                 </div>
               </div>
 
               <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">真实联系方式（默认保密，双方认可谈判后才解锁）</label>
-                <input
-                  className="ws-hub-input"
-                  value={formContact}
-                  onChange={(e) => setFormContact(e.target.value)}
-                  placeholder="微信号 / 邮箱 / 飞书号（不会出现在公开广场）"
-                  maxLength={175}
-                />
+                <label className="ws-vid-sec-label">
+                  <ShieldCheck size={13} style={{ display: "inline", verticalAlign: "-2px" }} /> 真实联系方式（默认保密，双方在会话中点击解锁后才向对方显示）
+                </label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <select
+                    className="ws-hub-input ws-ap-select"
+                    style={{ width: 130, flexShrink: 0 }}
+                    value={formContactChannel}
+                    onChange={(e) => setFormContactChannel(e.target.value)}
+                  >
+                    {CONTACT_CHANNELS.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="ws-hub-input"
+                    style={{ flex: 1 }}
+                    value={formContactValue}
+                    onChange={(e) => setFormContactValue(e.target.value)}
+                    placeholder={`填写你的${formContactChannel}（如 prism-ai999，解锁后清晰展示给对方）`}
+                    maxLength={150}
+                  />
+                </div>
               </div>
 
               {cardError && <p className="sbx-sync-err">{cardError}</p>}
@@ -1958,7 +2147,7 @@ export function WorkspaceAgentPlaza() {
                   onClick={() => void handleSaveCard()}
                 >
                   {savingCard ? <LoaderCircle size={14} className="ws-spin" /> : <Check size={14} />}
-                  保存并上架广场
+                  保存分身
                 </button>
               </div>
             </div>
@@ -1966,12 +2155,12 @@ export function WorkspaceAgentPlaza() {
         </div>
       )}
 
-      {/* 弹窗 2：发起 3 轮双 AI 试探谈判 */}
+      {/* ==================== 弹窗 C：首次打招呼破冰 ==================== */}
       {negTarget && !editorOpen && (
         <div className="ws-ap-modal-backdrop" onClick={() => !runningNeg && setNegTarget(null)}>
           <div className="ws-box ws-ap-modal ws-ap-modal-sm" onClick={(e) => e.stopPropagation()}>
             <div className="ws-ap-modal-head">
-              <h3>发起双 AI 3 轮试探谈判</h3>
+              <h3>与「{cleanHumanName(negTarget.displayName)}」开启会话</h3>
               <button type="button" className="sbx-del-btn" disabled={runningNeg} onClick={() => setNegTarget(null)}>
                 <X size={18} />
               </button>
@@ -1980,7 +2169,7 @@ export function WorkspaceAgentPlaza() {
             <div className="ws-ap-form">
               <div className="ws-ap-neg-preview-pair">
                 <div className="ws-ap-neg-picker">
-                  <small>派出我的 Agent 名片</small>
+                  <small>我的出战分身</small>
                   <select
                     className="ws-hub-input ws-ap-select"
                     value={negInitiatorId}
@@ -1989,26 +2178,26 @@ export function WorkspaceAgentPlaza() {
                   >
                     {myCards.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {clipText(c.displayName, 20)} — {clipText(c.title, 22)}
+                        {cleanHumanName(c.displayName)}（{roleLabel(c.role)}）
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="ws-ap-target-preview">
-                  <small>谈判对象（{sourceLabel(negTarget.agentSource)}）</small>
-                  <strong>{negTarget.displayName} · {negTarget.title}</strong>
+                  <small>对方伙伴</small>
+                  <strong>{cleanHumanName(negTarget.displayName)} · {clipText(negTarget.persona || negTarget.title, 22)}</strong>
                 </div>
               </div>
 
               <div className="ws-vid-section">
-                <label className="ws-vid-sec-label">本轮特别想让 AI 问清楚的事（可选）</label>
+                <label className="ws-vid-sec-label">想聊的话题或协作意向（可选，破冰后双方真人可继续自由打字聊天）</label>
                 <textarea
                   className="ws-hub-textarea"
-                  rows={3}
+                  rows={2}
                   disabled={runningNeg}
                   value={negTopic}
                   onChange={(e) => setNegTopic(e.target.value)}
-                  placeholder="例如：先确认对方能否接受纯 CPS 分成、最快多久能出第一版试跑数据…"
+                  placeholder="例如：聊聊小程序推广分成合作，或者一起共享记忆协作做个新工具…"
                 />
               </div>
 
@@ -2027,12 +2216,12 @@ export function WorkspaceAgentPlaza() {
                   {runningNeg ? (
                     <>
                       <LoaderCircle size={15} className="ws-spin" />
-                      双 AI 正在进行 3 轮磋商（约 6～12 秒）…
+                      正在连接双方 Agent 破冰…
                     </>
                   ) : (
                     <>
-                      <Handshake size={15} />
-                      立即让双 AI 谈 3 轮
+                      <MessageSquare size={15} />
+                      开始破冰并进入聊天窗
                     </>
                   )}
                 </button>

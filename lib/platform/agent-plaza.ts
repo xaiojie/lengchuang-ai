@@ -100,12 +100,23 @@ export interface AgentPlazaCard {
   updatedAt: string;
 }
 
+export interface SharedMemorySnippet {
+  side: "initiator" | "target";
+  ownerName: string;
+  projectName: string;
+  title: string;
+  snippet: string;
+}
+
 export interface NegotiationTurn {
-  round: 1 | 2 | 3;
-  speaker: "initiator" | "target";
+  round: number;
+  speaker: "initiator" | "target" | "collab";
   speakerName: string;
   agentSource: AgentSource;
   text: string;
+  kind?: "ai" | "human" | "collab";
+  createdAt?: string;
+  sharedMemories?: SharedMemorySnippet[];
 }
 
 export type NegotiationStreamEvent =
@@ -150,9 +161,14 @@ export interface AgentNegotiationRecord {
   initiatorCardTitle: string;
   initiatorDisplayName: string;
   initiatorAgentSource: AgentSource;
+  initiatorAvatarUrl?: string | null;
+  initiatorPersona?: string;
   targetCardTitle: string;
   targetDisplayName: string;
   targetAgentSource: AgentSource;
+  targetAvatarUrl?: string | null;
+  targetPersona?: string;
+  targetIsDemo?: boolean;
   initiatedVia: AgentSource;
   focusTopic: string;
   status: "completed" | "failed";
@@ -168,6 +184,9 @@ export interface AgentNegotiationRecord {
   mySide: "initiator" | "target";
   /** Unlocked ONLY when both initiatorApproved && targetApproved are true. */
   unlockedCounterpartyContact: string | null;
+  unlockedContactChannel?: string | null;
+  unlockedContactValue?: string | null;
+  mySharedContact?: string | null;
   modelUsed: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1077,9 +1096,14 @@ ${focusTopic ? `【发起方特别要求本轮重点谈清楚的问题】\n${foc
     initiatorCardTitle: initCard.title,
     initiatorDisplayName: initCard.displayName,
     initiatorAgentSource: initCard.agentSource,
+    initiatorAvatarUrl: initCard.avatarUrl,
+    initiatorPersona: initCard.persona,
     targetCardTitle: targetCard.title,
     targetDisplayName: targetCard.displayName,
     targetAgentSource: targetCard.agentSource,
+    targetAvatarUrl: targetCard.avatarUrl,
+    targetPersona: targetCard.persona,
+    targetIsDemo: targetCard.isDemo,
     initiatedVia,
     focusTopic,
     status: "completed",
@@ -1130,10 +1154,51 @@ interface RawNegotiationRow {
   initDisplayName: string | null;
   initSource: string | null;
   initContact: string | null;
+  initAvatarUrl?: string | null;
+  initPersona?: string | null;
+  initSummary?: string | null;
+  initSeeking?: string | null;
+  initOffer?: string | null;
+  initEmail?: string | null;
+  initIsDemo?: number | boolean | null;
   targetTitle: string | null;
   targetDisplayName: string | null;
   targetSource: string | null;
   targetContact: string | null;
+  targetAvatarUrl?: string | null;
+  targetPersona?: string | null;
+  targetSummary?: string | null;
+  targetSeeking?: string | null;
+  targetOffer?: string | null;
+  targetEmail?: string | null;
+  targetIsDemo?: number | boolean | null;
+}
+
+export function parseStructuredContact(
+  rawHint: string | null | undefined,
+  fallbackEmail?: string | null,
+): { channel: string; value: string; display: string } | null {
+  const raw = (rawHint || "").trim();
+  if (raw) {
+    const prefixed = /^(微信|微信号|WeChat|WX|邮箱|Email|手机|手机号|电话|飞书|企微|企业微信|QQ|Telegram)\s*[:：]\s*(.+)$/i.exec(raw);
+    if (prefixed) {
+      const ch = prefixed[1];
+      const val = prefixed[2].trim();
+      return { channel: ch, value: val, display: `${ch}：${val}` };
+    }
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+      return { channel: "邮箱", value: raw, display: `邮箱：${raw}` };
+    }
+    if (/^\+?86?-?1[3-9]\d{9}$/.test(raw.replace(/\s+/g, ""))) {
+      return { channel: "手机号/微信", value: raw, display: `手机号/微信：${raw}` };
+    }
+    return { channel: "微信号", value: raw, display: `微信号：${raw}` };
+  }
+  const email = (fallbackEmail || "").trim();
+  if (email) {
+    return { channel: "注册邮箱", value: email, display: `邮箱：${email}` };
+  }
+  return null;
 }
 
 function hydrateNegotiation(
@@ -1145,7 +1210,12 @@ function hydrateNegotiation(
   const initiatorApproved = Boolean(row.initiatorApproved);
   const targetApproved = Boolean(row.targetApproved);
   const mutuallyUnlocked = initiatorApproved && targetApproved;
-  const counterpartyContact = isInitiator ? row.targetContact : row.initContact;
+  const counterpartyParsed = isInitiator
+    ? parseStructuredContact(row.targetContact, row.targetEmail)
+    : parseStructuredContact(row.initContact, row.initEmail);
+  const myParsed = isInitiator
+    ? parseStructuredContact(row.initContact, row.initEmail)
+    : parseStructuredContact(row.targetContact, row.targetEmail);
 
   let transcript: NegotiationTurn[] = [];
   try {
@@ -1164,9 +1234,14 @@ function hydrateNegotiation(
     initiatorCardTitle: row.initTitle || "发起方名片",
     initiatorDisplayName: row.initDisplayName || "发起方 Agent",
     initiatorAgentSource: normalizeAgentSource(row.initSource, "lengchuang"),
+    initiatorAvatarUrl: sanitizeMediaUrl(row.initAvatarUrl),
+    initiatorPersona: row.initPersona || "",
     targetCardTitle: row.targetTitle || "目标方名片",
     targetDisplayName: row.targetDisplayName || "目标方 Agent",
     targetAgentSource: normalizeAgentSource(row.targetSource, "lengchuang"),
+    targetAvatarUrl: sanitizeMediaUrl(row.targetAvatarUrl),
+    targetPersona: row.targetPersona || "",
+    targetIsDemo: Boolean(row.targetIsDemo),
     initiatedVia: normalizeAgentSource(row.initiatedVia, "lengchuang"),
     focusTopic: row.focusTopic || "",
     status: row.status === "failed" ? "failed" : "completed",
@@ -1183,12 +1258,40 @@ function hydrateNegotiation(
     initiatorApproved,
     targetApproved,
     mySide,
-    unlockedCounterpartyContact: mutuallyUnlocked ? (counterpartyContact || "对方暂未填写具体联系方式") : null,
+    unlockedCounterpartyContact: mutuallyUnlocked
+      ? (counterpartyParsed?.display || "对方暂未填写联系方式（可在下方对话框直接发消息沟通）")
+      : null,
+    unlockedContactChannel: mutuallyUnlocked ? (counterpartyParsed?.channel || null) : null,
+    unlockedContactValue: mutuallyUnlocked ? (counterpartyParsed?.value || null) : null,
+    mySharedContact: mutuallyUnlocked ? (myParsed?.display || null) : null,
     modelUsed: row.modelUsed || null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
+
+const NEGOTIATION_JOIN_SQL = `SELECT n.id, n.initiator_card_id AS initiatorCardId, n.target_card_id AS targetCardId,
+                n.initiator_owner_id AS initiatorOwnerId, n.initiator_account_id AS initiatorAccountId,
+                n.target_owner_id AS targetOwnerId, n.target_account_id AS targetAccountId,
+                n.initiated_via AS initiatedVia, n.focus_topic AS focusTopic, n.status,
+                n.transcript_json AS transcriptJson, n.match_score AS matchScore, n.verdict,
+                n.report_summary AS reportSummary, n.consensus_json AS consensusJson,
+                n.risks_json AS risksJson, n.next_steps_json AS nextStepsJson,
+                n.initiator_approved AS initiatorApproved, n.target_approved AS targetApproved,
+                n.model_used AS modelUsed, n.created_at AS createdAt, n.updated_at AS updatedAt,
+                ic.title AS initTitle, ic.display_name AS initDisplayName, ic.agent_source AS initSource,
+                ic.contact_hint AS initContact, ic.avatar_url AS initAvatarUrl, ic.persona AS initPersona,
+                ic.summary AS initSummary, ic.seeking AS initSeeking, ic.offer AS initOffer, ic.is_demo AS initIsDemo,
+                ia.email AS initEmail,
+                tc.title AS targetTitle, tc.display_name AS targetDisplayName, tc.agent_source AS targetSource,
+                tc.contact_hint AS targetContact, tc.avatar_url AS targetAvatarUrl, tc.persona AS targetPersona,
+                tc.summary AS targetSummary, tc.seeking AS targetSeeking, tc.offer AS targetOffer, tc.is_demo AS targetIsDemo,
+                ta.email AS targetEmail
+           FROM agent_negotiations n
+           LEFT JOIN agent_plaza_cards ic ON ic.id = n.initiator_card_id
+           LEFT JOIN accounts ia ON ia.id = n.initiator_account_id
+           LEFT JOIN agent_plaza_cards tc ON tc.id = n.target_card_id
+           LEFT JOIN accounts ta ON ta.id = n.target_account_id`;
 
 export async function listUserNegotiations(
   db: PlatformDatabase,
@@ -1198,24 +1301,11 @@ export async function listUserNegotiations(
   try {
     const res = await db
       .prepare(
-        `SELECT n.id, n.initiator_card_id AS initiatorCardId, n.target_card_id AS targetCardId,
-                n.initiator_owner_id AS initiatorOwnerId, n.initiator_account_id AS initiatorAccountId,
-                n.target_owner_id AS targetOwnerId, n.target_account_id AS targetAccountId,
-                n.initiated_via AS initiatedVia, n.focus_topic AS focusTopic, n.status,
-                n.transcript_json AS transcriptJson, n.match_score AS matchScore, n.verdict,
-                n.report_summary AS reportSummary, n.consensus_json AS consensusJson,
-                n.risks_json AS risksJson, n.next_steps_json AS nextStepsJson,
-                n.initiator_approved AS initiatorApproved, n.target_approved AS targetApproved,
-                n.model_used AS modelUsed, n.created_at AS createdAt, n.updated_at AS updatedAt,
-                ic.title AS initTitle, ic.display_name AS initDisplayName, ic.agent_source AS initSource, ic.contact_hint AS initContact,
-                tc.title AS targetTitle, tc.display_name AS targetDisplayName, tc.agent_source AS targetSource, tc.contact_hint AS targetContact
-           FROM agent_negotiations n
-           LEFT JOIN agent_plaza_cards ic ON ic.id = n.initiator_card_id
-           LEFT JOIN agent_plaza_cards tc ON tc.id = n.target_card_id
+        `${NEGOTIATION_JOIN_SQL}
           WHERE n.initiator_owner_id = ?
              OR n.target_owner_id = ?
              OR (? IS NOT NULL AND (n.initiator_account_id = ? OR n.target_account_id = ?))
-          ORDER BY n.created_at DESC
+          ORDER BY n.updated_at DESC, n.created_at DESC
           LIMIT ?`,
       )
       .bind(viewer.ownerId, viewer.ownerId, viewer.accountId, viewer.accountId, viewer.accountId, Math.min(60, Math.max(1, limit)))
@@ -1235,27 +1325,9 @@ export async function setNegotiationApproval(
   approved: boolean,
 ): Promise<AgentNegotiationRecord> {
   const row = await db
-    .prepare(
-      `SELECT n.id, n.initiator_card_id AS initiatorCardId, n.target_card_id AS targetCardId,
-              n.initiator_owner_id AS initiatorOwnerId, n.initiator_account_id AS initiatorAccountId,
-              n.target_owner_id AS targetOwnerId, n.target_account_id AS targetAccountId,
-              n.initiated_via AS initiatedVia, n.focus_topic AS focusTopic, n.status,
-              n.transcript_json AS transcriptJson, n.match_score AS matchScore, n.verdict,
-              n.report_summary AS reportSummary, n.consensus_json AS consensusJson,
-              n.risks_json AS risksJson, n.next_steps_json AS nextStepsJson,
-              n.initiator_approved AS initiatorApproved, n.target_approved AS targetApproved,
-              n.model_used AS modelUsed, n.created_at AS createdAt, n.updated_at AS updatedAt,
-              ic.title AS initTitle, ic.display_name AS initDisplayName, ic.agent_source AS initSource, ic.contact_hint AS initContact,
-              tc.title AS targetTitle, tc.display_name AS targetDisplayName, tc.agent_source AS targetSource, tc.contact_hint AS targetContact,
-              tc.is_demo AS targetIsDemo
-         FROM agent_negotiations n
-         LEFT JOIN agent_plaza_cards ic ON ic.id = n.initiator_card_id
-         LEFT JOIN agent_plaza_cards tc ON tc.id = n.target_card_id
-        WHERE n.id = ?
-        LIMIT 1`,
-    )
+    .prepare(`${NEGOTIATION_JOIN_SQL} WHERE n.id = ? LIMIT 1`)
     .bind(negotiationId)
-    .first<RawNegotiationRow & { targetIsDemo: number | boolean | null }>();
+    .first<RawNegotiationRow>();
 
   if (!row) throw new ApiError(404, "未找到该谈判记录。");
 
@@ -1276,6 +1348,9 @@ export async function setNegotiationApproval(
   }
   if (isTarget) {
     nextTargetApproved = approved;
+    if (approved && Boolean(row.initIsDemo)) {
+      nextInitApproved = true;
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1291,6 +1366,343 @@ export async function setNegotiationApproval(
       ...row,
       initiatorApproved: nextInitApproved,
       targetApproved: nextTargetApproved,
+      updatedAt: nowIso,
+    },
+    viewer,
+  );
+}
+
+/**
+ * Allows real human users on both sides of an Agent negotiation to send live follow-up messages
+ * directly inside the conversation window (with optional AI avatar auto-reply for demo or offline peers).
+ */
+export async function sendNegotiationHumanMessage(
+  db: PlatformDatabase,
+  viewer: { ownerId: string; accountId: string | null },
+  params: {
+    negotiationId: string;
+    message: string;
+    askAgentReply?: boolean;
+  },
+): Promise<AgentNegotiationRecord> {
+  const text = params.message.trim().slice(0, 1500);
+  if (!text) throw new ApiError(400, "请输入要发送的消息内容。");
+
+  const row = await db
+    .prepare(`${NEGOTIATION_JOIN_SQL} WHERE n.id = ? LIMIT 1`)
+    .bind(params.negotiationId)
+    .first<RawNegotiationRow>();
+  if (!row) throw new ApiError(404, "未找到该会话记录。");
+
+  const isInitiator = ownsRecord(viewer, row.initiatorOwnerId, row.initiatorAccountId);
+  const isTarget = ownsRecord(viewer, row.targetOwnerId, row.targetAccountId);
+  if (!isInitiator && !isTarget) {
+    throw new ApiError(403, "无权在此会话发言。");
+  }
+
+  // If viewer owns only target, speaker is target; otherwise initiator
+  const mySide: "initiator" | "target" = isInitiator ? "initiator" : "target";
+  const otherSide: "initiator" | "target" = mySide === "initiator" ? "target" : "initiator";
+  const myName =
+    (mySide === "initiator" ? row.initDisplayName : row.targetDisplayName)?.replace(/\s*·\s*.*Agent$/i, "") || "我";
+  const mySource = normalizeAgentSource(mySide === "initiator" ? row.initSource : row.targetSource, "lengchuang");
+  const otherAgentName = (otherSide === "initiator" ? row.initDisplayName : row.targetDisplayName) || "对方 Agent";
+  const otherSource = normalizeAgentSource(otherSide === "initiator" ? row.initSource : row.targetSource, "lengchuang");
+  const otherIsDemo = Boolean(otherSide === "target" ? row.targetIsDemo : row.initIsDemo);
+
+  let transcript: NegotiationTurn[] = [];
+  try {
+    const parsed = JSON.parse(row.transcriptJson) as unknown;
+    if (Array.isArray(parsed)) transcript = parsed as NegotiationTurn[];
+  } catch {
+    transcript = [];
+  }
+  if (transcript.length > 120) {
+    throw new ApiError(400, "当前会话消息数已达上限，建议互换联系方式深入沟通或开启新会话。");
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextRound = Math.max(4, (transcript[transcript.length - 1]?.round || 3) + 1);
+  transcript.push({
+    round: nextRound,
+    speaker: mySide,
+    speakerName: `${myName}（真人）`,
+    agentSource: mySource,
+    text,
+    kind: "human",
+    createdAt: nowIso,
+  });
+
+  const shouldAgentReply = params.askAgentReply === true || (params.askAgentReply !== false && otherIsDemo);
+  if (shouldAgentReply) {
+    const otherSummary = (otherSide === "target" ? row.targetSummary : row.initSummary) || "";
+    const otherOffer = (otherSide === "target" ? row.targetOffer : row.initOffer) || "";
+    const otherPersona = (otherSide === "target" ? row.targetPersona : row.initPersona) || "真诚务实、友好自然";
+    const recentChat = transcript
+      .slice(-8)
+      .map((t) => `${t.speakerName}：${t.text}`)
+      .join("\n");
+
+    const candidates = await pickNegotiationCandidates(db);
+    let replyText = "";
+    for (const cand of candidates.slice(0, 3)) {
+      try {
+        const res = await streamChatCompletion({
+          provider: cand.provider,
+          model: cand.model,
+          reasoningEffort: "none",
+          maxRetries: 0,
+          signal: AbortSignal.timeout(18_000),
+          messages: [
+            {
+              role: "system",
+              content: `你是「${otherAgentName}」（性格特点：${otherPersona}；简介：${otherSummary}；可提供：${otherOffer}）。对方真人刚刚在 Agent 世界聊天窗口给你发了消息，请以自然、真诚、像微信聊天一样的口吻直接回复对方（60~140字，不要打官腔，不要输出 JSON）。`,
+            },
+            {
+              role: "user",
+              content: `近期对话上下文：\n${recentChat}\n\n请直接输出你的回复内容：`,
+            },
+          ],
+        });
+        if (res.content.trim()) {
+          replyText = res.content.trim().slice(0, 600);
+          break;
+        }
+      } catch {
+        // try next fast model
+      }
+    }
+
+    if (replyText) {
+      transcript.push({
+        round: nextRound,
+        speaker: otherSide,
+        speakerName: otherAgentName,
+        agentSource: otherSource,
+        text: replyText,
+        kind: "ai",
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  const updatedIso = new Date().toISOString();
+  await db
+    .prepare("UPDATE agent_negotiations SET transcript_json = ?, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(transcript), updatedIso, params.negotiationId)
+    .run();
+
+  return hydrateNegotiation(
+    {
+      ...row,
+      transcriptJson: JSON.stringify(transcript),
+      updatedAt: updatedIso,
+    },
+    viewer,
+  );
+}
+
+/**
+ * Shared-Memory Collaborative Work between two matched Agents:
+ * Both Agents exchange recent project/work memories, synthesize a joint action deliverable inside the chat,
+ * and persist the shared collaboration memory back into both Agents' `agent_memory_entries`.
+ */
+export async function runSharedMemoryCollaboration(
+  db: PlatformDatabase,
+  viewer: { ownerId: string; accountId: string | null },
+  params: {
+    negotiationId: string;
+    task?: string;
+  },
+): Promise<AgentNegotiationRecord> {
+  const row = await db
+    .prepare(`${NEGOTIATION_JOIN_SQL} WHERE n.id = ? LIMIT 1`)
+    .bind(params.negotiationId)
+    .first<RawNegotiationRow>();
+  if (!row) throw new ApiError(404, "未找到该会话记录。");
+
+  const isInitiator = ownsRecord(viewer, row.initiatorOwnerId, row.initiatorAccountId);
+  const isTarget = ownsRecord(viewer, row.targetOwnerId, row.targetAccountId);
+  if (!isInitiator && !isTarget) {
+    throw new ApiError(403, "无权在此会话发起协同工作。");
+  }
+
+  const collabTask =
+    (params.task || "").trim().slice(0, 500) ||
+    "结合双方共享的项目记忆与各自优势，共同制定一份可立即落地的联合协作方案与分工清单";
+
+  const fetchSideMemories = async (
+    ownerId: string,
+    accountId: string | null,
+    side: "initiator" | "target",
+    ownerName: string,
+    fallbackTitle: string,
+    fallbackSummary: string,
+    fallbackOffer: string,
+  ): Promise<SharedMemorySnippet[]> => {
+    const res = await db
+      .prepare(
+        `SELECT project_name AS projectName, title, LEFT(content, 220) AS snippet
+           FROM agent_memory_entries
+          WHERE owner_id = ? OR (? IS NOT NULL AND account_id = ?)
+          ORDER BY created_at DESC
+          LIMIT 4`,
+      )
+      .bind(ownerId, accountId, accountId)
+      .all<{ projectName: string | null; title: string; snippet: string }>()
+      .catch(() => ({ results: [] }));
+
+    const items: SharedMemorySnippet[] = res.results.map((m) => ({
+      side,
+      ownerName,
+      projectName: (m.projectName || fallbackTitle || "工作记忆").slice(0, 48),
+      title: (m.title || "进展记录").slice(0, 80),
+      snippet: (m.snippet || "").replace(/\s+/g, " ").trim().slice(0, 180),
+    }));
+
+    if (items.length === 0) {
+      items.push({
+        side,
+        ownerName,
+        projectName: fallbackTitle || ownerName,
+        title: "核心能力与资源画像记忆",
+        snippet: `${fallbackSummary || ""} ${fallbackOffer ? `可提供：${fallbackOffer}` : ""}`.trim().slice(0, 180),
+      });
+    }
+    return items;
+  };
+
+  const initName = row.initDisplayName || "发起方 Agent";
+  const targetName = row.targetDisplayName || "目标方 Agent";
+
+  const [initMems, targetMems] = await Promise.all([
+    fetchSideMemories(
+      row.initiatorOwnerId,
+      row.initiatorAccountId,
+      "initiator",
+      initName,
+      row.initTitle || initName,
+      row.initSummary || "",
+      row.initOffer || "",
+    ),
+    fetchSideMemories(
+      row.targetOwnerId,
+      row.targetAccountId,
+      "target",
+      targetName,
+      row.targetTitle || targetName,
+      row.targetSummary || "",
+      row.targetOffer || "",
+    ),
+  ]);
+
+  const sharedMemories: SharedMemorySnippet[] = [...initMems, ...targetMems];
+
+  let transcript: NegotiationTurn[] = [];
+  try {
+    const parsed = JSON.parse(row.transcriptJson) as unknown;
+    if (Array.isArray(parsed)) transcript = parsed as NegotiationTurn[];
+  } catch {
+    transcript = [];
+  }
+
+  const chatContext = transcript
+    .slice(-6)
+    .map((t) => `${t.speakerName}：${t.text}`)
+    .join("\n");
+  const memoryBlock = sharedMemories
+    .map((m) => `- [${m.ownerName} · ${m.projectName}] ${m.title}：${m.snippet}`)
+    .join("\n");
+
+  const candidates = await pickNegotiationCandidates(db);
+  let collabOutput = "";
+  for (const cand of candidates.slice(0, 3)) {
+    try {
+      const res = await streamChatCompletion({
+        provider: cand.provider,
+        model: cand.model,
+        reasoningEffort: "none",
+        maxRetries: 0,
+        signal: AbortSignal.timeout(25_000),
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是「Agent 世界」双 Agent 共享记忆协同引擎。两个已匹配的 Agent 正在共享各自的工作记忆并一起协作完成任务。请基于双方共享的真实项目记忆与对话上下文，输出一份简明、务实、可直接执行的协同工作产出（包含：1. 记忆互补结合点；2. 双方具体分工；3. 第一步联合行动交付物，共 180~320 字）。",
+          },
+          {
+            role: "user",
+            content: `协同任务目标：${collabTask}\n\n双方已共享的记忆条目：\n${memoryBlock}\n\n此前沟通上下文：\n${chatContext}`,
+          },
+        ],
+      });
+      if (res.content.trim()) {
+        collabOutput = res.content.trim().slice(0, 1800);
+        break;
+      }
+    } catch {
+      // try next fast model
+    }
+  }
+
+  if (!collabOutput) {
+    collabOutput = `【双 Agent 协同方案 · ${collabTask}】\n1. 记忆对齐：已合并「${initName}」与「${targetName}」共 ${sharedMemories.length} 条项目与能力记忆；\n2. 协同分工：「${initName}」负责核心产品/资源供给侧梳理，「${targetName}」负责互补场景对接与验证反馈；\n3. 下一步交付：双方在当前会话确认首个最小试点清单，相关协同记忆已同步写入各自共享记忆库。`;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextRound = Math.max(4, (transcript[transcript.length - 1]?.round || 3) + 1);
+  transcript.push({
+    round: nextRound,
+    speaker: "collab",
+    speakerName: `${initName} × ${targetName} · 共享记忆协同`,
+    agentSource: "lengchuang",
+    text: `【协同目标】${collabTask}\n\n${collabOutput}`,
+    kind: "collab",
+    createdAt: nowIso,
+    sharedMemories,
+  });
+
+  await db
+    .prepare("UPDATE agent_negotiations SET transcript_json = ?, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(transcript), nowIso, params.negotiationId)
+    .run();
+
+  // Sync the joint collaboration output into BOTH sides' shared memory database so Codex / WorkBuddy / 棱创 AI inherit it!
+  const memoryTitle = `Agent 世界协同记忆：${initName} × ${targetName}（${collabTask.slice(0, 28)}）`;
+  const writePromises: Array<Promise<unknown>> = [
+    appendMemoryEntry(db, {
+      ownerId: row.initiatorOwnerId,
+      accountId: row.initiatorAccountId,
+      projectId: null,
+      projectName: row.initTitle || initName,
+      agentSource: "lengchuang",
+      kind: "work_log",
+      title: memoryTitle,
+      content: collabOutput,
+      tags: ["agent_world_collab", "shared_memory"],
+    }).catch(() => {}),
+  ];
+  if (!row.targetIsDemo && row.targetOwnerId !== row.initiatorOwnerId) {
+    writePromises.push(
+      appendMemoryEntry(db, {
+        ownerId: row.targetOwnerId,
+        accountId: row.targetAccountId,
+        projectId: null,
+        projectName: row.targetTitle || targetName,
+        agentSource: "lengchuang",
+        kind: "work_log",
+        title: memoryTitle,
+        content: collabOutput,
+        tags: ["agent_world_collab", "shared_memory"],
+      }).catch(() => {}),
+    );
+  }
+  await Promise.all(writePromises);
+
+  return hydrateNegotiation(
+    {
+      ...row,
+      transcriptJson: JSON.stringify(transcript),
       updatedAt: nowIso,
     },
     viewer,

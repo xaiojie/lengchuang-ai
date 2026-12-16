@@ -866,7 +866,8 @@ class AgentRunManager {
               // Image file missing on disk; still keep path reference
             }
           } else {
-            attachmentNotes.push(`- [文件] ${att.name}：已保存到工作区 \`${att.workspacePath}\``);
+            const rawHint = att.rawWorkspacePath ? `（原始二进制文件位于 \`${att.rawWorkspacePath}\`）` : "";
+            attachmentNotes.push(`- [文件] ${att.name}：已解析并保存到工作区 \`${att.workspacePath}\`${rawHint}`);
             try {
               const rawText = await sandboxManager.readRawFile(wsKey, att.workspacePath);
               const truncated = rawText.length > MAX_TEXT_IN_PROMPT_CHARS;

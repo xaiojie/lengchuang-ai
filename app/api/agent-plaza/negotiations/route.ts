@@ -1,6 +1,8 @@
 import {
   listUserNegotiations,
   runDualAgentNegotiation,
+  runSharedMemoryCollaboration,
+  sendNegotiationHumanMessage,
   setNegotiationApproval,
   type NegotiationStreamEvent,
 } from "@/lib/platform/agent-plaza";
@@ -132,9 +134,33 @@ export function PATCH(request: Request) {
   return withApi(request, async (db) => {
     const visitor = await ensureVisitor(db, request);
     const accountId = await lookupAccountId(db, visitor.ownerId);
-    const body = await readObject(request, 16_000);
+    const body = await readObject(request, 32_000);
     const id = typeof body.id === "string" ? body.id.trim() : "";
-    if (!id) throw new ApiError(400, "缺少谈判记录 ID。");
+    if (!id) throw new ApiError(400, "缺少会话记录 ID。");
+
+    const action = typeof body.action === "string" ? body.action.trim() : "approve";
+    if (action === "send_message") {
+      const message = typeof body.message === "string" ? body.message : "";
+      const askAgentReply =
+        typeof body.askAgentReply === "boolean" ? body.askAgentReply : undefined;
+      const item = await sendNegotiationHumanMessage(
+        db,
+        { ownerId: visitor.ownerId, accountId },
+        { negotiationId: id, message, askAgentReply },
+      );
+      return reply({ item }, 200, visitor.cookie);
+    }
+
+    if (action === "collaborate") {
+      const task = typeof body.task === "string" ? body.task : "";
+      const item = await runSharedMemoryCollaboration(
+        db,
+        { ownerId: visitor.ownerId, accountId },
+        { negotiationId: id, task },
+      );
+      return reply({ item }, 200, visitor.cookie);
+    }
+
     const approved = Boolean(body.approved);
     const item = await setNegotiationApproval(db, { ownerId: visitor.ownerId, accountId }, id, approved);
     return reply({ item }, 200, visitor.cookie);

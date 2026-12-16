@@ -27,7 +27,7 @@ const QUICK_SHOP_PROMPTS = [
   "150元以内高腰垂坠阔腿西装裤",
   "实用耐摔的保温杯或水杯",
   "厨房好用收纳盒，预算50元以内",
-  "男士轻薄羽绒服，对比京东和淘宝",
+  "男士轻薄羽绒服，对比京东、淘宝和拼多多",
 ];
 
 export function WorkspaceMall({
@@ -135,10 +135,10 @@ export function WorkspaceMall({
           <h1>
             <Store size={20} />
             棱创商城
-            <span className="eco-pill">AI 自然语言选品 · 三平台同屏比价</span>
+            <span className="eco-pill">AI 自然语言选品 · 四平台同屏比价</span>
           </h1>
           <p>
-            直接说出你想买的东西和预算，AI 自动匹配棱创商城现货（运费 ¥{(shippingCents / 100).toFixed(0)}，免登直购）并同步列出京东与淘宝价格供决策。
+            直接说出你想买的东西和预算，AI 自动匹配棱创商城现货（运费 ¥{(shippingCents / 100).toFixed(0)}，免登直购）并同步列出京东、淘宝与拼多多价格供决策。
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -256,7 +256,7 @@ export function WorkspaceMall({
             <div className="eco-card" style={{ alignItems: "center", padding: 36 }}>
               <LoaderCircle size={24} className="ws-spin" />
               <p style={{ margin: 0, color: "var(--eco-muted)" }}>
-                AI 正在解析你的购物需求，并同步检索棱创商城现货、京东与淘宝报价…
+                AI 正在解析你的购物需求，并同步检索棱创商城现货、京东、淘宝与拼多多报价…
               </p>
             </div>
           ) : aiResult ? (
@@ -264,7 +264,7 @@ export function WorkspaceMall({
               <div className="lc-rich-card-head">
                 <div className="lc-rich-card-title">
                   <Sparkles size={16} />
-                  <span>AI 选品与三平台比价 · 「{aiResult.intent.keyword}」</span>
+                  <span>AI 选品与四平台比价 · 「{aiResult.intent.keyword}」</span>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                   {aiResult.intent.preferences.map((tag) => (
@@ -394,6 +394,40 @@ export function WorkspaceMall({
                     </div>
                   ))}
                 </div>
+
+                <div className="lc-compare-col">
+                  <h4>
+                    <span>拼多多价格参考</span>
+                    <span className="eco-pill">
+                      {aiResult.unionStatus?.pddConfigured ? "多多进宝实时" : "百亿补贴/比价"}
+                    </span>
+                  </h4>
+                  {(aiResult.pddOffers ?? []).map((offer, i) => (
+                    <div key={`pdd-${i}`} className="lc-compare-item">
+                      <div style={{ display: "flex", gap: 9, alignItems: "center" }}>
+                        {offer.imageUrl && (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={offer.imageUrl} alt={offer.title} className="eco-mini-thumb" loading="lazy" />
+                        )}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <a href={offer.url} target="_blank" rel="noopener noreferrer">
+                            {offer.title} <ExternalLink size={11} style={{ display: "inline" }} />
+                          </a>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 3, flexWrap: "wrap" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <strong style={{ color: "#f43f5e" }}>{offer.priceText}</strong>
+                              {offer.originalPriceText && (
+                                <s className="lc-compare-note">{offer.originalPriceText}</s>
+                              )}
+                              {offer.couponText && <span className="eco-pill">{offer.couponText}</span>}
+                            </span>
+                            <span className="lc-compare-note">{offer.merchant || offer.priceNote}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <p className="lc-compare-note" style={{ margin: 0 }}>{aiResult.disclaimer}</p>
@@ -404,7 +438,7 @@ export function WorkspaceMall({
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
               <strong style={{ fontSize: 14.5 }}>棱创商城精选现货</strong>
-              <small style={{ color: "var(--eco-muted)" }}>点「比价」可一键对比京东/淘宝同款</small>
+              <small style={{ color: "var(--eco-muted)" }}>点「比价」可一键对比京东 / 淘宝 / 拼多多同款</small>
             </div>
 
             {categories.length > 0 && (

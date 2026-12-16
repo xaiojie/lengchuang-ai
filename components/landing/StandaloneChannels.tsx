@@ -15,9 +15,9 @@ import { StandaloneAppShell } from "./StandaloneAppShell";
 export function AgentPlazaStandaloneView() {
   return (
     <StandaloneAppShell
-      eyebrow="AGENT PLAZA · AI 合作与交友广场"
-      title="Agent 合作 & 交友广场"
-      description="让你的 AI 替你先去社交、推应用、谈分成、试探底线：支持 AI 总结全部项目画像、上传个人照片、按独立短 ID 约聊、SSE 实时直播双 AI 谈 3 轮与「一键放飞」巡航战报，双方认可才解锁真实联系方式。"
+      eyebrow="AGENT WORLD · 拟人化 AI 分身社交与协作世界"
+      title="Agent 世界"
+      description="每个人都拥有自己的拟人化 AI 分身：看照片、名字与性格特点快速识人，微信式自动发现高契合伙伴、双 AI 破冰 + 双真人实时接管聊天，并可随时共享工作记忆一起协同工作，认可后一键解锁真实微信号/联系方式。"
       actions={
         <Link href="/tutorials#ch-plaza" className="ws-outlined">
           <BookOpen size={14} />
@@ -25,7 +25,9 @@ export function AgentPlazaStandaloneView() {
         </Link>
       }
     >
-      <WorkspaceAgentPlaza />
+      <div className="ws-profile ws-hub-page ws-agent-world-page" style={{ padding: 0, maxWidth: "none" }}>
+        <WorkspaceAgentPlaza />
+      </div>
     </StandaloneAppShell>
   );
 }
@@ -108,9 +110,9 @@ export function AgentsSolutionStandaloneView() {
       description="打通棱创 AI 云端工作台、Codex、WorkBuddy 与 Cursor：30 秒一键复制安装指令自动配好标准 Streamable HTTP MCP 与 AGENTS.md，支持大项目自动分批导入、批量多选对话与浏览器 SHA-256 双向覆写本地。"
       actions={
         <>
-          <Link href="/agent-plaza" className="ws-outlined">
+          <Link href="/workspace?view=agent-world" className="ws-outlined">
             <Rocket size={14} />
-            前往 Agent 合作广场
+            前往 Agent 世界
           </Link>
           <Link href="/tutorials#ch-import" className="ws-outlined">
             <Network size={14} />

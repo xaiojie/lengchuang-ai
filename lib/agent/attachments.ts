@@ -5,8 +5,10 @@ export interface UploadedAttachmentInput {
   mimeType: string;
   size: number;
   kind: AttachmentKind;
-  /** For image: data URL (`data:image/...;base64,...`). For text: raw UTF-8 text. */
+  /** For image: data URL (`data:image/...;base64,...`). For text/document/binary: extracted UTF-8 text or structured metadata summary. */
   data: string;
+  /** Optional raw base64 payload (for binary/office/pdf/archive files <= 4MB) so Project Studio can also persist the original binary file into `/workspace/uploads/`. */
+  rawBase64?: string;
 }
 
 export interface StoredAttachmentMeta {
@@ -15,13 +17,16 @@ export interface StoredAttachmentMeta {
   size: number;
   kind: AttachmentKind;
   workspacePath: string;
+  rawWorkspacePath?: string;
   publicUrl?: string;
 }
 
 export const MAX_ATTACHMENTS_PER_TURN = 5;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
-export const MAX_TEXT_FILE_BYTES = 200 * 1024; // 200 KB
-export const MAX_TEXT_IN_PROMPT_CHARS = 12_000;
+export const MAX_TEXT_FILE_BYTES = 512 * 1024; // 512 KB extracted UTF-8 payload
+export const MAX_RAW_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB optional raw binary mirror
+export const MAX_CLIENT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB client file parse cap
+export const MAX_TEXT_IN_PROMPT_CHARS = 18_000;
 
 export const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/png": "png",
@@ -30,6 +35,10 @@ export const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/webp": "webp",
   "image/gif": "gif",
   "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/avif": "avif",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
 };
 
 export const ALLOWED_TEXT_EXTS = new Set([
@@ -37,6 +46,7 @@ export const ALLOWED_TEXT_EXTS = new Set([
   "md",
   "markdown",
   "json",
+  "jsonl",
   "csv",
   "tsv",
   "xml",
@@ -44,47 +54,55 @@ export const ALLOWED_TEXT_EXTS = new Set([
   "yml",
   "toml",
   "ini",
+  "cfg",
+  "conf",
   "env",
   "html",
   "htm",
   "css",
   "scss",
+  "less",
   "js",
   "mjs",
   "cjs",
   "ts",
   "tsx",
   "jsx",
+  "vue",
+  "svelte",
+  "astro",
   "py",
+  "rb",
+  "php",
+  "java",
+  "kt",
+  "kts",
+  "swift",
+  "go",
+  "rs",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
   "sql",
   "sh",
+  "bash",
+  "zsh",
+  "ps1",
+  "bat",
   "svg",
   "log",
+  "proto",
+  "graphql",
+  "gql",
+  "prisma",
+  "dockerfile",
+  "makefile",
 ]);
 
-export const FILE_INPUT_ACCEPT = [
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-  "image/svg+xml",
-  ".txt",
-  ".md",
-  ".json",
-  ".csv",
-  ".tsv",
-  ".xml",
-  ".yaml",
-  ".yml",
-  ".html",
-  ".css",
-  ".js",
-  ".ts",
-  ".tsx",
-  ".jsx",
-  ".py",
-  ".sql",
-].join(",");
+/** Allow selecting all file formats (Word .doc/.docx, Excel, PPT, PDF, ZIP, code, media, binary, etc.). */
+export const FILE_INPUT_ACCEPT = "*/*";
 
 const META_MARKER_RE = /\n?<!--lc-attachments:(\[[\s\S]*?\])-->\s*$/;
 
@@ -121,6 +139,7 @@ export function parseMessageAttachments(content: string): {
         size: typeof item.size === "number" ? item.size : 0,
         kind: item.kind,
         workspacePath: item.workspacePath,
+        ...(typeof item.rawWorkspacePath === "string" ? { rawWorkspacePath: item.rawWorkspacePath } : {}),
         ...(typeof item.publicUrl === "string" ? { publicUrl: item.publicUrl } : {}),
       }));
     return {
@@ -154,7 +173,7 @@ function sanitizeSlug(rawName: string): string {
 }
 
 function extractExt(rawName: string): string {
-  const match = /\.([a-zA-Z0-9]{1,10})$/.exec(rawName.trim());
+  const match = /\.([a-zA-Z0-9]{1,12})$/.exec(rawName.trim());
   return match ? match[1].toLowerCase() : "";
 }
 
@@ -170,7 +189,7 @@ function shortStableHash(seed: string): string {
 export function buildAttachmentWorkspacePath(
   att: UploadedAttachmentInput,
   seed: string,
-): { workspacePath: string; publicUrl?: string } {
+): { workspacePath: string; rawWorkspacePath?: string; publicUrl?: string } {
   const slug = sanitizeSlug(att.name);
   const hash = shortStableHash(`${seed}:${att.name}:${att.size}`);
   if (att.kind === "image") {
@@ -181,14 +200,24 @@ export function buildAttachmentWorkspacePath(
       publicUrl: `./uploads/${fileName}`,
     };
   }
-  const ext = extractExt(att.name) || "txt";
-  const safeExt = ALLOWED_TEXT_EXTS.has(ext) ? ext : "txt";
+  const origExt = extractExt(att.name);
+  if (att.rawBase64) {
+    const binExt = origExt || "bin";
+    const rawWorkspacePath = `uploads/${slug}-${hash}.${binExt}`;
+    return {
+      workspacePath: `uploads/${slug}-${hash}.${binExt}.txt`,
+      rawWorkspacePath,
+    };
+  }
+  const safeExt = origExt && ALLOWED_TEXT_EXTS.has(origExt) ? origExt : origExt ? `${origExt}.txt` : "txt";
   return {
     workspacePath: `uploads/${slug}-${hash}.${safeExt}`,
   };
 }
 
-export function validateAttachments(raw: unknown): { ok: true; items: UploadedAttachmentInput[] } | { ok: false; error: string } {
+export function validateAttachments(
+  raw: unknown,
+): { ok: true; items: UploadedAttachmentInput[] } | { ok: false; error: string } {
   if (raw === undefined || raw === null) return { ok: true, items: [] };
   if (!Array.isArray(raw)) return { ok: false, error: "附件列表格式无效。" };
   if (raw.length > MAX_ATTACHMENTS_PER_TURN) {
@@ -201,8 +230,8 @@ export function validateAttachments(raw: unknown): { ok: true; items: UploadedAt
       return { ok: false, error: "存在无效的附件项。" };
     }
     const r = entry as Record<string, unknown>;
-    const name = typeof r.name === "string" ? r.name.trim().slice(0, 120) : "";
-    const mimeType = typeof r.mimeType === "string" ? r.mimeType.trim().toLowerCase() : "";
+    const name = typeof r.name === "string" ? r.name.trim().slice(0, 160) : "";
+    const mimeType = typeof r.mimeType === "string" ? r.mimeType.trim().toLowerCase().slice(0, 120) : "";
     const kind = r.kind === "image" || r.kind === "text" ? r.kind : null;
     const data = typeof r.data === "string" ? r.data : "";
     if (!name || !kind || !data) {
@@ -211,7 +240,7 @@ export function validateAttachments(raw: unknown): { ok: true; items: UploadedAt
 
     if (kind === "image") {
       if (!Object.hasOwn(ALLOWED_IMAGE_MIME_TO_EXT, mimeType)) {
-        return { ok: false, error: `暂不支持图片格式：${name}（支持 PNG/JPG/WebP/GIF/SVG）。` };
+        return { ok: false, error: `图片编码类型无效：${name}。` };
       }
       const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(data);
       if (!dataUrlMatch) {
@@ -223,15 +252,31 @@ export function validateAttachments(raw: unknown): { ok: true; items: UploadedAt
       }
       items.push({ name, mimeType, size: approxBytes, kind: "image", data });
     } else {
-      const ext = extractExt(name);
-      if (ext && !ALLOWED_TEXT_EXTS.has(ext) && !mimeType.startsWith("text/") && mimeType !== "application/json") {
-        return { ok: false, error: `暂不支持该文件格式：${name}（支持常见文本、代码、JSON、CSV、Markdown 等文件）。` };
-      }
       const byteLength = new TextEncoder().encode(data).byteLength;
       if (byteLength > MAX_TEXT_FILE_BYTES) {
-        return { ok: false, error: `文件 ${name} 超过 200KB 上限，请精简后再上传。` };
+        return { ok: false, error: `文件 ${name} 解析后的文本内容超过 512KB 上限，请精简后再上传。` };
       }
-      items.push({ name, mimeType: mimeType || "text/plain", size: byteLength, kind: "text", data });
+      let rawBase64: string | undefined;
+      if (typeof r.rawBase64 === "string" && r.rawBase64.length > 0) {
+        if (!/^[A-Za-z0-9+/=\s]+$/.test(r.rawBase64)) {
+          return { ok: false, error: `附件 ${name} 原始二进制编码无效。` };
+        }
+        const cleanedB64 = r.rawBase64.replace(/\s+/g, "");
+        const rawBytes = Math.floor((cleanedB64.length * 3) / 4);
+        if (rawBytes <= MAX_RAW_BINARY_BYTES) {
+          rawBase64 = cleanedB64;
+        }
+      }
+      const reportedSize =
+        typeof r.size === "number" && Number.isFinite(r.size) && r.size > 0 ? Math.trunc(r.size) : byteLength;
+      items.push({
+        name,
+        mimeType: mimeType || "application/octet-stream",
+        size: reportedSize,
+        kind: "text",
+        data,
+        ...(rawBase64 ? { rawBase64 } : {}),
+      });
     }
   }
 

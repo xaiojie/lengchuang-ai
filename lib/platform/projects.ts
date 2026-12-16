@@ -35,7 +35,7 @@ interface Turn {
 }
 type SavedTurn = ModelSelection & { content: string; jobId: string };
 
-const MAX_TURN_BODY_BYTES = 14 * 1024 * 1024; // Supports up to 5 base64 images + text prompt
+const MAX_TURN_BODY_BYTES = 28 * 1024 * 1024; // Supports up to 5 universal binary/image/document attachments + text prompt
 
 async function persistTurnAttachments(
   projectId: string,
@@ -55,6 +55,10 @@ async function persistTurnAttachments(
       const buf = Buffer.from(b64, "base64");
       await sandboxManager.writeBinaryFile(wsKey, meta.workspacePath, buf);
     } else {
+      if (att.rawBase64 && meta.rawWorkspacePath) {
+        const rawBuf = Buffer.from(att.rawBase64, "base64");
+        await sandboxManager.writeBinaryFile(wsKey, meta.rawWorkspacePath, rawBuf);
+      }
       await sandboxManager.writeFile(wsKey, meta.workspacePath, att.data);
     }
   }
