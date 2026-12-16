@@ -4,7 +4,9 @@ import type { Provider, ReasoningEffort } from "@/lib/models";
 import { getCommercialConfig } from "@/lib/platform/commercial-config";
 import { fetchPrismNewsDigest, type PrismNewsDigest } from "@/lib/platform/prism-news";
 import {
+  cleanShoppingKeyword,
   compareShoppingAcrossPlatforms,
+  ruleParseShoppingIntent,
   type ShoppingCompareResult,
 } from "@/lib/platform/shopping-search";
 
@@ -107,26 +109,12 @@ const INTENT_LABELS: Record<AutoRouteIntent, string> = {
 };
 
 export function extractShoppingQuery(prompt: string): string {
-  // 1. Prefer explicitly quoted product name: 「...」 / “...” / "..."
-  const quoted = prompt.match(/[「“"《]([^」”"》]{2,40})[」”"》]/);
-  if (quoted?.[1]?.trim()) {
-    return quoted[1].trim();
+  const parsed = ruleParseShoppingIntent(prompt);
+  if (parsed.keyword && parsed.keyword.length >= 2) {
+    return parsed.keyword.slice(0, 42);
   }
-  // 2. Strip trailing comparison / instruction clauses before removing stopwords
-  const primaryClause = prompt.split(/[，,。！？!?\n]/)[0] || prompt;
-  const stripStopwords = (text: string) =>
-    text
-      .replace(
-        /(请|帮我|我想|我要|能不能|麻烦|同时|分别|一下|查一下|找一下|搜一下|检索|查询|对比|比较|顺便|看看|有没有|推荐|给出|提供|最优|最佳|购买|选购|建议|方案|买一件|买一条|买一双|买个|买点|买|下单|比价|价格|参考价|多少钱|棱创商城|棱创|商城|现货|商品|京东|淘宝|天猫|拼多多|链接|网址|以及|或者|和|与|在|的|吗|呢|啊|吧|一款|几款|一件|一条|「|」|“|”|"|'|\?|？|，|,|。|！|!)/gi,
-        " ",
-      )
-      .replace(/\s+/g, " ")
-      .trim();
-
-  const fromFirst = stripStopwords(primaryClause);
-  if (fromFirst.length >= 2) return fromFirst.slice(0, 42);
-  const fromFull = stripStopwords(prompt);
-  return (fromFull || prompt.trim()).slice(0, 42);
+  const cleaned = cleanShoppingKeyword(prompt);
+  return (cleaned || prompt.trim()).slice(0, 42);
 }
 
 export function classifyIntent(prompt: string): { intent: AutoRouteIntent; subIntents: AutoRouteIntent[] } {
@@ -302,8 +290,12 @@ export async function prepareChatOrchestration(
 
   if (intent === "shopping") {
     agentsDispatched.push("棱创商城 Agent", "跨平台比价 Agent");
-    const q = extractShoppingQuery(params.prompt);
-    const compare = await compareShoppingAcrossPlatforms(q);
+    const parsedShop = ruleParseShoppingIntent(params.prompt);
+    const compare = await compareShoppingAcrossPlatforms(parsedShop.keyword, {
+      budgetMaxYuan: parsedShop.budgetMaxYuan,
+      fallbackKeywords: parsedShop.fallbackKeywords,
+      rawUserInput: params.prompt,
+    });
     cards.push({ type: "shopping_compare", data: compare });
     const mallSummary =
       compare.mallItems.length > 0
@@ -431,8 +423,12 @@ export async function prepareChatOrchestration(
       parallelJobs.push(
         (async () => {
           const t0 = Date.now();
-          const q = extractShoppingQuery(params.prompt);
-          const compare = await compareShoppingAcrossPlatforms(q);
+          const parsedShop = ruleParseShoppingIntent(params.prompt);
+          const compare = await compareShoppingAcrossPlatforms(parsedShop.keyword, {
+            budgetMaxYuan: parsedShop.budgetMaxYuan,
+            fallbackKeywords: parsedShop.fallbackKeywords,
+            rawUserInput: params.prompt,
+          });
           const durationMs = Date.now() - t0;
           subtasks.push({
             id: "sub-shop",
