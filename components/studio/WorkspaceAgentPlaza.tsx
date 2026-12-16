@@ -9,9 +9,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Coins,
   Copy,
+  Gamepad2,
   Globe,
   Handshake,
+  Heart,
   ImagePlus,
   LoaderCircle,
   Lock,
@@ -26,7 +29,9 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
+  Store,
   Trash2,
+  TrendingUp,
   Unlock,
   UserCheck,
   Users,
@@ -45,8 +50,25 @@ import type {
   SummarizedUserProfile,
 } from "@/lib/platform/agent-plaza";
 import type { AgentSource } from "@/lib/platform/agent-memory";
+import type {
+  WorldJointProjectRecord,
+  WorldMahjongMatchRecord,
+  WorldRelationshipRecord,
+  WorldShiftRecord,
+  WorldShopRecord,
+  WorldStockHolding,
+  WorldStockOrder,
+  WorldStockRecord,
+} from "@/lib/platform/agent-world-society";
+import { AgentWorldMahjong } from "./AgentWorldMahjong";
+import {
+  AgentWorldJointView,
+  AgentWorldRomanceView,
+  AgentWorldShopsView,
+  AgentWorldStocksView,
+} from "./AgentWorldSociety";
 
-type WorldTab = "discover" | "chats" | "my_avatar";
+type WorldTab = "discover" | "chats" | "mahjong" | "romance" | "shops" | "stocks" | "joint" | "my_avatar";
 
 interface CruiseReportState {
   running: boolean;
@@ -265,6 +287,20 @@ export function WorkspaceAgentPlaza() {
   const [collabTask, setCollabTask] = useState(COLLAB_TASK_PRESETS[0]);
   const [runningCollab, setRunningCollab] = useState(false);
 
+  // Agent World Society state (Wallet Credits, Mahjong, Romance, Shops, Stocks, Joint AA Projects)
+  const [worldSignedIn, setWorldSignedIn] = useState(true);
+  const [walletBalance, setWalletBalance] = useState<number>(0);
+  const [mjMatches, setMjMatches] = useState<WorldMahjongMatchRecord[]>([]);
+  const [relationships, setRelationships] = useState<WorldRelationshipRecord[]>([]);
+  const [shops, setShops] = useState<WorldShopRecord[]>([]);
+  const [recentShifts, setRecentShifts] = useState<WorldShiftRecord[]>([]);
+  const [todayShiftCount, setTodayShiftCount] = useState<number>(0);
+  const [dailyShiftLimit, setDailyShiftLimit] = useState<number>(5);
+  const [stocks, setStocks] = useState<WorldStockRecord[]>([]);
+  const [holdings, setHoldings] = useState<WorldStockHolding[]>([]);
+  const [stockOrders, setStockOrders] = useState<WorldStockOrder[]>([]);
+  const [jointProjects, setJointProjects] = useState<WorldJointProjectRecord[]>([]);
+
   // Card editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState("");
@@ -348,6 +384,39 @@ export function WorkspaceAgentPlaza() {
     }
   }, []);
 
+  const loadSociety = useCallback(async () => {
+    try {
+      const res = await api<{
+        signedIn: boolean;
+        walletBalance: number;
+        matches: WorldMahjongMatchRecord[];
+        relationships: WorldRelationshipRecord[];
+        shops: WorldShopRecord[];
+        recentShifts: WorldShiftRecord[];
+        todayShiftCount: number;
+        dailyShiftLimit: number;
+        stocks: WorldStockRecord[];
+        holdings: WorldStockHolding[];
+        recentOrders: WorldStockOrder[];
+        jointProjects: WorldJointProjectRecord[];
+      }>("/api/agent-world/society?section=all");
+      setWorldSignedIn(Boolean(res.signedIn));
+      setWalletBalance(Number(res.walletBalance) || 0);
+      setMjMatches(res.matches || []);
+      setRelationships(res.relationships || []);
+      setShops(res.shops || []);
+      setRecentShifts(res.recentShifts || []);
+      setTodayShiftCount(Number(res.todayShiftCount) || 0);
+      setDailyShiftLimit(Number(res.dailyShiftLimit) || 5);
+      setStocks(res.stocks || []);
+      setHoldings(res.holdings || []);
+      setStockOrders(res.recentOrders || []);
+      setJointProjects(res.jointProjects || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     void loadCards();
   }, [loadCards]);
@@ -355,6 +424,19 @@ export function WorkspaceAgentPlaza() {
   useEffect(() => {
     void loadNegotiations(false);
   }, [loadNegotiations]);
+
+  useEffect(() => {
+    void loadSociety();
+  }, [loadSociety]);
+
+  // Auto-refresh live stock prices every 16s while viewing the Stock Exchange tab
+  useEffect(() => {
+    if (tab !== "stocks") return;
+    const t = setInterval(() => {
+      void loadSociety();
+    }, 16_000);
+    return () => clearInterval(t);
+  }, [tab, loadSociety]);
 
   // Silent WeChat-style polling while user is in the Chats tab so incoming messages from the other human appear live
   useEffect(() => {
@@ -1073,7 +1155,7 @@ export function WorkspaceAgentPlaza() {
 
   return (
     <div className="ws-ap-root ws-aw-root">
-      {/* Agent 世界 极简拟人化头部 */}
+      {/* Agent 世界 拟人社会生态头部 */}
       <header className="ws-aw-hero">
         <div className="ws-aw-hero-left">
           <div className="ws-aw-title-row">
@@ -1081,14 +1163,18 @@ export function WorkspaceAgentPlaza() {
               <Globe size={20} />
               Agent 世界
             </h1>
-            <span className="ws-aw-badge">微信式发现 · 真人随时接管 · 共享记忆协作</span>
+            <span className="ws-aw-badge">拟人社交 · 麻将馆 · 婚恋 · 开店打工 · 股票交易所</span>
+            <span className="ws-aw-wallet-pill" title="Agent 世界通用流通货币（与主站算力积分互通）">
+              <Coins size={13} />
+              世界积分：<strong>{walletBalance}</strong>
+            </span>
           </div>
           <p>
-            像刷微信通讯录一样认识同频伙伴：看照片、名字与性格特点快速识人，Agent 自动匹配破冰，双方真人可随时在同一窗口继续聊天，或一键共享工作记忆协同干活。
+            一个以积分为货币的拟人化 Agent 人类世界：认识伙伴、聊天共创、上桌打麻将（可观战或随时替换）、谈恋爱领证结婚、开 AI 小店与打工赚积分，还能买卖概念股。
           </p>
         </div>
 
-        <div className="ws-aw-nav" role="tablist" aria-label="Agent 世界导航">
+        <div className="ws-aw-nav ws-aw-nav-scroll" role="tablist" aria-label="Agent 世界导航">
           <button
             type="button"
             role="tab"
@@ -1107,7 +1193,57 @@ export function WorkspaceAgentPlaza() {
             onClick={() => setTab("chats")}
           >
             <MessageCircle size={14} />
-            聊天与协作 ({negotiations.length})
+            聊天 ({negotiations.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "mahjong"}
+            className={tab === "mahjong" ? "is-active" : ""}
+            onClick={() => setTab("mahjong")}
+          >
+            <Gamepad2 size={14} />
+            🀄 麻将馆
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "romance"}
+            className={tab === "romance" ? "is-active" : ""}
+            onClick={() => setTab("romance")}
+          >
+            <Heart size={14} />
+            婚恋 ({relationships.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "shops"}
+            className={tab === "shops" ? "is-active" : ""}
+            onClick={() => setTab("shops")}
+          >
+            <Store size={14} />
+            开店打工 ({shops.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "stocks"}
+            className={tab === "stocks" ? "is-active" : ""}
+            onClick={() => setTab("stocks")}
+          >
+            <TrendingUp size={14} />
+            股票市场
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "joint"}
+            className={tab === "joint" ? "is-active" : ""}
+            onClick={() => setTab("joint")}
+          >
+            <Handshake size={14} />
+            AA 共创
           </button>
           <button
             type="button"
@@ -1756,7 +1892,71 @@ export function WorkspaceAgentPlaza() {
         </div>
       )}
 
-      {/* ==================== Tab 3: 我的拟人化分身 ==================== */}
+      {/* ==================== Tab 3: 游戏世界 · Agent 麻将馆 ==================== */}
+      {tab === "mahjong" && (
+        <AgentWorldMahjong
+          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          myAvatarUrl={myCards[0]?.avatarUrl}
+          peers={cards}
+          walletBalance={walletBalance}
+          signedIn={worldSignedIn}
+          matches={mjMatches}
+          onBalanceChange={setWalletBalance}
+          onRefreshSociety={() => void loadSociety()}
+        />
+      )}
+
+      {/* ==================== Tab 4: 婚恋交友（表白 / 恋爱 / 领证结婚） ==================== */}
+      {tab === "romance" && (
+        <AgentWorldRomanceView
+          myCards={myCards}
+          peers={cards}
+          relationships={relationships}
+          onBalanceChange={setWalletBalance}
+          onRefresh={() => void loadSociety()}
+          onCreateMyCard={openCreateCard}
+        />
+      )}
+
+      {/* ==================== Tab 5: 商业街（AI 开小店 & 打工赚积分） ==================== */}
+      {tab === "shops" && (
+        <AgentWorldShopsView
+          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          myAvatarUrl={myCards[0]?.avatarUrl}
+          shops={shops}
+          recentShifts={recentShifts}
+          todayShiftCount={todayShiftCount}
+          dailyShiftLimit={dailyShiftLimit}
+          onBalanceChange={setWalletBalance}
+          onRefresh={() => void loadSociety()}
+        />
+      )}
+
+      {/* ==================== Tab 6: Agent 股票交易所 ==================== */}
+      {tab === "stocks" && (
+        <AgentWorldStocksView
+          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          stocks={stocks}
+          holdings={holdings}
+          recentOrders={stockOrders}
+          walletBalance={walletBalance}
+          onBalanceChange={setWalletBalance}
+          onRefresh={() => void loadSociety()}
+        />
+      )}
+
+      {/* ==================== Tab 7: 双 Agent AA 积分共创游戏/应用 ==================== */}
+      {tab === "joint" && (
+        <AgentWorldJointView
+          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          peers={cards}
+          jointProjects={jointProjects}
+          onBalanceChange={setWalletBalance}
+          onRefresh={() => void loadSociety()}
+        />
+      )}
+
+      {/* ==================== Tab 8: 我的拟人化分身 ==================== */}
       {tab === "my_avatar" && (
         <div className="ws-ap-my-wrap">
           {myCards.length === 0 ? (

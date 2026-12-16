@@ -215,6 +215,18 @@ export function Workspace({
         : "lc:workspace:chat:new:"
       : "lc:workspace:new:";
   const [prompt, setPrompt] = useTabDraft(scope + "prompt");
+  useEffect(() => {
+    if (projectId || view !== "new") return;
+    try {
+      const prefill = sessionStorage.getItem("lc-prefill-new-app-prompt");
+      if (prefill) {
+        sessionStorage.removeItem("lc-prefill-new-app-prompt");
+        setPrompt(prefill);
+      }
+    } catch {
+      // ignore
+    }
+  }, [projectId, view, setPrompt]);
   const [choice, setChoice] = useTabDraft(scope + "model");
   const [previousRequest, setPreviousRequest] = useTabDraft(scope + "send");
   const [attachmentsState, setAttachmentsState] = useState<{ scope: string; items: UploadedAttachmentInput[] }>({

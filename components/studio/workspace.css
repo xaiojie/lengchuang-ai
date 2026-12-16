@@ -8004,3 +8004,1026 @@
     flex-direction: column;
   }
 }
+
+
+/* ==========================================================================
+   Agent 世界 2.0：麻将馆 · 婚恋馆 · 商业街开店打工 · 股票交易所 · AA 共创
+   ========================================================================== */
+.ws-aw-wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgb(245 158 11 / 14%);
+  border: 1px solid rgb(245 158 11 / 36%);
+  color: light-dark(#b45309, #fcd34d);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ws-aw-wallet-pill strong {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.ws-aw-nav-scroll {
+  flex-wrap: wrap;
+}
+
+/* Mahjong Felt Table */
+.ws-mj-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ws-profile.ws-hub-page .ws-mj-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+}
+
+.ws-mj-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ws-mj-title strong {
+  display: block;
+  font-size: 15px;
+  color: var(--w-ink);
+}
+
+.ws-mj-title span {
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-mj-stakes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--w-muted);
+}
+
+.ws-mj-stakes button {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ws-mj-stakes button.is-active {
+  border-color: #059669;
+  background: rgb(5 150 105 / 15%);
+  color: light-dark(#047857, #34d399);
+}
+
+.ws-mj-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-mj-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.ws-mj-mode-btn.is-ai {
+  background: rgb(59 130 246 / 14%);
+  border-color: rgb(59 130 246 / 35%);
+  color: light-dark(#1d4ed8, #93c5fd);
+}
+
+.ws-mj-mode-btn.is-human {
+  background: rgb(245 158 11 / 18%);
+  border-color: rgb(245 158 11 / 48%);
+  color: light-dark(#b45309, #fde68a);
+}
+
+.ws-mj-felt {
+  border-radius: 20px;
+  padding: 18px;
+  background: radial-gradient(circle at center, #146347 0%, #0b4632 68%, #073324 100%);
+  border: 4px solid #3c2614;
+  box-shadow: inset 0 0 36px rgb(0 0 0 / 35%), 0 10px 28px rgb(0 0 0 / 16%);
+  color: #ecfdf5;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 490px;
+}
+
+.ws-mj-idle {
+  margin: auto;
+  max-width: 540px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 12px;
+}
+
+.ws-mj-idle-icon {
+  font-size: 52px;
+  line-height: 1;
+}
+
+.ws-mj-idle h3 {
+  margin: 0;
+  font-size: 20px;
+  color: #fff;
+}
+
+.ws-mj-idle p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #d1fae5;
+}
+
+.ws-mj-idle-seats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ws-mj-idle-seats span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 26%);
+  border: 1px solid rgb(255 255 255 / 18%);
+  font-size: 12px;
+  color: #ecfdf5;
+}
+
+.ws-mj-start-big {
+  margin-top: 6px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 12px;
+  border: 0;
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgb(234 88 12 / 36%);
+}
+
+.ws-mj-seat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgb(0 0 0 / 18%);
+  border: 1px solid rgb(255 255 255 / 12%);
+}
+
+.ws-mj-seat.is-turn {
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 2px rgb(251 191 36 / 32%);
+}
+
+.ws-mj-seat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+
+.ws-mj-seat-badge em {
+  font-style: normal;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(251 191 36 / 22%);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ws-mj-wind {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #f59e0b;
+  color: #1c1917;
+  font-size: 12px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+
+.ws-mj-speech {
+  font-size: 12px;
+  color: #fef3c7;
+  background: rgb(0 0 0 / 32%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  max-width: 100%;
+  text-align: center;
+}
+
+.ws-mj-middle {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) 170px;
+  gap: 12px;
+  align-items: stretch;
+  flex: 1;
+}
+
+.ws-mj-center {
+  border-radius: 14px;
+  background: rgb(0 0 0 / 22%);
+  border: 1px solid rgb(255 255 255 / 14%);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ws-mj-center-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12.5px;
+  color: #a7f3d0;
+  flex-wrap: wrap;
+}
+
+.ws-mj-center-meta strong {
+  color: #fde68a;
+}
+
+.ws-mj-river {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 92px;
+  align-content: flex-start;
+}
+
+.ws-mj-live-ticker {
+  font-size: 11.5px;
+  color: #d1fae5;
+  background: rgb(0 0 0 / 28%);
+  border-radius: 8px;
+  padding: 6px 10px;
+  line-height: 1.5;
+}
+
+/* Ivory Mahjong Tiles */
+.ws-mj-tile {
+  width: 42px;
+  height: 58px;
+  border-radius: 7px;
+  border: 1px solid #d6d3d1;
+  border-bottom: 4px solid #a8a29e;
+  background: linear-gradient(180deg, #ffffff 0%, #f5f5f4 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0;
+  box-shadow: 0 2px 5px rgb(0 0 0 / 28%);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.ws-mj-tile.is-sm {
+  width: 30px;
+  height: 40px;
+  border-bottom-width: 2.5px;
+}
+
+.ws-mj-tile.is-sm .ws-mj-rank {
+  font-size: 12px;
+}
+
+.ws-mj-tile.is-sm .ws-mj-unit {
+  font-size: 10px;
+}
+
+.ws-mj-tile.is-playable {
+  cursor: pointer;
+}
+
+.ws-mj-tile.is-playable:hover {
+  transform: translateY(-7px);
+  box-shadow: 0 8px 16px rgb(251 191 36 / 45%);
+  border-color: #f59e0b;
+}
+
+.ws-mj-tile.is-hi {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px #fbbf24;
+}
+
+.ws-mj-rank {
+  font-size: 17px;
+  font-weight: 850;
+  line-height: 1.05;
+}
+
+.ws-mj-unit {
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1;
+}
+
+.ws-mj-tile.is-wan {
+  color: #dc2626;
+}
+
+.ws-mj-tile.is-tong {
+  color: #1d4ed8;
+}
+
+.ws-mj-tile.is-tiao {
+  color: #059669;
+}
+
+.ws-mj-hand {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.ws-mj-melds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ws-mj-meld-pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgb(251 191 36 / 22%);
+  color: #fef3c7;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ws-mj-bottom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.ws-mj-claim-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-mj-act-hu {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 0;
+  background: linear-gradient(135deg, #ef4444, #f97316);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ws-mj-act-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 0;
+  background: #f59e0b;
+  color: #1c1917;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.ws-mj-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #fde68a;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ws-mj-result-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 13px;
+  background: rgb(0 0 0 / 45%);
+  border: 1px solid #fbbf24;
+  flex-wrap: wrap;
+}
+
+.ws-mj-result-banner > div {
+  flex: 1;
+}
+
+.ws-mj-result-banner strong {
+  display: block;
+  font-size: 15px;
+  color: #fef3c7;
+}
+
+.ws-mj-result-banner span {
+  font-size: 12.5px;
+  color: #d1fae5;
+}
+
+.ws-mj-history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-mj-history > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.ws-mj-history-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.ws-mj-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+  font-size: 12px;
+}
+
+.ws-mj-history-item .is-pos,
+.ws-soc-shift-feed .is-pos {
+  color: #059669;
+}
+
+.ws-mj-history-item .is-neg {
+  color: #dc2626;
+}
+
+/* Society Shared Modules (Romance / Shops / Stocks / Joint) */
+.ws-soc-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ws-profile.ws-hub-page .ws-soc-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 16px;
+}
+
+.ws-soc-hero h3 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  color: var(--w-ink);
+}
+
+.ws-soc-hero p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--w-muted);
+  line-height: 1.55;
+}
+
+.ws-soc-hero.is-romance {
+  background: linear-gradient(135deg, rgb(244 63 94 / 8%), rgb(236 72 153 / 5%));
+  border-color: rgb(244 63 94 / 26%);
+}
+
+.ws-soc-hero.is-shop {
+  background: linear-gradient(135deg, rgb(245 158 11 / 8%), rgb(16 185 129 / 6%));
+  border-color: rgb(245 158 11 / 28%);
+}
+
+.ws-soc-hero.is-stocks {
+  background: linear-gradient(135deg, rgb(37 99 235 / 8%), rgb(124 58 237 / 6%));
+  border-color: rgb(37 99 235 / 26%);
+}
+
+.ws-soc-hero.is-joint {
+  background: linear-gradient(135deg, rgb(124 58 237 / 8%), rgb(16 185 129 / 6%));
+  border-color: rgb(124 58 237 / 28%);
+}
+
+.ws-soc-confess-bar,
+.ws-soc-open-shop-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-soc-confess-bar select,
+.ws-soc-open-shop-form select,
+.ws-soc-open-shop-form input {
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-ink);
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.ws-soc-open-shop-form input {
+  flex: 1;
+  min-width: 190px;
+}
+
+.ws-soc-pink-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 0;
+  background: linear-gradient(135deg, #ec4899, #f43f5e);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.ws-soc-toast {
+  padding: 10px 14px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.ws-soc-toast.is-ok {
+  background: rgb(16 185 129 / 12%);
+  border: 1px solid rgb(16 185 129 / 35%);
+  color: light-dark(#065f46, #6ee7b7);
+}
+
+.ws-soc-toast.is-err {
+  background: rgb(239 68 68 / 12%);
+  border: 1px solid rgb(239 68 68 / 35%);
+  color: light-dark(#991b1b, #fca5a5);
+}
+
+/* Romance & Digital Marriage Certificate Cards */
+.ws-soc-rel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+}
+
+.ws-soc-rel-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-soc-rel-card.is-married {
+  background: linear-gradient(180deg, light-dark(#fff5f5, rgb(127 29 29 / 22%)) 0%, var(--w-card) 100%);
+  border: 1.5px solid rgb(220 38 38 / 45%);
+}
+
+.ws-soc-rel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ws-soc-status-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgb(236 72 153 / 14%);
+  color: light-dark(#be185d, #f9a8d4);
+}
+
+.ws-soc-status-pill.is-married {
+  background: rgb(220 38 38 / 16%);
+  color: light-dark(#b91c1c, #fca5a5);
+}
+
+.ws-soc-intimacy {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ec4899;
+}
+
+.ws-soc-couple-names {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 17px;
+  color: var(--w-ink);
+  padding: 4px 0;
+}
+
+.ws-soc-cert-box {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #b91c1c, #dc2626);
+  color: #fef3c7;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-soc-cert-box small {
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.ws-soc-cert-box code {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.ws-soc-vow {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--w-muted);
+  line-height: 1.6;
+  font-style: italic;
+}
+
+.ws-soc-rel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 4px;
+}
+
+/* Shops & Work Shifts */
+.ws-soc-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.ws-soc-shop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ws-soc-shop-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+.ws-soc-shop-card h4 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--w-ink);
+}
+
+.ws-soc-shop-owner {
+  margin: 0;
+  font-size: 12px;
+  color: var(--w-accent);
+  font-weight: 600;
+}
+
+.ws-soc-shop-story {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--w-muted);
+  line-height: 1.55;
+}
+
+.ws-soc-prod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--w-soft);
+}
+
+.ws-soc-prod-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-soc-prod-row strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--w-ink);
+}
+
+.ws-soc-prod-row small {
+  font-size: 11px;
+  color: var(--w-muted);
+}
+
+.ws-soc-shop-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+
+.ws-soc-shift-feed ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ws-soc-shift-feed li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--w-muted);
+  padding-top: 7px;
+  border-top: 1px dashed var(--w-line);
+}
+
+.ws-soc-shift-feed li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.ws-soc-shift-feed em {
+  font-style: normal;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Stock Market */
+.ws-stk-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ws-stk-metrics {
+  display: flex;
+  gap: 18px;
+}
+
+.ws-stk-metrics > div {
+  text-align: right;
+}
+
+.ws-stk-metrics small {
+  display: block;
+  font-size: 11px;
+  color: var(--w-muted);
+}
+
+.ws-stk-metrics strong {
+  font-size: 20px;
+  color: var(--w-ink);
+}
+
+.ws-stk-metrics strong.is-up,
+.ws-stk-price-col.is-up,
+.ws-stk-hold-bar .is-up {
+  color: #ef4444;
+}
+
+.ws-stk-metrics strong.is-down,
+.ws-stk-price-col.is-down,
+.ws-stk-hold-bar .is-down {
+  color: #10b981;
+}
+
+.ws-stk-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-stk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.ws-stk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-stk-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-stk-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ws-stk-name-row strong {
+  font-size: 15px;
+  color: var(--w-ink);
+}
+
+.ws-stk-name-row code {
+  font-size: 11px;
+  color: var(--w-muted);
+}
+
+.ws-stk-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+.ws-stk-price-col {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.ws-stk-price-col strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.ws-stk-price-col span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ws-stk-chart-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--w-soft);
+}
+
+.ws-stk-spark {
+  flex-shrink: 0;
+}
+
+.ws-stk-news {
+  font-size: 11.5px;
+  color: var(--w-muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ws-stk-news span {
+  color: var(--w-ink);
+  font-weight: 650;
+}
+
+.ws-stk-hold-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgb(59 130 246 / 8%);
+  font-size: 12px;
+  color: var(--w-ink);
+}
+
+.ws-stk-trade-row {
+  display: flex;
+  gap: 7px;
+}
+
+.ws-stk-buy-btn,
+.ws-stk-sell-btn {
+  flex: 1;
+  height: 33px;
+  border-radius: 8px;
+  border: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ws-stk-buy-btn {
+  background: #ef4444;
+  color: #fff;
+}
+
+.ws-stk-buy-btn.is-soft {
+  background: rgb(239 68 68 / 14%);
+  color: light-dark(#dc2626, #fca5a5);
+}
+
+.ws-stk-sell-btn {
+  background: #10b981;
+  color: #fff;
+}
+
+.ws-stk-sell-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ws-soc-joint-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 860px) {
+  .ws-mj-middle {
+    grid-template-columns: 1fr;
+  }
+  .ws-mj-tile {
+    width: 34px;
+    height: 48px;
+  }
+  .ws-mj-rank {
+    font-size: 14px;
+  }
+}
