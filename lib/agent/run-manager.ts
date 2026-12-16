@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { getDb, type PlatformDatabase } from "@/db";
 import { isValidProviderId, type Provider, type ReasoningEffort } from "@/lib/models";
-import { resolveDynamicRateCard } from "@/lib/platform/commercial-config";
+import { getDynamicModelCatalog, resolveDynamicRateCard } from "@/lib/platform/commercial-config";
 import { priceUsageBreakdown } from "@/lib/platform/usage-cost";
 import { isCommercialSchemaMissing, resolveProjectAccountInfo, settleUsageBilling } from "@/lib/platform/wallet";
 import {
@@ -32,6 +32,50 @@ const HEARTBEAT_MS = 15_000;
 const LOST_WORKER_MS = 90_000;
 const MAX_AGENT_ITERATIONS = 50;
 const MAX_AUTO_HEAL_ROUNDS = 3;
+
+async function buildCodingModelChain(
+  db: PlatformDatabase,
+  primaryProvider: Provider,
+  primaryModel: string,
+): Promise<Array<{ provider: Provider; model: string }>> {
+  const chain: Array<{ provider: Provider; model: string }> = [];
+  const seen = new Set<string>();
+  const add = (p: Provider, m: string) => {
+    const key = `${p}/${m}`;
+    if (!p || !m || seen.has(key)) return;
+    seen.add(key);
+    chain.push({ provider: p, model: m });
+  };
+  add(primaryProvider, primaryModel);
+
+  try {
+    const catalog = await getDynamicModelCatalog(db);
+    const pool = catalog.groups
+      .filter((g) => g.keySource === "platform" && g.models.length > 0)
+      .flatMap((g) => g.models.map((m) => ({ provider: g.provider as Provider, model: m.id })));
+
+    const codingRank = (id: string): number => {
+      const m = id.toLowerCase();
+      if (/claude-fable/.test(m)) return 10;
+      if (/gpt-6\.2/.test(m)) return 18;
+      if (/gpt-6\.1/.test(m)) return 22;
+      if (/deepseek-v4-pro/.test(m)) return 26;
+      if (/gemini-2\.5-flash/.test(m)) return 32;
+      if (/claude-opus/.test(m)) return 38;
+      if (/deepseek-v4\.1-flash/.test(m)) return 44;
+      if (/claude-sonnet-4-6/.test(m)) return 85;
+      return 55;
+    };
+
+    pool.sort((a, b) => codingRank(a.model) - codingRank(b.model));
+    for (const item of pool) {
+      add(item.provider, item.model);
+    }
+  } catch {
+    // keep primary only if DB catalog lookup fails
+  }
+  return chain.slice(0, 5);
+}
 
 const AGENT_TOOLS: ChatToolDefinition[] = [
   {
@@ -682,7 +726,7 @@ class AgentRunManager {
       run.snapshot.phase = "正在初始化沙箱环境并规划需求…";
       this.emit(run, true, db);
 
-      const sandboxEnsurePromise = sandboxManager
+      let sandboxEnsurePromise = sandboxManager
         .ensure(wsKey, seedFiles)
         .then((info) => {
           run.snapshot.previewUrl = info.previewUrl;
@@ -691,7 +735,19 @@ class AgentRunManager {
         });
       // Prevent unhandled rejection if LLM stream fails before awaiting ensure
       void sandboxEnsurePromise.catch(() => {});
-      const ensureSandboxReady = () => sandboxEnsurePromise;
+      const ensureSandboxReady = async () => {
+        try {
+          return await sandboxEnsurePromise;
+        } catch {
+          // One self-heal retry in case of transient container startup race
+          sandboxEnsurePromise = sandboxManager.ensure(wsKey, seedFiles).then((info) => {
+            run.snapshot.previewUrl = info.previewUrl;
+            this.emit(run, true, db);
+            return info;
+          });
+          return await sandboxEnsurePromise;
+        }
+      };
 
       // 2. Load recent conversation messages & scan workspace files (host disk read, no container wait)
       const historyRows = await db
@@ -908,6 +964,9 @@ class AgentRunManager {
         });
       };
 
+      const modelChain = await buildCodingModelChain(db, provider, params.model);
+      let activeCandidateIdx = 0;
+
       // 3. Streaming multi-turn Agent tool loop
       for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
         if (run.controller.signal.aborted) {
@@ -923,105 +982,166 @@ class AgentRunManager {
         run.snapshot.phase = iter === 0 ? "正在思考并规划实现…" : `第 ${iter + 1} 轮：继续编写与验证…`;
         this.emit(run, false, db);
 
+        const accountCtx = await resolveProjectAccountInfo(db, params.projectId).catch(() => ({
+          accountId: null,
+          effectiveTier: "free" as const,
+        }));
+
         const liveSteps: {
           thinking: Extract<AgentStep, { kind: "thinking" }> | null;
           text: Extract<AgentStep, { kind: "text" }> | null;
         } = { thinking: null, text: null };
 
-        const usageId = crypto.randomUUID();
-        const callStarted = new Date().toISOString();
-        const accountCtx = await resolveProjectAccountInfo(db, params.projectId).catch(() => ({
-          accountId: null,
-          effectiveTier: "free" as const,
-        }));
-        const pricing = await resolveDynamicRateCard(db, provider, params.model, accountCtx.effectiveTier);
-        const rates = pricing.card;
-        await db
-          .prepare(
-            `INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
-             VALUES(?,?,?,?,?,?,'platform','pending',?,'pending',?)`,
-          )
-          .bind(
-            usageId,
-            params.projectId,
-            params.threadId,
-            params.jobId,
-            provider,
-            params.model,
-            callStarted,
-            rates ? JSON.stringify(rates) : null,
-          )
-          .run()
-          .catch(() => {});
+        let turnResult: Awaited<ReturnType<typeof streamChatCompletion>> | undefined;
+        let usedProvider: Provider = modelChain[activeCandidateIdx]?.provider ?? provider;
+        let usedModel: string = modelChain[activeCandidateIdx]?.model ?? params.model;
+        let usageId = "";
+        let pricing = await resolveDynamicRateCard(db, usedProvider, usedModel, accountCtx.effectiveTier);
+        let rates = pricing.card;
 
-        let turnResult;
-        try {
-          turnResult = await streamChatCompletion({
-            provider,
-            model: params.model,
-            reasoningEffort: params.reasoningEffort,
-            messages,
-            tools: activeTools,
-            signal: run.controller.signal,
-            onRetryWait: ({ status, attempt, delayMs, reason }) => {
-              run.snapshot.phase = `触发上游${reason || `限流 (${status})`}，${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次续跑…`;
-              this.emit(run, false, db);
-            },
-            onReasoningDelta: (chunk) => {
-              if (!liveSteps.thinking) {
-                liveSteps.thinking = {
-                  id: nextStepId(),
-                  kind: "thinking",
-                  status: "running",
-                  text: "",
-                  startedAt: Date.now(),
-                };
-                run.snapshot.steps = [...run.snapshot.steps, liveSteps.thinking];
-              }
-              liveSteps.thinking.text += chunk;
-              this.emit(run, false, db);
-            },
-            onToolDelta: (toolName) => {
-              const label =
-                toolName === "write_file" || toolName === "write_files"
-                  ? "正在编写源码文件…"
-                  : toolName === "edit_file"
-                    ? "正在生成局部修改…"
-                    : toolName === "run_command"
-                      ? "正在准备执行命令…"
-                      : `正在准备调用 ${toolName}…`;
-              if (run.snapshot.phase !== label) {
-                run.snapshot.phase = label;
-              }
-              this.emit(run, false, db);
-            },
-            onContentDelta: (chunk) => {
-              if (liveSteps.thinking && liveSteps.thinking.status === "running") {
-                liveSteps.thinking.status = "done";
-                liveSteps.thinking.endedAt = Date.now();
-              }
-              if (!liveSteps.text) {
-                liveSteps.text = {
-                  id: nextStepId(),
-                  kind: "text",
-                  status: "running",
-                  text: "",
-                  startedAt: Date.now(),
-                };
-                run.snapshot.steps = [...run.snapshot.steps, liveSteps.text];
-              }
-              run.snapshot.phase = "正在生成回复，等待保存本轮结果…";
-              liveSteps.text.text += chunk;
-              this.emit(run, false, db);
-            },
-          });
-        } catch (err) {
+        for (let candIdx = activeCandidateIdx; candIdx < modelChain.length; candIdx++) {
+          const cand = modelChain[candIdx];
+          const hasNextFallback = candIdx < modelChain.length - 1;
+          usedProvider = cand.provider;
+          usedModel = cand.model;
+          usageId = crypto.randomUUID();
+          const callStarted = new Date().toISOString();
+          pricing = await resolveDynamicRateCard(db, usedProvider, usedModel, accountCtx.effectiveTier);
+          rates = pricing.card;
+
           await db
-            .prepare("UPDATE model_usage SET status='failure', failure_kind=?, pricing_state='incomplete' WHERE id=?")
-            .bind(run.controller.signal.aborted ? "cancelled" : "provider", usageId)
+            .prepare(
+              `INSERT INTO model_usage(id,project_id,thread_id,job_id,provider,model,key_source,status,created_at,pricing_state,rate_snapshot)
+               VALUES(?,?,?,?,?,?,'platform','pending',?,'pending',?)`,
+            )
+            .bind(
+              usageId,
+              params.projectId,
+              params.threadId,
+              params.jobId,
+              usedProvider,
+              usedModel,
+              callStarted,
+              rates ? JSON.stringify(rates) : null,
+            )
             .run()
             .catch(() => {});
-          throw err;
+
+          const ttftController = new AbortController();
+          const ttftMs = /claude-sonnet-4-6/i.test(usedModel) ? 32_000 : 48_000;
+          let ttftTimer: ReturnType<typeof setTimeout> | null = hasNextFallback
+            ? setTimeout(() => {
+                ttftController.abort(new Error(`模型 ${usedModel} 首包响应超时`));
+              }, ttftMs)
+            : null;
+          const clearTtft = () => {
+            if (ttftTimer) {
+              clearTimeout(ttftTimer);
+              ttftTimer = null;
+            }
+          };
+
+          const combinedSignal = AbortSignal.any([run.controller.signal, ttftController.signal]);
+
+          try {
+            turnResult = await streamChatCompletion({
+              provider: usedProvider,
+              model: usedModel,
+              reasoningEffort: params.reasoningEffort,
+              messages,
+              tools: activeTools,
+              signal: combinedSignal,
+              maxRetries: hasNextFallback ? 1 : 3,
+              onRetryWait: ({ status, attempt, delayMs, reason }) => {
+                clearTtft();
+                run.snapshot.phase = `触发上游${reason || `限流 (${status})`}，${Math.round(delayMs / 1000)} 秒后自动第 ${attempt} 次续跑…`;
+                this.emit(run, false, db);
+              },
+              onReasoningDelta: (chunk) => {
+                clearTtft();
+                if (!liveSteps.thinking) {
+                  liveSteps.thinking = {
+                    id: nextStepId(),
+                    kind: "thinking",
+                    status: "running",
+                    text: "",
+                    startedAt: Date.now(),
+                  };
+                  run.snapshot.steps = [...run.snapshot.steps, liveSteps.thinking];
+                }
+                liveSteps.thinking.text += chunk;
+                this.emit(run, false, db);
+              },
+              onToolDelta: (toolName) => {
+                clearTtft();
+                const label =
+                  toolName === "write_file" || toolName === "write_files"
+                    ? "正在编写源码文件…"
+                    : toolName === "edit_file"
+                      ? "正在生成局部修改…"
+                      : toolName === "run_command"
+                        ? "正在准备执行命令…"
+                        : `正在准备调用 ${toolName}…`;
+                if (run.snapshot.phase !== label) {
+                  run.snapshot.phase = label;
+                }
+                this.emit(run, false, db);
+              },
+              onContentDelta: (chunk) => {
+                clearTtft();
+                if (liveSteps.thinking && liveSteps.thinking.status === "running") {
+                  liveSteps.thinking.status = "done";
+                  liveSteps.thinking.endedAt = Date.now();
+                }
+                if (!liveSteps.text) {
+                  liveSteps.text = {
+                    id: nextStepId(),
+                    kind: "text",
+                    status: "running",
+                    text: "",
+                    startedAt: Date.now(),
+                  };
+                  run.snapshot.steps = [...run.snapshot.steps, liveSteps.text];
+                }
+                run.snapshot.phase = "正在生成回复，等待保存本轮结果…";
+                liveSteps.text.text += chunk;
+                this.emit(run, false, db);
+              },
+            });
+            clearTtft();
+            break;
+          } catch (err) {
+            clearTtft();
+            await db
+              .prepare("UPDATE model_usage SET status='failure', failure_kind=?, pricing_state='incomplete' WHERE id=?")
+              .bind(run.controller.signal.aborted ? "cancelled" : "provider", usageId)
+              .run()
+              .catch(() => {});
+
+            if (run.controller.signal.aborted) {
+              throw err;
+            }
+
+            // Fail over cleanly to the next healthy coding model if we haven't emitted partial final prose yet
+            if (hasNextFallback && !liveSteps.text?.text) {
+              if (liveSteps.thinking) {
+                const dropId = liveSteps.thinking.id;
+                run.snapshot.steps = run.snapshot.steps.filter((s) => s.id !== dropId);
+                liveSteps.thinking = null;
+              }
+              const nextCand = modelChain[candIdx + 1];
+              activeCandidateIdx = candIdx + 1;
+              run.snapshot.phase = `上游 ${usedModel} 繁忙或超时，已自动无缝切换至 ${nextCand.model} 继续生成…`;
+              this.emit(run, true, db);
+              continue;
+            }
+
+            throw err;
+          }
+        }
+
+        if (!turnResult) {
+          throw new Error("所有可用模型通道暂时繁忙，请稍后重试。");
         }
 
         if (liveSteps.thinking) {
@@ -1094,8 +1214,8 @@ class AgentRunManager {
           accountId: accountCtx.accountId,
           projectId: params.projectId,
           jobId: params.jobId,
-          provider,
-          model: params.model,
+          provider: usedProvider,
+          model: usedModel,
           officialCostCny: breakdown.officialCostCny,
           billedCostCny: breakdown.billedCostCny,
           billedCredits: breakdown.billedCredits,
@@ -1120,7 +1240,7 @@ class AgentRunManager {
         messages.push({
           role: "assistant",
           content: turnResult.content || null,
-          ...(providerAcceptsReasoningHistory(provider, params.model) && turnResult.reasoning
+          ...(providerAcceptsReasoningHistory(usedProvider, usedModel) && turnResult.reasoning
             ? { reasoning_content: turnResult.reasoning }
             : {}),
           ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),

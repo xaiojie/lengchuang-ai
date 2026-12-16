@@ -258,6 +258,16 @@ function effortPayload(provider: Provider, model: string, effort?: ReasoningEffo
   return {};
 }
 
+function isHardUpstreamUnavailable(errBody: string): boolean {
+  return /quota is not enough|insufficient_quota|余额不足|额度不足|无可用渠道|no available channel|no key capacity|您无权访问|model_not_found|does not exist/i.test(
+    errBody,
+  );
+}
+
+function isSaturatedGroupError(errBody: string): boolean {
+  return /负载已饱和|overload|overloaded_error/i.test(errBody);
+}
+
 function parseResetDelayMs(res: Response, errBody: string, attempt: number): number {
   const retryAfter = res.headers.get("retry-after");
   if (retryAfter) {
@@ -613,7 +623,12 @@ async function streamAnthropicCompletion(params: {
 
     if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504 || res.status === 529) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
-      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      if (isHardUpstreamUnavailable(errBody) || (isSaturatedGroupError(errBody) && attempt >= 1)) {
+        throw new Error(
+          `Anthropic 模型请求失败（HTTP ${res.status}）：${errBody.slice(0, 300).replace(/\s+/g, " ") || res.statusText}`,
+        );
+      }
+      const backoffMs = isSaturatedGroupError(errBody) ? 2500 : parseResetDelayMs(res, errBody, attempt);
       params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason: `HTTP ${res.status}` });
       await waitWithAbort(backoffMs, params.signal);
       continue;
@@ -899,7 +914,12 @@ async function streamOpenAiResponsesCompletion(params: {
 
     if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
-      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      if (isHardUpstreamUnavailable(errBody) || (isSaturatedGroupError(errBody) && attempt >= 1)) {
+        throw new Error(
+          `Responses API 请求失败（HTTP ${res.status}）：${errBody.slice(0, 300).replace(/\s+/g, " ") || res.statusText}`,
+        );
+      }
+      const backoffMs = isSaturatedGroupError(errBody) ? 2500 : parseResetDelayMs(res, errBody, attempt);
       params.onRetryWait?.({ status: res.status, attempt: attempt + 1, delayMs: backoffMs, reason: `HTTP ${res.status}` });
       await waitWithAbort(backoffMs, params.signal);
       continue;
@@ -1243,7 +1263,11 @@ export async function streamChatCompletion(params: {
 
     if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_RETRIES) {
       const errBody = await res.text().catch(() => "");
-      const backoffMs = parseResetDelayMs(res, errBody, attempt);
+      if (isHardUpstreamUnavailable(errBody) || (isSaturatedGroupError(errBody) && attempt >= 1)) {
+        const brief = errBody.slice(0, 300).replace(/\s+/g, " ");
+        throw new Error(`模型服务请求失败（HTTP ${res.status}）：${brief || res.statusText}`);
+      }
+      const backoffMs = isSaturatedGroupError(errBody) ? 2500 : parseResetDelayMs(res, errBody, attempt);
       const reason = /rpm/i.test(errBody)
         ? "每分钟请求上限 (RPM)"
         : /concurrency/i.test(errBody)

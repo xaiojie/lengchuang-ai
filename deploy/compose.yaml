@@ -4,7 +4,7 @@ services:
     image: lengchuang-web:${LC_WEB_RELEASE:?set LC_WEB_RELEASE}
     user: "1000:1000"
     group_add:
-      - "${LC_DOCKER_GID:-994}"
+      - "${LC_DOCKER_GID:-999}"
     init: true
     restart: unless-stopped
     network_mode: host
