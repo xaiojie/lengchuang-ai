@@ -82,20 +82,32 @@ export interface OrchestrationContext {
   cards: LcCardPayload[];
 }
 
+const COMPLAINT_OR_NEGATION_RE =
+  /(为什么|为啥|怎么).{0,24}(加了|出现|返回|输出|带了|附带).{0,24}(新闻|资讯|商城|商品|比价|卡片|不相干|无关)|(不要|别再|别加|关闭|去掉|取消).{0,16}(新闻|资讯|商城|商品|比价|卡片|多\s*agent)/i;
+
+// Require explicit shopping / compare / purchase action intent (never trigger on stray nouns like "商品/价格/商城/键盘" inside legal/patent/tech docs)
 const SHOPPING_RE =
-  /(买|购买|下单|比价|多少钱|价格|便宜|商品|商城|货号|羽绒服|衣服|鞋子|零食|耳机|键盘|鼠标|礼物|送礼|京东|淘宝|天猫|拼多多|同款|推荐一款|推荐几款|选一款)/i;
+  /(想买|要买|帮我买|买一件|买个|买一台|买款|求推荐.{0,8}(买|入手)|比价|四平台|京东.{0,12}淘宝|淘宝.{0,12}(京东|拼多多)|查.{0,8}棱创商城|去棱创商城|帮我挑一款|推荐几款.{0,12}(买|送礼|性价比)|多少钱能买|哪里买便宜)/i;
+
+// Require explicit news/digest query intent (never trigger on stray mentions of "新闻/热点/资讯" inside analysis or complaints)
 const NEWS_RE =
-  /(新闻|资讯|热点|头条|今日大事|早报|晚报|行业动态|最新消息|全球媒体|国际局势|财经新闻|科技新闻|棱视资讯)/i;
+  /(今日|今天|最新|近期|实时|看看|查一下|查一查|汇总|速览|早报|晚报).{0,10}(棱视资讯|新闻|资讯|热点|头条|大事|行业动态|财经新闻|科技新闻|国际局势)|(打开|查|看|刷).{0,6}棱视资讯/i;
+
 const VIDEO_RE =
-  /(生成.*视频|做.*视频|拍.*视频|短视频|宣传片|带货视频|图生视频|文生视频|运镜|seedance|minimax|海螺视频|15秒.*视频|10秒.*视频)/i;
+  /(生成.{0,8}视频|做.{0,6}视频|拍.{0,6}视频|短视频脚本|带货视频|图生视频|文生视频|seedance|minimax.{0,6}视频|海螺视频|15秒.{0,6}视频|10秒.{0,6}视频)/i;
+
 const IMAGE_RE =
-  /(画一张|生成.*图|设计.*海报|做个.*logo|绘制|插画|封面图|宣传图|生图|头像设计)/i;
+  /(画一张|生成.{0,6}(图片|海报|插画|封面)|设计.{0,6}海报|做个.{0,6}logo|帮我画|ai\s*生图|头像设计)/i;
+
 const CODING_RE =
-  /(做个网站|做一个.*网站|开发.*应用|搭建.*系统|写个.*小程序|落地页|后台管理|全栈应用|建站|帮我开发)/i;
+  /(做个网站|做一个.{0,10}网站|帮我开发.{0,12}(应用|系统|网站|小程序)|搭建.{0,10}(网站|系统|后台)|写个.{0,8}小程序|生成.{0,8}(全栈应用|网页应用|小程序))/i;
+
+// Require explicit multi-agent orchestration intent (NEVER match plain domain words like "协同作用" / "并行处理" / "分工")
 const MULTI_AGENT_RE =
-  /(多\s*agent|orca|协同|并行|分工|调研.*并.*做|顺便.*再|同时.*查|既要.*又要)/i;
+  /(启动.{0,6}多\s*agent|多\s*agent.{0,8}(协同|并行|分工|调研)|orca.{0,8}(协同|并行|编排)|多智能体.{0,8}(协同|并行|分工))/i;
+
 const REASONING_RE =
-  /(架构设计|深度分析|全面评估|排查.*报错|根因|商业计划|PRD|需求拆解|对比分析|策略规划|推导|算法)/i;
+  /(架构设计|深度分析|全面评估|排查.{0,8}报错|根因|商业计划|PRD|需求拆解|对比分析|策略规划|推导|算法|专利|权利要求|复审|审查意见|合同审查|法律分析)/i;
 
 const INTENT_LABELS: Record<AutoRouteIntent, string> = {
   shopping: "AI 购物比价",
@@ -117,21 +129,39 @@ export function extractShoppingQuery(prompt: string): string {
   return (cleaned || prompt.trim()).slice(0, 42);
 }
 
-export function classifyIntent(prompt: string): { intent: AutoRouteIntent; subIntents: AutoRouteIntent[] } {
-  const hits: AutoRouteIntent[] = [];
-  if (SHOPPING_RE.test(prompt)) hits.push("shopping");
-  if (NEWS_RE.test(prompt)) hits.push("news");
-  if (VIDEO_RE.test(prompt)) hits.push("video");
-  if (IMAGE_RE.test(prompt)) hits.push("image");
-  if (CODING_RE.test(prompt)) hits.push("coding");
+export function classifyIntent(
+  prompt: string,
+  attachments: UploadedAttachmentInput[] = [],
+): { intent: AutoRouteIntent; subIntents: AutoRouteIntent[] } {
+  const trimmed = prompt.trim();
+  // Never fire shopping/news/multi-agent cards when user is complaining about them or negating them
+  if (COMPLAINT_OR_NEGATION_RE.test(trimmed)) {
+    return { intent: "general", subIntents: ["general"] };
+  }
 
-  if (MULTI_AGENT_RE.test(prompt) || hits.length >= 2) {
-    return { intent: "multi_agent", subIntents: hits.length ? hits : ["news", "shopping"] };
+  // Document-analysis / long-text guard: when user uploads documents or pastes a long professional text
+  // (e.g. patent review, contract, essay), default straight to deep reasoning unless they explicitly invoke multi-agent/shopping/news.
+  const hasDocAttachment = attachments.some((a) => a.kind === "text");
+  const isLongDocPrompt = trimmed.length > 360 || hasDocAttachment;
+
+  const hits: AutoRouteIntent[] = [];
+  if (SHOPPING_RE.test(trimmed)) hits.push("shopping");
+  if (NEWS_RE.test(trimmed)) hits.push("news");
+  if (!isLongDocPrompt && VIDEO_RE.test(trimmed)) hits.push("video");
+  if (!isLongDocPrompt && IMAGE_RE.test(trimmed)) hits.push("image");
+  if (!isLongDocPrompt && CODING_RE.test(trimmed)) hits.push("coding");
+
+  if (isLongDocPrompt && hits.length === 0 && !MULTI_AGENT_RE.test(trimmed)) {
+    return { intent: "reasoning", subIntents: ["reasoning"] };
+  }
+
+  if (hits.length >= 2 || (MULTI_AGENT_RE.test(trimmed) && hits.length >= 1)) {
+    return { intent: "multi_agent", subIntents: hits };
   }
   if (hits.length === 1) {
     return { intent: hits[0], subIntents: hits };
   }
-  if (REASONING_RE.test(prompt) || prompt.length > 260) {
+  if (REASONING_RE.test(trimmed) || trimmed.length > 260) {
     return { intent: "reasoning", subIntents: ["reasoning"] };
   }
   return { intent: "general", subIntents: ["general"] };
@@ -272,7 +302,7 @@ export async function prepareChatOrchestration(
     requestedEffort: ReasoningEffort | null;
   },
 ): Promise<OrchestrationContext> {
-  const { intent, subIntents } = classifyIntent(params.prompt);
+  const { intent, subIntents } = classifyIntent(params.prompt, params.attachments);
   const picked = params.autoRoute
     ? await pickOptimalModelForIntent(db, intent, params.attachments, {
         provider: params.requestedProvider,
@@ -385,10 +415,10 @@ export async function prepareChatOrchestration(
       "用户有建站/开发应用意图。先快速给出清晰的功能拆解、页面结构与技术选型建议，并提示点击下方卡片即可在棱创 AI 应用工坊一键生成可运行全栈应用。",
     );
   } else if (intent === "multi_agent") {
-    // Orca-style Coordinator: fan-out to specialist sub-agents in parallel
+    // Orca-style Coordinator: fan-out ONLY to specialist sub-agents explicitly matched by subIntents
     const subtasks: MultiAgentSubtaskResult[] = [];
-    const needShop = subIntents.includes("shopping") || SHOPPING_RE.test(params.prompt);
-    const needNews = subIntents.includes("news") || NEWS_RE.test(params.prompt) || !needShop;
+    const needShop = subIntents.includes("shopping");
+    const needNews = subIntents.includes("news");
 
     const parallelJobs: Array<Promise<void>> = [];
 
