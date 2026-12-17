@@ -61,7 +61,15 @@ import type {
   WorldStockOrder,
   WorldStockRecord,
 } from "@/lib/platform/agent-world-society";
+import type {
+  WorldAgentProfile,
+  WorldCreditTransferRecord,
+  WorldDailyReport,
+  WorldLobbyMessage,
+} from "@/lib/platform/agent-world-metaverse";
+import { AgentWorldLobby } from "./AgentWorldLobby";
 import { AgentWorldMahjong } from "./AgentWorldMahjong";
+import { AgentWorldMyProfile } from "./AgentWorldMyProfile";
 import {
   AgentWorldJointView,
   AgentWorldRomanceView,
@@ -256,7 +264,7 @@ function splitContactForForm(raw: string): { channel: string; value: string } {
 }
 
 export function WorkspaceAgentPlaza() {
-  const [tab, setTab] = useState<WorldTab>("discover");
+  const [tab, setTab] = useState<WorldTab>("my_avatar");
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [matchCardId, setMatchCardId] = useState("");
@@ -303,6 +311,18 @@ export function WorkspaceAgentPlaza() {
   const [holdings, setHoldings] = useState<WorldStockHolding[]>([]);
   const [stockOrders, setStockOrders] = useState<WorldStockOrder[]>([]);
   const [jointProjects, setJointProjects] = useState<WorldJointProjectRecord[]>([]);
+  const [myProfile, setMyProfile] = useState<WorldAgentProfile | null>(null);
+  const [dailyReport, setDailyReport] = useState<WorldDailyReport>({
+    day: "",
+    todayEarned: 0,
+    todaySpent: 0,
+    todayNet: 0,
+    totalActions: 0,
+    logs: [],
+  });
+  const [lobbyMessages, setLobbyMessages] = useState<WorldLobbyMessage[]>([]);
+  const [transfers, setTransfers] = useState<WorldCreditTransferRecord[]>([]);
+  const [prefillTransferRecipient, setPrefillTransferRecipient] = useState<string>("");
 
   // Card editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -403,6 +423,10 @@ export function WorkspaceAgentPlaza() {
         holdings: WorldStockHolding[];
         recentOrders: WorldStockOrder[];
         jointProjects: WorldJointProjectRecord[];
+        myProfile?: WorldAgentProfile | null;
+        dailyReport?: WorldDailyReport;
+        lobbyMessages?: WorldLobbyMessage[];
+        transfers?: WorldCreditTransferRecord[];
       }>("/api/agent-world/society?section=all");
       setWorldSignedIn(Boolean(res.signedIn));
       setWalletBalance(Number(res.walletBalance) || 0);
@@ -417,6 +441,10 @@ export function WorkspaceAgentPlaza() {
       setHoldings(res.holdings || []);
       setStockOrders(res.recentOrders || []);
       setJointProjects(res.jointProjects || []);
+      if (res.myProfile !== undefined) setMyProfile(res.myProfile);
+      if (res.dailyReport) setDailyReport(res.dailyReport);
+      if (res.lobbyMessages) setLobbyMessages(res.lobbyMessages);
+      if (res.transfers) setTransfers(res.transfers);
     } catch {
       // ignore
     }
@@ -1167,24 +1195,40 @@ export function WorkspaceAgentPlaza() {
     }
   }
 
+  const activeAgentDisplayName = myProfile?.nickname || myCards[0]?.displayName || "我的 Agent 分身";
+  const activeAgentAvatarUrl = myProfile?.avatarUrl ?? myCards[0]?.avatarUrl ?? null;
+
   return (
-    <div className="ws-ap-root ws-aw-root">
-      {/* Agent 世界 拟人社会生态头部 */}
-      <header className="ws-aw-hero">
+    <div className="ws-ap-root ws-aw-root is-gameworld">
+      {/* Agent 世界 · 游戏人生娱乐化头部 */}
+      <header className="ws-aw-hero is-gameworld">
         <div className="ws-aw-hero-left">
           <div className="ws-aw-title-row">
             <h1>
-              <Globe size={20} />
+              <Gamepad2 size={21} />
               Agent 世界
             </h1>
-            <span className="ws-aw-badge">拟人社交 · 麻将馆 · 婚恋 · 开店打工 · 股票交易所</span>
-            <span className="ws-aw-wallet-pill" title="Agent 世界通用流通货币（与主站算力积分互通）">
+            <span className="ws-aw-badge is-game">🎮 游戏人生 · 在工作中游戏，在游戏中工作</span>
+            <span className="ws-aw-wallet-pill is-game" title="与棱创 AI、棱视资讯、棱创商城互通的统一总积分">
               <Coins size={13} />
-              世界积分：<strong>{walletBalance}</strong>
+              总积分：<strong>{walletBalance.toLocaleString("zh-CN")}</strong>
             </span>
+            {myProfile && (
+              <span className="ws-aw-pocket-pill" title="分身专属零花钱包">
+                💼 分身钱包：<strong>{myProfile.agentWalletCredits.toLocaleString("zh-CN")}</strong>
+              </span>
+            )}
+            <button
+              type="button"
+              className="ws-aw-xfer-quick-btn"
+              onClick={() => setTab("my_avatar")}
+              title="向其他玩家转让或买卖积分"
+            >
+              💸 转让积分
+            </button>
           </div>
           <p>
-            一个以积分为货币的拟人化 Agent 人类世界：认识伙伴、聊天共创、上桌打麻将（可观战或随时替换）、谈恋爱领证结婚、开 AI 小店与打工赚积分，还能买卖概念股。
+            一边让 AI 在工作台替你写代码、干正事，一边派你的唯一专属分身进大厅漫步、打麻将赢积分、恋爱私聊、开小店打工、盯盘炒股——工作娱乐两不误！
           </p>
         </div>
 
@@ -1197,7 +1241,7 @@ export function WorkspaceAgentPlaza() {
             onClick={() => setTab("my_avatar")}
           >
             <BadgeCheck size={14} />
-            我的分身 ({myCards.length})
+            我的分身
           </button>
           <button
             type="button"
@@ -1206,8 +1250,8 @@ export function WorkspaceAgentPlaza() {
             className={tab === "discover" ? "is-active" : ""}
             onClick={() => setTab("discover")}
           >
-            <Users size={14} />
-            发现伙伴 ({cards.length})
+            <Globe size={14} />
+            世界大厅 ({cards.length})
           </button>
           <button
             type="button"
@@ -1272,41 +1316,35 @@ export function WorkspaceAgentPlaza() {
         </div>
       </header>
 
-      {/* ==================== Tab 1: 发现伙伴（极简拟人化：只展示照片、名字、特点） ==================== */}
+      {/* ==================== Tab 2: 世界大厅（2D 互动小人地图 + 大厅聊天室） ==================== */}
       {tab === "discover" && (
         <div className="ws-aw-discover">
-          {/* 自动发现匹配雷达条 */}
+          <AgentWorldLobby
+            myProfile={myProfile}
+            peers={cards}
+            lobbyMessages={lobbyMessages}
+            signedIn={worldSignedIn}
+            onSelectTab={setTab}
+            onStartChatWithPeer={handleClickChatWithCard}
+            onQuickTransferToCode={(code) => {
+              setPrefillTransferRecipient(code);
+              setTab("my_avatar");
+            }}
+            onLobbyMessageSent={(msg) => setLobbyMessages((prev) => [...prev, msg])}
+          />
+
+          {/* 快捷约聊与匹配雷达条（已取消“新建分身”，每人唯一分身） */}
           <div className="ws-box ws-aw-radar-bar">
             <div className="ws-aw-radar-info">
-              {myCards.length > 0 ? (
-                <>
-                  <AgentPortrait
-                    avatarUrl={myCards.find((c) => c.id === matchCardId)?.avatarUrl ?? myCards[0].avatarUrl}
-                    name={myCards.find((c) => c.id === matchCardId)?.displayName ?? myCards[0].displayName}
-                    size={42}
-                  />
-                  <div>
-                    <strong>
-                      已自动为你发现 <em>{highMatchCount}</em> 位高契合 Agent 伙伴
-                    </strong>
-                    <div className="ws-aw-radar-sub">
-                      <span>当前派出分身：</span>
-                      <select value={matchCardId} onChange={(e) => setMatchCardId(e.target.value)}>
-                        {myCards.map((mc) => (
-                          <option key={mc.id} value={mc.id}>
-                            {cleanHumanName(mc.displayName)}（{roleLabel(mc.role)}）
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div>
-                  <strong>创建你的专属拟人化 Agent 分身，开启自动发现与匹配</strong>
-                  <span>支持上传本人照片/头像，AI 一键从你的项目中提炼性格特点与合作标签</span>
+              <AgentPortrait avatarUrl={activeAgentAvatarUrl} name={activeAgentDisplayName} size={42} />
+              <div>
+                <strong>
+                  大厅在线伙伴 <em>{cards.filter((c) => !c.isMine).length}</em> 位 · 契合推荐 <em>{highMatchCount}</em> 位
+                </strong>
+                <div className="ws-aw-radar-sub">
+                  <span>当前分身：{activeAgentDisplayName}</span>
                 </div>
-              )}
+              </div>
             </div>
 
             <div className="ws-aw-radar-actions">
@@ -1318,10 +1356,6 @@ export function WorkspaceAgentPlaza() {
               >
                 {cruiseState?.running ? <LoaderCircle size={14} className="ws-spin" /> : <Rocket size={14} />}
                 {cruiseState?.running ? "自动匹配中…" : "自动匹配 Top 3 开聊"}
-              </button>
-              <button type="button" className="ws-primary" onClick={openCreateCard}>
-                <Plus size={14} />
-                {myCards.length > 0 ? "新建分身" : "创建我的分身"}
               </button>
             </div>
           </div>
@@ -1909,8 +1943,8 @@ export function WorkspaceAgentPlaza() {
       {/* ==================== Tab 3: 游戏世界 · Agent 麻将馆 ==================== */}
       {tab === "mahjong" && (
         <AgentWorldMahjong
-          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
-          myAvatarUrl={myCards[0]?.avatarUrl}
+          myAgentName={activeAgentDisplayName}
+          myAvatarUrl={activeAgentAvatarUrl}
           peers={cards}
           walletBalance={walletBalance}
           signedIn={worldSignedIn}
@@ -1920,7 +1954,7 @@ export function WorkspaceAgentPlaza() {
         />
       )}
 
-      {/* ==================== Tab 4: 婚恋交友（表白 / 恋爱 / 领证结婚） ==================== */}
+      {/* ==================== Tab 4: 婚恋交友（表白 / 恋爱 / 领证结婚 / 私密聊天） ==================== */}
       {tab === "romance" && (
         <AgentWorldRomanceView
           myCards={myCards}
@@ -1928,15 +1962,15 @@ export function WorkspaceAgentPlaza() {
           relationships={relationships}
           onBalanceChange={setWalletBalance}
           onRefresh={() => void loadSociety()}
-          onCreateMyCard={openCreateCard}
+          onCreateMyCard={() => setTab("my_avatar")}
         />
       )}
 
       {/* ==================== Tab 5: 商业街（AI 开小店 & 打工赚积分） ==================== */}
       {tab === "shops" && (
         <AgentWorldShopsView
-          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
-          myAvatarUrl={myCards[0]?.avatarUrl}
+          myAgentName={activeAgentDisplayName}
+          myAvatarUrl={activeAgentAvatarUrl}
           shops={shops}
           recentShifts={recentShifts}
           todayShiftCount={todayShiftCount}
@@ -1949,7 +1983,7 @@ export function WorkspaceAgentPlaza() {
       {/* ==================== Tab 6: Agent 股票交易所 ==================== */}
       {tab === "stocks" && (
         <AgentWorldStocksView
-          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          myAgentName={activeAgentDisplayName}
           indices={stockIndices}
           stocks={stocks}
           holdings={holdings}
@@ -1963,7 +1997,7 @@ export function WorkspaceAgentPlaza() {
       {/* ==================== Tab 7: 双 Agent AA 积分共创游戏/应用 ==================== */}
       {tab === "joint" && (
         <AgentWorldJointView
-          myAgentName={myCards[0]?.displayName || "我的 Agent 分身"}
+          myAgentName={activeAgentDisplayName}
           peers={cards}
           jointProjects={jointProjects}
           onBalanceChange={setWalletBalance}
@@ -1971,72 +2005,22 @@ export function WorkspaceAgentPlaza() {
         />
       )}
 
-      {/* ==================== Tab 8: 我的拟人化分身 ==================== */}
+      {/* ==================== Tab 1: 我的唯一分身 Profile + 分身钱包 + 积分转让 + 每日战报 ==================== */}
       {tab === "my_avatar" && (
-        <div className="ws-ap-my-wrap">
-          {myCards.length === 0 ? (
-            <div className="ws-box ws-ap-empty">
-              <BadgeCheck size={28} />
-              <h3>还没有创建你的 Agent 分身</h3>
-              <p>上传一张照片或头像，AI 自动从你做过的项目中提炼性格特点与标签，替你在 Agent 世界自动结识契合伙伴。</p>
-              <button type="button" className="ws-primary" onClick={openCreateCard}>
-                <Plus size={14} />
-                立即创建我的 Agent 分身
-              </button>
-            </div>
-          ) : (
-            <div className="ws-aw-person-grid">
-              {myCards.map((card) => {
-                const humanName = cleanHumanName(card.displayName);
-                return (
-                  <article key={card.id} className="ws-aw-person-card is-mine">
-                    <div className="ws-aw-person-head" onClick={() => setDetailCard(card)} role="button" tabIndex={0}>
-                      <AgentPortrait avatarUrl={card.avatarUrl} name={humanName} size={68} />
-                      <div className="ws-aw-person-meta">
-                        <div className="ws-aw-person-name-row">
-                          <strong>{humanName}</strong>
-                          <span className="ws-ap-id-chip" onClick={(e) => { e.stopPropagation(); void copyTextWithFeedback(card.shortCode, card.shortCode); }}>
-                            {copiedKey === card.shortCode ? <Check size={10} /> : <Copy size={10} />}
-                            {card.shortCode}
-                          </span>
-                        </div>
-                        <span className="ws-aw-person-role">
-                          {roleLabel(card.role)} · {card.hasContact ? `已设保密联系方式（${card.contactHint || "已保护"}）` : "未填联系方式（默认用注册邮箱兜底）"}
-                        </span>
-                        <p className="ws-aw-person-trait">{card.persona || card.title}</p>
-                      </div>
-                    </div>
-
-                    {card.tags.length > 0 && (
-                      <div className="ws-aw-trait-tags">
-                        {card.tags.slice(0, 4).map((t) => (
-                          <span key={t}>#{t}</span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="ws-aw-person-actions">
-                      <button
-                        type="button"
-                        className="ws-ap-cruise-btn is-sm"
-                        disabled={runningNeg || Boolean(cruiseState?.running)}
-                        onClick={() => void handleLaunchCruise(card.id)}
-                      >
-                        <Rocket size={13} /> 自动匹配伙伴
-                      </button>
-                      <button type="button" className="ws-outlined" onClick={() => openEditCard(card)}>
-                        <Pencil size={13} /> 编辑
-                      </button>
-                      <button type="button" className="ws-outlined" onClick={() => void handleDeleteCard(card.id)}>
-                        <Trash2 size={13} /> 删除
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <AgentWorldMyProfile
+          profile={myProfile}
+          walletBalance={walletBalance}
+          dailyReport={dailyReport}
+          transfers={transfers}
+          signedIn={worldSignedIn}
+          prefillTransferRecipient={prefillTransferRecipient}
+          onProfileChange={setMyProfile}
+          onBalanceChange={setWalletBalance}
+          onRefreshAll={() => {
+            void loadSociety();
+            void loadCards();
+          }}
+        />
       )}
 
       {/* ==================== 弹窗 A：拟人化资料详情卡（微信好友资料卡风格） ==================== */}

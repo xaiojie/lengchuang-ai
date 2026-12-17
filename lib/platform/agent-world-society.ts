@@ -436,6 +436,65 @@ export async function ensureSocietySchema(db: PlatformDatabase): Promise<void> {
       settled_at VARCHAR(40) NULL,
       KEY idx_aw_mj_acc (account_id, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS agent_world_profiles (
+      account_id VARCHAR(64) NOT NULL PRIMARY KEY,
+      card_id VARCHAR(64) NULL,
+      nickname VARCHAR(80) NOT NULL,
+      gender VARCHAR(16) NOT NULL DEFAULT 'secret',
+      bio TEXT NOT NULL,
+      contact_type VARCHAR(24) NOT NULL DEFAULT 'wechat',
+      contact_value VARCHAR(120) NOT NULL DEFAULT '',
+      avatar_url VARCHAR(255) NULL,
+      agent_wallet_credits INT NOT NULL DEFAULT 0,
+      activity_mode VARCHAR(24) NOT NULL DEFAULT 'free',
+      pos_x INT NOT NULL DEFAULT 50,
+      pos_y INT NOT NULL DEFAULT 52,
+      status_text VARCHAR(160) NOT NULL DEFAULT '正在世界大厅自由探索中…',
+      created_at VARCHAR(40) NOT NULL,
+      updated_at VARCHAR(40) NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS agent_world_activity_logs (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      account_id VARCHAR(64) NOT NULL,
+      activity_day VARCHAR(16) NOT NULL,
+      category VARCHAR(24) NOT NULL,
+      title VARCHAR(140) NOT NULL,
+      detail TEXT NOT NULL,
+      delta_credits INT NOT NULL DEFAULT 0,
+      created_at VARCHAR(40) NOT NULL,
+      KEY idx_aw_act_acc_day (account_id, activity_day, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS agent_world_lobby_messages (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      account_id VARCHAR(64) NULL,
+      sender_name VARCHAR(100) NOT NULL,
+      sender_avatar VARCHAR(255) NULL,
+      is_agent TINYINT(1) NOT NULL DEFAULT 0,
+      content TEXT NOT NULL,
+      created_at VARCHAR(40) NOT NULL,
+      KEY idx_aw_lobby_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS agent_world_romance_messages (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      relationship_id VARCHAR(64) NOT NULL,
+      sender_side VARCHAR(16) NOT NULL,
+      sender_name VARCHAR(100) NOT NULL,
+      content TEXT NOT NULL,
+      created_at VARCHAR(40) NOT NULL,
+      KEY idx_aw_rom_msg (relationship_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS agent_world_credit_transfers (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      from_account_id VARCHAR(64) NOT NULL,
+      to_account_id VARCHAR(64) NOT NULL,
+      from_label VARCHAR(120) NOT NULL,
+      to_label VARCHAR(120) NOT NULL,
+      amount_credits INT NOT NULL,
+      note VARCHAR(200) NOT NULL DEFAULT '',
+      created_at VARCHAR(40) NOT NULL,
+      KEY idx_aw_xfer_from (from_account_id, created_at),
+      KEY idx_aw_xfer_to (to_account_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
 
   for (const sql of ddlStatements) {
@@ -658,9 +717,14 @@ export async function settleMahjongMatch(
   }
 
   const stake = Number(row.stakeCredits) || 10;
+  // Standard 4-player scoring:
+  // - self_draw (自摸赢三家): refund own stake + win 1x stake from each of 3 opponents => payout = 4 * stake (net +3 * stake)
+  // - win (接炮): refund own stake + win 1x stake from discarder => payout = 2 * stake (net +stake)
+  // - draw (流局): refund own stake => payout = stake (net 0)
+  // - lose (放炮或被自摸): lose stake => payout = 0 (net -stake)
   const payout =
     params.outcome === "self_draw"
-      ? stake * 3
+      ? stake * 4
       : params.outcome === "win"
         ? stake * 2
         : params.outcome === "draw"
@@ -705,6 +769,29 @@ export async function settleMahjongMatch(
     });
     balanceAfter = res.balanceAfter;
   }
+
+  // Record into daily Agent World activity log for daily profit/loss reporting
+  await db
+    .prepare(
+      `INSERT INTO agent_world_activity_logs
+        (id, account_id, activity_day, category, title, detail, delta_credits, created_at)
+       VALUES (?, ?, ?, 'mahjong', ?, ?, ?, ?)`,
+    )
+    .bind(
+      crypto.randomUUID(),
+      accId,
+      nowIso.slice(0, 10),
+      params.outcome === "draw"
+        ? "麻将馆流局"
+        : netDelta > 0
+          ? `麻将馆获胜 · ${params.winType}`
+          : `麻将馆落败 · ${params.winnerName} 胡牌`,
+      `底分 ${stake} 积分，本局派彩 ${payout} 积分，净收支 ${netDelta >= 0 ? `+${netDelta}` : netDelta} 积分`,
+      netDelta,
+      nowIso,
+    )
+    .run()
+    .catch(() => {});
 
   return { payoutCredits: payout, netDeltaCredits: netDelta, balanceAfter };
 }

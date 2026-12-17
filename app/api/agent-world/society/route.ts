@@ -15,6 +15,20 @@ import {
   tradeStock,
   workShopShift,
 } from "@/lib/platform/agent-world-society";
+import {
+  dispatchAgentAutonomousTask,
+  getDailyAgentReport,
+  getOrInitAgentProfile,
+  listCreditTransfers,
+  listLobbyMessages,
+  listRomanceMessages,
+  moveAgentWalletCredits,
+  postLobbyMessage,
+  sendRomanceMessage,
+  transferCreditsToUser,
+  updateAgentProfile,
+  type AgentActivityMode,
+} from "@/lib/platform/agent-world-metaverse";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { ensureVisitor } from "@/lib/platform/sessions";
 import { getWalletForAccount } from "@/lib/platform/wallet";
@@ -61,14 +75,28 @@ export function GET(request: Request) {
       const jointProjects = await listJointProjects(db, accountId);
       return reply({ walletBalance, signedIn: Boolean(accountId), jointProjects }, 200, visitor.cookie);
     }
+    if (section === "lobby") {
+      const lobbyMessages = await listLobbyMessages(db);
+      return reply({ walletBalance, signedIn: Boolean(accountId), lobbyMessages }, 200, visitor.cookie);
+    }
+    if (section === "romance_chat") {
+      const relId = new URL(request.url).searchParams.get("relationshipId") || "";
+      const messages = await listRomanceMessages(db, accountId, relId);
+      return reply({ messages }, 200, visitor.cookie);
+    }
 
-    const [matches, relationships, shopsData, stockData, jointProjects] = await Promise.all([
-      listMahjongMatches(db, accountId),
-      listRelationships(db, accountId),
-      listShopsAndShifts(db, accountId),
-      getStockMarket(db, accountId),
-      listJointProjects(db, accountId),
-    ]);
+    const [matches, relationships, shopsData, stockData, jointProjects, myProfile, dailyReport, lobbyMessages, transfers] =
+      await Promise.all([
+        listMahjongMatches(db, accountId),
+        listRelationships(db, accountId),
+        listShopsAndShifts(db, accountId),
+        getStockMarket(db, accountId),
+        listJointProjects(db, accountId),
+        getOrInitAgentProfile(db, { ownerId: visitor.ownerId, accountId }),
+        getDailyAgentReport(db, accountId),
+        listLobbyMessages(db),
+        listCreditTransfers(db, accountId),
+      ]);
 
     return reply(
       {
@@ -82,6 +110,10 @@ export function GET(request: Request) {
         holdings: stockData.holdings,
         recentOrders: stockData.recentOrders,
         jointProjects,
+        myProfile,
+        dailyReport,
+        lobbyMessages,
+        transfers,
       },
       200,
       visitor.cookie,
@@ -196,6 +228,58 @@ export function POST(request: Request) {
       case "joint_contribute": {
         const res = await contributeJointProjectPartnerShare(db, accountId, String(body.jointProjectId || ""));
         return reply(res, 200, visitor.cookie);
+      }
+      case "profile_update": {
+        const profile = await updateAgentProfile(db, { ownerId: visitor.ownerId, accountId }, {
+          nickname: typeof body.nickname === "string" ? body.nickname : undefined,
+          gender: typeof body.gender === "string" ? body.gender : undefined,
+          bio: typeof body.bio === "string" ? body.bio : undefined,
+          contactType: typeof body.contactType === "string" ? body.contactType : undefined,
+          contactValue: typeof body.contactValue === "string" ? body.contactValue : undefined,
+          avatarUrl: typeof body.avatarUrl === "string" || body.avatarUrl === null ? body.avatarUrl : undefined,
+          activityMode: typeof body.activityMode === "string" ? body.activityMode : undefined,
+          posX: typeof body.posX === "number" ? body.posX : undefined,
+          posY: typeof body.posY === "number" ? body.posY : undefined,
+          statusText: typeof body.statusText === "string" ? body.statusText : undefined,
+        });
+        return reply({ profile }, 200, visitor.cookie);
+      }
+      case "agent_wallet_deposit":
+      case "agent_wallet_withdraw": {
+        const res = await moveAgentWalletCredits(db, { ownerId: visitor.ownerId, accountId }, {
+          direction: action === "agent_wallet_deposit" ? "deposit" : "withdraw",
+          amount: Number(body.amount) || 0,
+        });
+        return reply(res, 200, visitor.cookie);
+      }
+      case "credit_transfer": {
+        const res = await transferCreditsToUser(db, { ownerId: visitor.ownerId, accountId }, {
+          recipient: String(body.recipient || ""),
+          amount: Number(body.amount) || 0,
+          note: typeof body.note === "string" ? body.note : "",
+        });
+        return reply(res, 200, visitor.cookie);
+      }
+      case "agent_dispatch": {
+        const mode = (["free", "mahjong", "work", "stock", "social"].includes(String(body.mode))
+          ? String(body.mode)
+          : "free") as AgentActivityMode;
+        const res = await dispatchAgentAutonomousTask(db, { ownerId: visitor.ownerId, accountId }, mode);
+        return reply(res, 200, visitor.cookie);
+      }
+      case "lobby_send": {
+        const message = await postLobbyMessage(db, { ownerId: visitor.ownerId, accountId }, {
+          content: String(body.content || ""),
+          isAgent: Boolean(body.isAgent),
+        });
+        return reply({ message }, 201, visitor.cookie);
+      }
+      case "romance_chat_send": {
+        const res = await sendRomanceMessage(db, accountId, {
+          relationshipId: String(body.relationshipId || ""),
+          content: String(body.content || ""),
+        });
+        return reply(res, 201, visitor.cookie);
       }
       default:
         throw new ApiError(400, `未知操作类型：${action}`);

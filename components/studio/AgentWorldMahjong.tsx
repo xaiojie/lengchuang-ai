@@ -111,19 +111,29 @@ export function AgentWorldMahjong({
   const [fastMode, setFastMode] = useState<boolean>(false);
   const [starting, setStarting] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  const [autoExitBanner, setAutoExitBanner] = useState<string>("");
+  const [opponentCredits, setOpponentCredits] = useState<[number, number, number]>([120, 95, 70]);
+  const [seatRoundDelta, setSeatRoundDelta] = useState<[number, number, number, number]>([0, 0, 0, 0]);
+  const [opponentShift, setOpponentShift] = useState<number>(0);
 
   const opponents = useMemo(() => {
-    const others = peers.filter((c) => !c.isMine).slice(0, 3);
+    const others = peers.filter((c) => !c.isMine);
     const defaults = [
       { displayName: "林知行", avatarUrl: null as string | null },
       { displayName: "顾星遥", avatarUrl: null as string | null },
       { displayName: "苏禾", avatarUrl: null as string | null },
+      { displayName: "陈序", avatarUrl: null as string | null },
+      { displayName: "陆川", avatarUrl: null as string | null },
     ];
-    return [0, 1, 2].map((i) => ({
-      name: cleanName(others[i]?.displayName || defaults[i].displayName),
-      avatarUrl: others[i]?.avatarUrl || defaults[i].avatarUrl,
-    }));
-  }, [peers]);
+    const pool = others.length >= 3 ? others : defaults;
+    return [0, 1, 2].map((i) => {
+      const picked = pool[(i + opponentShift) % pool.length] ?? defaults[i];
+      return {
+        name: cleanName(picked.displayName),
+        avatarUrl: picked.avatarUrl ?? null,
+      };
+    });
+  }, [peers, opponentShift]);
 
   const [table, setTable] = useState<TableState>(() => ({
     phase: "idle",
@@ -170,18 +180,65 @@ export function AgentWorldMahjong({
           },
         );
         onBalanceChange(res.balanceAfter);
-        setTable((prev) => ({
-          ...prev,
-          phase: "finished",
-          result: {
-            outcome,
-            winnerSeat,
-            winnerName,
-            winType,
-            payoutCredits: res.payoutCredits,
-            netDeltaCredits: res.netDeltaCredits,
-          },
-        }));
+
+        // Update all 4 players' visible credits transparently and auto-kick any bust AI or user
+        const curStake = table.stake || stake;
+        const deltas: [number, number, number, number] = [0, 0, 0, 0];
+        if (outcome === "self_draw" && winnerSeat !== null) {
+          for (let s = 0; s < 4; s++) {
+            deltas[s] = s === winnerSeat ? curStake * 3 : -curStake;
+          }
+        } else if (outcome !== "draw" && winnerSeat !== null) {
+          const loserSeat = table.lastDiscard?.seat ?? ((winnerSeat + 3) % 4);
+          deltas[winnerSeat] = curStake;
+          if (loserSeat !== winnerSeat) deltas[loserSeat] = -curStake;
+          if (winnerSeat !== 0 && deltas[0] === 0) deltas[0] = -curStake;
+        }
+        deltas[0] = res.netDeltaCredits;
+        setSeatRoundDelta(deltas);
+
+        const nextOppCredits: [number, number, number] = [
+          Math.max(0, opponentCredits[0] + deltas[1]),
+          Math.max(0, opponentCredits[1] + deltas[2]),
+          Math.max(0, opponentCredits[2] + deltas[3]),
+        ];
+        const bustLogs: string[] = [];
+        let rotated = false;
+        for (let i = 0; i < 3; i++) {
+          if (nextOppCredits[i] < curStake) {
+            bustLogs.push(`牌友「${opponents[i].name}」积分不足（剩 ${nextOppCredits[i]} 分）已自动退出牌桌，新牌友入座补位！`);
+            nextOppCredits[i] = 80 + i * 25;
+            rotated = true;
+          }
+        }
+        setOpponentCredits(nextOppCredits);
+        if (rotated) setOpponentShift((s) => s + 1);
+
+        if (res.balanceAfter < curStake) {
+          setAutoExitBanner(
+            `本局已结算（净收支 ${res.netDeltaCredits >= 0 ? `+${res.netDeltaCredits}` : res.netDeltaCredits} 积分）。您当前总积分（${res.balanceAfter} 积分）不足本桌底分（${curStake} 积分），已自动退出牌桌！可切换更低底分或前往「开店打工」赚积分。`,
+          );
+          setTable((prev) => ({
+            ...prev,
+            phase: "idle",
+            log: [...prev.log, ...bustLogs, `你的积分不足 ${curStake}，已自动退出牌桌。`],
+            result: null,
+          }));
+        } else {
+          setTable((prev) => ({
+            ...prev,
+            phase: "finished",
+            log: bustLogs.length ? [...prev.log, ...bustLogs] : prev.log,
+            result: {
+              outcome,
+              winnerSeat,
+              winnerName,
+              winType,
+              payoutCredits: res.payoutCredits,
+              netDeltaCredits: res.netDeltaCredits,
+            },
+          }));
+        }
         onRefreshSociety();
       } catch (err) {
         setError(errorText(err));
@@ -210,6 +267,15 @@ export function AgentWorldMahjong({
       setError("请先登录棱创 AI 账号后再使用积分开局打麻将。");
       return;
     }
+    if (walletBalance < stake) {
+      const msg = `当前总积分（${walletBalance} 积分）不足本桌底分（${stake} 积分），已自动退出牌桌！请调低底分或前往「开店打工」赚取积分。`;
+      setAutoExitBanner(msg);
+      setError(msg);
+      setTable((prev) => ({ ...prev, phase: "idle", result: null }));
+      return;
+    }
+    setAutoExitBanner("");
+    setSeatRoundDelta([0, 0, 0, 0]);
     setStarting(true);
     setError("");
     settlingRef.current = false;
@@ -769,6 +835,9 @@ export function AgentWorldMahjong({
       </div>
 
       {error && <p className="sbx-sync-err" style={{ margin: 0 }}>{error}</p>}
+      {autoExitBanner && !error && (
+        <div className="ws-soc-toast is-err">{autoExitBanner}</div>
+      )}
 
       {/* 翡翠麻将桌主区域 */}
       <div className="ws-mj-felt">
@@ -778,14 +847,14 @@ export function AgentWorldMahjong({
             <h3>选好底分，立即派「{cleanName(myAgentName)}」上桌切磋！</h3>
             <p>
               规则：108 张标准万/筒/条麻将，支持碰、杠、平胡、碰碰胡、七对子与清一色。
-              接炮赢 <strong>2 倍底分</strong>（净赢 +{stake} 积分），自摸赢 <strong>3 倍底分</strong>（净赢 +{stake * 2} 积分），流局退还底分。
-              积分仅限站内娱乐与 AI 算力消费，当前余额 <strong>{walletBalance} 积分</strong>。
+              入场先押 <strong>{stake} 积分</strong>：接炮胡牌派彩 <strong>{stake * 2} 积分</strong>（净赢 +{stake}），自摸通吃三家派彩 <strong>{stake * 4} 积分</strong>（净赢 +{stake * 3}），流局退还 {stake} 积分（净 0）。
+              任意玩家积分不足底分将<strong>自动退出牌桌</strong>！当前总积分：<strong>{walletBalance}</strong>。
             </p>
             <div className="ws-mj-idle-seats">
-              <span>东家：{cleanName(myAgentName)}（我方）</span>
-              <span>南家：{opponents[0].name}</span>
-              <span>西家：{opponents[1].name}</span>
-              <span>北家：{opponents[2].name}</span>
+              <span>东家：{cleanName(myAgentName)}（{walletBalance} 分）</span>
+              <span>南家：{opponents[0].name}（{opponentCredits[0]} 分）</span>
+              <span>西家：{opponents[1].name}（{opponentCredits[1]} 分）</span>
+              <span>北家：{opponents[2].name}（{opponentCredits[2]} 分）</span>
             </div>
             <button type="button" className="ws-mj-start-big" disabled={starting} onClick={() => void handleStartGame()}>
               <Play size={16} /> 立即发牌开打（入场 {stake} 积分）
@@ -798,6 +867,12 @@ export function AgentWorldMahjong({
               <div className="ws-mj-seat-badge">
                 <span className="ws-mj-wind">{table.seats[2]?.wind}</span>
                 <strong>{table.seats[2]?.name}</strong>
+                <span className="ws-mj-seat-credits">🪙 {opponentCredits[1]} 分</span>
+                {table.phase === "finished" && seatRoundDelta[2] !== 0 && (
+                  <em className={seatRoundDelta[2] > 0 ? "is-pos" : "is-neg"}>
+                    {seatRoundDelta[2] > 0 ? `+${seatRoundDelta[2]}` : seatRoundDelta[2]}
+                  </em>
+                )}
                 <small>{table.seats[2]?.hand.length} 张</small>
               </div>
               {table.seats[2]?.speech && <div className="ws-mj-speech">{table.seats[2].speech}</div>}
@@ -818,6 +893,12 @@ export function AgentWorldMahjong({
                 <div className="ws-mj-seat-badge">
                   <span className="ws-mj-wind">{table.seats[3]?.wind}</span>
                   <strong>{table.seats[3]?.name}</strong>
+                  <span className="ws-mj-seat-credits">🪙 {opponentCredits[2]} 分</span>
+                  {table.phase === "finished" && seatRoundDelta[3] !== 0 && (
+                    <em className={seatRoundDelta[3] > 0 ? "is-pos" : "is-neg"}>
+                      {seatRoundDelta[3] > 0 ? `+${seatRoundDelta[3]}` : seatRoundDelta[3]}
+                    </em>
+                  )}
                   <small>{table.seats[3]?.hand.length} 张</small>
                 </div>
                 {table.seats[3]?.speech && <div className="ws-mj-speech">{table.seats[3].speech}</div>}
@@ -866,6 +947,12 @@ export function AgentWorldMahjong({
                 <div className="ws-mj-seat-badge">
                   <span className="ws-mj-wind">{table.seats[1]?.wind}</span>
                   <strong>{table.seats[1]?.name}</strong>
+                  <span className="ws-mj-seat-credits">🪙 {opponentCredits[0]} 分</span>
+                  {table.phase === "finished" && seatRoundDelta[1] !== 0 && (
+                    <em className={seatRoundDelta[1] > 0 ? "is-pos" : "is-neg"}>
+                      {seatRoundDelta[1] > 0 ? `+${seatRoundDelta[1]}` : seatRoundDelta[1]}
+                    </em>
+                  )}
                   <small>{table.seats[1]?.hand.length} 张</small>
                 </div>
                 {table.seats[1]?.speech && <div className="ws-mj-speech">{table.seats[1].speech}</div>}
@@ -892,14 +979,14 @@ export function AgentWorldMahjong({
                       : `${table.result.winnerName} 获胜 · ${table.result.winType}`}
                   </strong>
                   <span>
-                    本局积分结算：
+                    入场底分 -{table.stake} · 本局派彩 +{table.result.payoutCredits} · 净收支：
                     <b>
                       {table.result.netDeltaCredits > 0
                         ? `+${table.result.netDeltaCredits}`
                         : table.result.netDeltaCredits}{" "}
                       积分
                     </b>
-                    （已实时同步至账户余额）
+                    （当前总积分：{walletBalance}）
                   </span>
                 </div>
                 <button type="button" className="ws-primary" onClick={() => void handleStartGame()}>
@@ -914,6 +1001,7 @@ export function AgentWorldMahjong({
                 <div className="ws-mj-seat-badge is-me">
                   <span className="ws-mj-wind">东</span>
                   <strong>{table.seats[0]?.name}</strong>
+                  <span className="ws-mj-seat-credits is-me">🪙 {walletBalance} 分</span>
                   <em>{humanControl ? "🙋 人类亲自出牌" : "🤖 Agent 代打中"}</em>
                 </div>
                 {table.seats[0]?.speech && <div className="ws-mj-speech is-me">{table.seats[0].speech}</div>}

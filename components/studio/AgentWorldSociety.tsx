@@ -12,11 +12,13 @@ import {
   Heart,
   HeartHandshake,
   LoaderCircle,
+  MessageCircleHeart,
   Minus,
   Plus,
   RefreshCw,
   Rocket,
   Search,
+  Send,
   ShoppingBag,
   Sparkles,
   Store,
@@ -25,6 +27,7 @@ import {
 } from "lucide-react";
 import { api, errorText } from "@/lib/browser-api";
 import type { AgentPlazaCard } from "@/lib/platform/agent-plaza";
+import type { WorldRomanceMessage } from "@/lib/platform/agent-world-metaverse";
 import type {
   WorldJointProjectRecord,
   WorldRelationshipRecord,
@@ -192,9 +195,61 @@ export function AgentWorldRomanceView({
   const [busyKey, setBusyKey] = useState("");
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
+  const [openChatRelId, setOpenChatRelId] = useState<string>("");
+  const [chatMsgsByRel, setChatMsgsByRel] = useState<Record<string, WorldRomanceMessage[]>>({});
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
 
   const candidates = peers.filter((c) => !c.isMine);
   const myCard = myCards[0] ?? null;
+
+  async function togglePrivateChat(relId: string) {
+    if (openChatRelId === relId) {
+      setOpenChatRelId("");
+      return;
+    }
+    setOpenChatRelId(relId);
+    setChatLoading(true);
+    setErr("");
+    try {
+      const res = await api<{ messages: WorldRomanceMessage[] }>(
+        `/api/agent-world/society?section=romance_chat&relationshipId=${encodeURIComponent(relId)}`,
+      );
+      setChatMsgsByRel((prev) => ({ ...prev, [relId]: res.messages || [] }));
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function handleSendPrivateChat(relId: string) {
+    const content = chatDraft.trim();
+    if (!content || busyKey) return;
+    setBusyKey(`chat-${relId}`);
+    setErr("");
+    try {
+      const res = await api<{
+        userMsg: WorldRomanceMessage;
+        partnerMsg: WorldRomanceMessage;
+        nextIntimacy: number;
+      }>("/api/agent-world/society", {
+        action: "romance_chat_send",
+        relationshipId: relId,
+        content,
+      });
+      setChatMsgsByRel((prev) => ({
+        ...prev,
+        [relId]: [...(prev[relId] || []), res.userMsg, res.partnerMsg],
+      }));
+      setChatDraft("");
+      onRefresh();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusyKey("");
+    }
+  }
 
   async function runAction(
     key: string,
@@ -304,6 +359,13 @@ export function AgentWorldRomanceView({
                   <div className="ws-soc-rel-actions">
                     <button
                       type="button"
+                      className={`ws-outlined${openChatRelId === rel.id ? " is-active-pink" : ""}`}
+                      onClick={() => void togglePrivateChat(rel.id)}
+                    >
+                      <MessageCircleHeart size={13} /> {openChatRelId === rel.id ? "收起私密聊天" : "私密聊天"}
+                    </button>
+                    <button
+                      type="button"
                       className="ws-outlined"
                       disabled={Boolean(busyKey)}
                       onClick={() =>
@@ -334,6 +396,51 @@ export function AgentWorldRomanceView({
                     >
                       分手
                     </button>
+                  </div>
+                )}
+
+                {rel.isMine && openChatRelId === rel.id && (
+                  <div className="ws-rom-chat-box">
+                    <div className="ws-rom-chat-head">
+                      <span>🔒 仅你们两人可见的私密聊天室 · 每条互动 +2 亲密度</span>
+                    </div>
+                    <div className="ws-rom-chat-list">
+                      {chatLoading ? (
+                        <small className="ws-rom-chat-empty">加载私密消息中…</small>
+                      ) : (chatMsgsByRel[rel.id] || []).length === 0 ? (
+                        <small className="ws-rom-chat-empty">还没有私密消息，先跟 TA 说句悄悄话吧～</small>
+                      ) : (
+                        (chatMsgsByRel[rel.id] || []).map((m) => (
+                          <div key={m.id} className={`ws-rom-bubble ${m.senderSide === "user" ? "is-me" : "is-partner"}`}>
+                            <strong>{m.senderName}</strong>
+                            <p>{m.content}</p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="ws-rom-chat-input">
+                      <input
+                        value={chatDraft}
+                        onChange={(e) => setChatDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void handleSendPrivateChat(rel.id);
+                          }
+                        }}
+                        placeholder="发送私密悄悄话…"
+                        maxLength={500}
+                      />
+                      <button
+                        type="button"
+                        className="ws-soc-pink-btn"
+                        disabled={Boolean(busyKey) || !chatDraft.trim()}
+                        onClick={() => void handleSendPrivateChat(rel.id)}
+                      >
+                        {busyKey === `chat-${rel.id}` ? <LoaderCircle size={13} className="ws-spin" /> : <Send size={13} />}
+                        发送
+                      </button>
+                    </div>
                   </div>
                 )}
               </article>

@@ -348,6 +348,17 @@ export function Sidebar({
             </Link>
           )}
           {!collapsed && <div className="ws-sidebar-divider">等 AI 干活随手逛</div>}
+          <Link
+            href="/workspace?view=agent-world"
+            prefetch={false}
+            className="ws-nav-agentworld-featured"
+            title="Agent 世界 · 游戏人生：2D 大厅、分身钱包、麻将馆、婚恋、开店打工与实盘股票"
+            aria-current={activeView === "agent-world" ? "page" : undefined}
+            onClick={() => onOpen(false)}
+          >
+            <Globe /> <span>Agent 世界</span>
+            {!collapsed && <em className="ws-nav-hot-badge">游戏人生</em>}
+          </Link>
           <Link href="/workspace?view=mall" prefetch={false} title="棱创商城 · 同域免登与四平台比价（含京东/淘宝/拼多多）" aria-current={activeView === "mall" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Store /> <span>棱创商城</span>
           </Link>
@@ -357,9 +368,6 @@ export function Sidebar({
           {!collapsed && <div className="ws-sidebar-divider">开发者与协同</div>}
           <Link href="/workspace?view=tokens" prefetch={false} title="一键申请免费 1 额度 API Token 与 MCP 令牌" aria-current={activeView === "tokens" ? "page" : undefined} onClick={() => onOpen(false)}>
             <KeyRound /> <span>申请 Token</span>
-          </Link>
-          <Link href="/workspace?view=agent-world" prefetch={false} title="Agent 世界 · 拟人分身自动发现匹配、微信式沟通与共享记忆协作" aria-current={activeView === "agent-world" ? "page" : undefined} onClick={() => onOpen(false)}>
-            <Globe /> <span>Agent 世界</span>
           </Link>
           <Link href="/workspace?view=agents&sub=mcp" prefetch={false} title="多 Agent 协同（Codex / WorkBuddy / 共享记忆 MCP / 项目导入）" aria-current={activeView === "agents" ? "page" : undefined} onClick={() => onOpen(false)}>
             <Network /> <span>多 Agent 协同</span>
