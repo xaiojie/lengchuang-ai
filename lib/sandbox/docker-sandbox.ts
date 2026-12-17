@@ -40,7 +40,8 @@ const TEMPLATE_DIR = resolve(process.cwd(), "docker/sandbox-base/template");
 const IGNORED_NAMES = new Set(["node_modules", "dist", ".git", ".vite", "data", ".DS_Store"]);
 const MAX_SNAPSHOT_FILES = 150;
 const MAX_SNAPSHOT_FILE_BYTES = 256 * 1024;
-const MAX_BINARY_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_BINARY_SNAPSHOT_BYTES = 1 * 1024 * 1024;
+const MAX_TOTAL_SNAPSHOT_BYTES = 6 * 1024 * 1024; // Keep bundle_json safely below MariaDB max_allowed_packet (16MB)
 const BINARY_SNAPSHOT_PREFIX = "__LC_BASE64__:";
 const BINARY_SNAPSHOT_EXTS = new Set([
   ".png",
@@ -998,7 +999,14 @@ class DockerSandboxManager implements SandboxProvider {
     const entries = await this.listFiles(workspaceKey);
     const dir = safeWorkspaceDir(workspaceKey);
     const snapshot: Record<string, string> = {};
-    for (const entry of entries.slice(0, MAX_SNAPSHOT_FILES)) {
+    // Prioritize source/config files before large binary or uploaded data files so code is never dropped
+    const ordered = [...entries].sort((a, b) => {
+      const aScore = (isBinaryAssetPath(a.path) ? 2 : 0) + (a.path.startsWith("uploads/") || a.path.endsWith(".json") && a.size > 120_000 ? 1 : 0);
+      const bScore = (isBinaryAssetPath(b.path) ? 2 : 0) + (b.path.startsWith("uploads/") || b.path.endsWith(".json") && b.size > 120_000 ? 1 : 0);
+      return aScore - bScore || a.size - b.size;
+    });
+    let totalBytes = 0;
+    for (const entry of ordered.slice(0, MAX_SNAPSHOT_FILES)) {
       const isBinary = isBinaryAssetPath(entry.path);
       const limit = isBinary ? MAX_BINARY_SNAPSHOT_BYTES : MAX_SNAPSHOT_FILE_BYTES;
       if (entry.size > limit) continue;
@@ -1006,11 +1014,13 @@ class DockerSandboxManager implements SandboxProvider {
       try {
         const st = statSync(full);
         if (!st.isFile()) continue;
-        if (isBinary) {
-          snapshot[entry.path] = BINARY_SNAPSHOT_PREFIX + readFileSync(full).toString("base64");
-        } else {
-          snapshot[entry.path] = readFileSync(full, "utf8");
-        }
+        const value = isBinary
+          ? BINARY_SNAPSHOT_PREFIX + readFileSync(full).toString("base64")
+          : readFileSync(full, "utf8");
+        const entryBytes = Buffer.byteLength(entry.path, "utf8") + Buffer.byteLength(value, "utf8") + 16;
+        if (totalBytes + entryBytes > MAX_TOTAL_SNAPSHOT_BYTES) continue;
+        snapshot[entry.path] = value;
+        totalBytes += entryBytes;
       } catch {
         // skip
       }

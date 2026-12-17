@@ -37,14 +37,14 @@ import {
 } from "lucide-react";
 import { useBrandTheme, usePreference } from "@/lib/local-preference";
 import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from "./ModelPicker";
-import type { ModelSelection, Provider } from "@/lib/models";
+import { AUTO_MODEL_SELECTION, type ModelSelection, type Provider } from "@/lib/models";
 import { BrandMark } from "@/components/BrandMark";
 import { api, errorText, RequestError } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
 import { Sidebar, type Appearance, type ChatSessionItem, type ProjectSummary, type ThreadSummary } from "./Sidebar";
 import { ProjectTools, type Tool } from "./ProjectTools";
 import { ChatHeadActions, NewThread } from "./ThreadControls";
-import { ConversationTurn } from "./ConversationTurn";
+import { ConversationTurn, type ForwardMode } from "./ConversationTurn";
 import { CurrentProgress, taskAnchor } from "./GenerationActivity";
 import {
   FILE_INPUT_ACCEPT,
@@ -530,18 +530,7 @@ export function Workspace({
     );
   }, []);
 
-  const thread = projectId && detail?.project.id === projectId ? detail.thread : undefined;
-  const threadSelection = thread && readModelChoice([thread.provider, thread.model, thread.reasoningEffort].join(":"), catalog);
-  const replacement = catalog.groups.find(group => group.provider === thread?.provider)?.models[0];
-  const savedChatModel = !projectId && view === "chat" && chatId ? chatModelsById[chatId] : undefined;
-  const chatSelection = savedChatModel
-    ? readModelChoice([savedChatModel.provider, savedChatModel.model, savedChatModel.reasoningEffort || ""].join(":"), catalog)
-    : undefined;
-  const model = readModelChoice(choice, catalog) ??
-    (projectId
-      ? (threadSelection ?? (thread && replacement && readModelChoice(thread.provider + ":" + replacement.id, catalog)))
-      : chatSelection) ??
-    catalog.default;
+  const model = readModelChoice(choice, catalog) ?? AUTO_MODEL_SELECTION;
   function selectModel(selection: ModelSelection) { setChoice(encodeModelChoice(selection)); }
   const appearance: Appearance = {
     theme,
@@ -953,7 +942,61 @@ export function Workspace({
   }
   function previewTurn(id: string) {
     setPreviewVersion(id);
+    setSandboxRefreshKey((k) => k + 1);
     selectTool("preview");
+  }
+  function openAndRefreshSandboxPreview() {
+    setPreviewVersion(null);
+    setSandboxRefreshKey((k) => k + 1);
+    selectTool("preview");
+    setTaskNotice("已打开并刷新右侧实时沙箱预览。");
+    setTimeout(() => setTaskNotice(""), 2400);
+  }
+  function handleForwardMessage(text: string, mode: ForwardMode) {
+    if (mode === "chat") {
+      try {
+        sessionStorage.setItem("lc-prefill-chat-prompt", text);
+      } catch {
+        // ignore
+      }
+      router.push("/workspace?view=chat");
+      return;
+    }
+    if (mode === "composer") {
+      setPrompt(prompt.trim() ? `${prompt.trim()}\n\n${text}` : text);
+      setSendError("");
+      requestAnimationFrame(() => field.current?.focus());
+    }
+  }
+  async function handleGenerateMiniProgram() {
+    if (!projectId || lock.current) return;
+    const mpPrompt =
+      "请基于当前项目的完整功能、页面结构与接口逻辑，在工作区 `/workspace/miniprogram/` 目录下生成一套可直接导入微信开发者工具运行的原生微信小程序工程（包含 `app.json`、`app.js`、`app.wxss`、`project.config.json` 及各核心页面 WXML/WXSS/JS/JSON），同时保留原有 Web 预览不受影响。完成后执行构建验证，并提示用户可在右侧「源码 / 导出」中直接一键下载 ZIP 到本地电脑。";
+    lock.current = true;
+    setSending(true);
+    setSendError("");
+    try {
+      const d = await api<Detail>(root + "/messages" + query, {
+        prompt: mpPrompt,
+        provider: model.provider,
+        model: model.model,
+        reasoningEffort: model.reasoningEffort,
+        requestId: crypto.randomUUID(),
+      });
+      followLog.current = true;
+      setJustFinished(null);
+      accept(d);
+    } catch (ex) {
+      const msg = errorText(ex);
+      setSendError(msg);
+      if (ex instanceof RequestError && ex.status === 402) {
+        const targetView: PricingView = ex.code === "INSUFFICIENT_CREDITS" ? "credits" : "plans";
+        setShowPricing({ view: targetView, banner: msg });
+      }
+    } finally {
+      lock.current = false;
+      setSending(false);
+    }
   }
   const canSubmit = (Boolean(prompt.trim()) || attachments.length > 0) && !sending && !parsingAttachments;
   const remainingSlots = Math.max(0, MAX_ATTACHMENTS_PER_TURN - attachments.length);
@@ -1211,6 +1254,18 @@ export function Workspace({
           {projectId && (
             <button type="button" className="ws-plain" onClick={() => selectTool("code")}>
               <FolderGit2 size={16} /> 源码
+            </button>
+          )}
+          {projectId && (
+            <button
+              type="button"
+              className="ws-attach-btn ws-miniprogram-btn"
+              disabled={sending}
+              title="一键基于当前项目生成原生微信小程序工程（/workspace/miniprogram/，支持导出 ZIP 到本地）"
+              onClick={() => void handleGenerateMiniProgram()}
+            >
+              <Smartphone size={14} aria-hidden="true" />
+              <span>生成微信小程序</span>
             </button>
           )}
           <button
@@ -1736,8 +1791,9 @@ export function Workspace({
                   versionNumber={versionNumbers.get(task?.id ?? (message.role === "assistant" ? message.id : ""))}
                   open={Boolean(task && expandedActivity === task.id)} toggle={() => task && toggleActivity(task.id)}
                   act={taskAction} busy={Boolean(task && taskBusy.includes(task.id))} preview={previewTurn}
-                  onOpenSandboxPreview={() => { setPreviewVersion(null); selectTool("preview"); }}
-                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}/>)}
+                  onOpenSandboxPreview={openAndRefreshSandboxPreview}
+                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}
+                  onForwardMessage={handleForwardMessage}/>)}
                 {!detail.messages.length && (
                   <p className="ws-log-empty">
                     <MessageCircle size={19} />
@@ -1750,8 +1806,9 @@ export function Workspace({
                   versionNumber={detail.messages.some(message => message.id === task.id) ? undefined : versionNumbers.get(task.id)}
                   open={expandedActivity === task.id} toggle={() => toggleActivity(task.id)}
                   act={taskAction} busy={taskBusy.includes(task.id)} preview={previewTurn}
-                  onOpenSandboxPreview={() => { setPreviewVersion(null); selectTool("preview"); }}
-                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}/>)}
+                  onOpenSandboxPreview={openAndRefreshSandboxPreview}
+                  onOpenSandboxFile={(filePath) => { setFocusFile(filePath); selectTool("code"); }}
+                  onForwardMessage={handleForwardMessage}/>)}
                 {!tasks.length && !detail.messages.length && <p className="ws-status"><i/>{status}</p>}
                 {taskNotice && <p role="status" className="ws-task-detail">{taskNotice}</p>}
                 {versions.versions.some(v => v.detached && v.id === detail.task?.id) &&

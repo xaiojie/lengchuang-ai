@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { AgentRunSnapshot, AgentStep } from "@/lib/agent/types";
+import { MessageText } from "./MessageText";
 import "./sandbox-agent.css";
 
 function fileActionLabel(action: Extract<AgentStep, { kind: "file" }>["action"]) {
@@ -56,17 +57,21 @@ function StepCard({
   step: AgentStep;
   onOpenFile?: (path: string) => void;
 }) {
-  const defaultOpen =
-    (step.kind === "command" && (step.status === "running" || step.status === "error")) ||
-    (step.kind === "thinking" && step.status === "running");
+  const defaultOpen = step.kind === "command" && (step.status === "running" || step.status === "error");
   const [open, setOpen] = useState(defaultOpen);
 
   if (step.kind === "text") {
     if (!step.text.trim()) return null;
-    return <div className="sbx-narration">
-      {step.status !== "done" && <small className="sbx-output-state">{step.status === "interrupted" ? "中断前的部分输出" : "正在生成回复"}</small>}
-      {step.text}
-    </div>;
+    return (
+      <div className="sbx-narration">
+        {step.status !== "done" && (
+          <small className="sbx-output-state">
+            {step.status === "interrupted" ? "中断前的部分输出" : "正在生成回复"}
+          </small>
+        )}
+        <MessageText text={step.text} />
+      </div>
+    );
   }
 
   if (step.kind === "thinking") {

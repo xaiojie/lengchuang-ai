@@ -10,7 +10,8 @@ import { queuePositions, queueStart } from "@/lib/agent/queue-helpers";
 import { isV2Snapshot, reconcileSnapshot, type AgentRunSnapshot } from "@/lib/agent/types";
 import { sandboxManager } from "@/lib/sandbox/docker-sandbox";
 import type { PlatformDatabase } from "@/db";
-import { defaultEffort, defaultSelection, effortOptions, isProvider, isValidProviderId, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
+import { AUTO_MODEL_SELECTION, defaultEffort, defaultSelection, effortOptions, isAutoSelection, isProvider, isValidProviderId, validLaunchSelection, validSelection, type ModelSelection, type ReasoningEffort } from "@/lib/models";
+import { classifyIntent, pickOptimalModelForIntent } from "@/lib/agent/auto-router";
 import { accessibleOwners, requireProject, requireThread, type Project } from "./access";
 import { ApiError, readObject, reply } from "./http";
 import { PROVIDER_LABELS } from "./model-key";
@@ -94,6 +95,18 @@ async function readTurn(db: PlatformDatabase, request: Request): Promise<Turn> {
   if (provider === undefined && model === undefined && reasoningEffort === undefined) {
     return { prompt, storedPrompt, attachments, storedAttachments, requestId, title: customTitle, appKind };
   }
+  if (provider === "auto" || model === "auto") {
+    return {
+      prompt,
+      storedPrompt,
+      attachments,
+      storedAttachments,
+      requestId,
+      title: customTitle,
+      appKind,
+      selection: AUTO_MODEL_SELECTION,
+    };
+  }
   const config = await getCommercialConfig(db);
   const dynamicProvider = typeof provider === "string"
     ? config.providers.find((item) => item.id === provider && item.enabled)
@@ -149,6 +162,20 @@ async function resolveTurnSelection(db: PlatformDatabase, turn: Turn, thread?: M
       config?.providers.some(pr => pr.id === p && pr.enabled) &&
       config?.models.find(mo => mo.providerId === p && mo.modelId === m && mo.enabled),
     );
+  if (isAutoSelection(turn.selection) || (!turn.selection && isAutoSelection(thread))) {
+    const { intent } = classifyIntent(turn.prompt);
+    const projectIntent = intent === "general" ? "coding" : intent;
+    const defaultModel = config?.models.find((m) => m.isDefault && m.enabled) ?? config?.models.find((m) => m.enabled);
+    const fallbackSel = defaultModel
+      ? { provider: defaultModel.providerId, model: defaultModel.modelId, reasoningEffort: defaultModel.defaultEffort }
+      : { provider: defaultSelection.provider, model: defaultSelection.model, reasoningEffort: defaultEffort(defaultSelection.provider, defaultSelection.model) };
+    const picked = await pickOptimalModelForIntent(db, projectIntent, turn.attachments, fallbackSel);
+    return {
+      provider: picked.provider,
+      model: picked.model,
+      reasoningEffort: picked.reasoningEffort ?? defaultEffort(picked.provider, picked.model),
+    };
+  }
   const previous = thread && (isDynamicActive(thread.provider, thread.model) || validLaunchSelection(thread.provider, thread.model))
     ? thread
     : defaultSelection;

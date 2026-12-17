@@ -26,6 +26,7 @@ import {
   subscribeToDraft,
 } from "./draft";
 import { AccountLink } from "@/components/studio/AccountDialog";
+import { AUTO_MODEL_SELECTION } from "@/lib/models";
 import { encodeModelChoice, ModelPicker, readModelChoice, useModelCatalog } from "@/components/studio/ModelPicker";
 import { ChapterAccents } from "./chapter-accents";
 import { useBrandTheme } from "@/lib/local-preference";
@@ -449,7 +450,7 @@ export function LandingPage({ formId, initialError }: { formId: string; initialE
   );
   const catalog = useModelCatalog();
   const savedModel = useSyncExternalStore(subscribeToDraft, readDraftModel, emptyDraft);
-  const model = readModelChoice(savedModel) ?? catalog.default;
+  const model = readModelChoice(savedModel) ?? AUTO_MODEL_SELECTION;
   const input = useRef<HTMLTextAreaElement>(null);
   const ime = useRef({ active: false, endedAt: Number.NEGATIVE_INFINITY });
   const touchInput = useRef(false);

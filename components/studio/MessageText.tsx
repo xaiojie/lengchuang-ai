@@ -30,7 +30,7 @@ const heading = /^\s{0,3}(#{1,6})\s+(.+)$/;
 const fence = /^\s{0,3}(`{3,}|~{3,})/;
 const bullet = /^\s*([-+*]|(\d{1,9})[.)])\s+(.+)$/;
 const divider = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const tableRule = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const tableRule = /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?\s*$/;
 const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
 
 export const MessageText = memo(function MessageText({text}: {text: string}) {

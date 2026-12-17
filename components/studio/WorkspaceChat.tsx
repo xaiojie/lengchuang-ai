@@ -19,10 +19,12 @@ import {
   Coins,
   Copy,
   FileText,
+  Forward,
   LoaderCircle,
   MessageSquare,
   Paperclip,
   Plus,
+  Reply,
   Sparkles,
   Square,
   Upload,
@@ -37,7 +39,7 @@ import {
 import { api, errorText } from "@/lib/browser-api";
 import { withBasePath } from "@/lib/base-path";
 import type { AutoRouteDecision } from "@/lib/agent/auto-router";
-import type { ModelSelection } from "@/lib/models";
+import { isAutoSelection, type ModelSelection } from "@/lib/models";
 import type { ActiveChatRunSnapshot } from "@/lib/platform/chat-run-manager";
 import type { ChatMessageRecord, ChatSessionSummary } from "@/lib/platform/chat-sessions";
 import {
@@ -107,10 +109,11 @@ export function WorkspaceChat({
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [forwardMenuId, setForwardMenuId] = useState<string | null>(null);
+  const [forwardedNoteId, setForwardedNoteId] = useState<string | null>(null);
   const [totalCredits, setTotalCredits] = useState(0);
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({});
-  const [autoRoute, setAutoRoute] = useState(true);
-  const [showManualPicker, setShowManualPicker] = useState(false);
+  const autoRoute = isAutoSelection(model);
 
   useEffect(() => {
     try {
@@ -755,20 +758,112 @@ export function WorkspaceChat({
                         <p className="ws-chat-typing">正在智能匹配模型并调度子 Agent…</p>
                       ) : null}
                       {!m.streaming && m.content && (
-                        <div className="ws-chat-msg-foot">
+                        <div className="ws-msg-actions">
+                          {forwardedNoteId === m.id && <span className="ws-msg-action-note">已转发</span>}
                           <button
                             type="button"
-                            className="ws-case-copy-btn"
+                            className="ws-msg-action-btn"
                             onClick={() => void copyContent(m.id, m.content)}
                           >
                             {copiedId === m.id ? <Check size={12} /> : <Copy size={12} />}
-                            {copiedId === m.id ? "已复制" : "复制"}
+                            <span>{copiedId === m.id ? "已拷贝" : "拷贝"}</span>
                           </button>
+                          <div className="ws-msg-forward-wrap">
+                            <button
+                              type="button"
+                              className="ws-msg-action-btn"
+                              onClick={() => setForwardMenuId((prev) => (prev === m.id ? null : m.id))}
+                            >
+                              <Forward size={12} />
+                              <span>转发</span>
+                            </button>
+                            {forwardMenuId === m.id && (
+                              <div className="ws-msg-forward-menu" role="menu">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setForwardMenuId(null);
+                                    setPrompt(m.content);
+                                    setForwardedNoteId(m.id);
+                                    setTimeout(() => setForwardedNoteId((p) => (p === m.id ? null : p)), 1500);
+                                  }}
+                                >
+                                  <Reply size={12} /> 填入当前输入框
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setForwardMenuId(null);
+                                    void copyContent(m.id, `【转发自 棱创AI】\n${m.content}`);
+                                    setForwardedNoteId(m.id);
+                                    setTimeout(() => setForwardedNoteId((p) => (p === m.id ? null : p)), 1500);
+                                  }}
+                                >
+                                  <Copy size={12} /> 复制为转发文本
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       )}
                     </>
                   ) : (
-                    <p className="turn-content">{m.content}</p>
+                    <>
+                      <p className="turn-content">{m.content}</p>
+                      {m.content && (
+                        <div className="ws-msg-actions">
+                          {forwardedNoteId === m.id && <span className="ws-msg-action-note">已转发</span>}
+                          <button
+                            type="button"
+                            className="ws-msg-action-btn"
+                            onClick={() => void copyContent(m.id, m.content)}
+                          >
+                            {copiedId === m.id ? <Check size={12} /> : <Copy size={12} />}
+                            <span>{copiedId === m.id ? "已拷贝" : "拷贝"}</span>
+                          </button>
+                          <div className="ws-msg-forward-wrap">
+                            <button
+                              type="button"
+                              className="ws-msg-action-btn"
+                              onClick={() => setForwardMenuId((prev) => (prev === m.id ? null : m.id))}
+                            >
+                              <Forward size={12} />
+                              <span>转发</span>
+                            </button>
+                            {forwardMenuId === m.id && (
+                              <div className="ws-msg-forward-menu" role="menu">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setForwardMenuId(null);
+                                    setPrompt(m.content);
+                                    setForwardedNoteId(m.id);
+                                    setTimeout(() => setForwardedNoteId((p) => (p === m.id ? null : p)), 1500);
+                                  }}
+                                >
+                                  <Reply size={12} /> 填入当前输入框
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setForwardMenuId(null);
+                                    void copyContent(m.id, `【转发自 我的提问】\n${m.content}`);
+                                    setForwardedNoteId(m.id);
+                                    setTimeout(() => setForwardedNoteId((p) => (p === m.id ? null : p)), 1500);
+                                  }}
+                                >
+                                  <Copy size={12} /> 复制为转发文本
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </article>
               );
@@ -880,25 +975,7 @@ export function WorkspaceChat({
               )}
             </div>
             <div className="ws-composer-model-slot">
-              <button
-                type="button"
-                className={`ws-autoroute-toggle${autoRoute ? " is-on" : ""}`}
-                disabled={streaming}
-                title={autoRoute ? "当前自动根据需求选择最佳模型与工具，点击切换手动指定" : "点击恢复自动智能选模型"}
-                onClick={() => {
-                  setAutoRoute((prev) => {
-                    const next = !prev;
-                    setShowManualPicker(!next);
-                    return next;
-                  });
-                }}
-              >
-                <Sparkles size={13} aria-hidden="true" />
-                <span>{autoRoute ? "Auto 智能选模型" : "手动模型"}</span>
-              </button>
-              {(!autoRoute || showManualPicker) && (
-                <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
-              )}
+              <ModelPicker disabled={streaming} catalog={catalog} value={model} onChange={onSelectModel} label="对话模型" />
             </div>
             {streaming ? (
               <button

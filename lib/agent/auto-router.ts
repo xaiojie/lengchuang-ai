@@ -177,7 +177,7 @@ export async function pickOptimalModelForIntent(
 
       if (hasImage) {
         if (p === "gemini" || /gemini/.test(mid)) score += 90;
-        else if (/gpt-6|gpt-4o|gpt-4\.1/.test(mid)) score += 70;
+        else if (/gpt-6\.3|gpt-6|gpt-4o|gpt-4\.1/.test(mid)) score += 75;
         else if (/claude-fable|claude-opus/.test(mid)) score += 60;
         else score -= 40;
         return score;
@@ -186,6 +186,7 @@ export async function pickOptimalModelForIntent(
       switch (intent) {
         case "coding":
           if (/claude-fable/.test(mid)) score += 95;
+          else if (/gpt-6\.3/.test(mid)) score += 92;
           else if (/gpt-6\.2|gpt-6\.1/.test(mid)) score += 82;
           else if (/deepseek-v4-pro/.test(mid)) score += 76;
           else if (/claude-opus/.test(mid)) score += 68;
@@ -193,7 +194,8 @@ export async function pickOptimalModelForIntent(
           break;
 
         case "reasoning":
-          if (/deepseek-v4-pro|deepseek-reasoner|deepseek-r1/.test(mid)) score += 95;
+          if (/gpt-6\.3/.test(mid)) score += 96;
+          else if (/deepseek-v4-pro|deepseek-reasoner|deepseek-r1/.test(mid)) score += 93;
           else if (/gpt-6\.2/.test(mid)) score += 86;
           else if (/claude-fable|claude-opus/.test(mid)) score += 76;
           else if (/gpt-6\.1/.test(mid)) score += 68;
@@ -201,7 +203,8 @@ export async function pickOptimalModelForIntent(
           break;
 
         case "multi_agent":
-          if (/gpt-6\.1-sol|gpt-6\.2/.test(mid)) score += 92;
+          if (/gpt-6\.3/.test(mid)) score += 95;
+          else if (/gpt-6\.1-sol|gpt-6\.2/.test(mid)) score += 90;
           else if (/gemini-2\.5-flash/.test(mid)) score += 84;
           else if (/deepseek-v4\.1-flash/.test(mid)) score += 78;
           else if (/claude-fable/.test(mid)) score += 72;

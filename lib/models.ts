@@ -55,6 +55,16 @@ export const launchGroups = modelGroups.filter(group => isLaunchProvider(group.p
 
 export const defaultSelection: ModelSelection = { provider: "deepseek", model: "deepseek-flash" };
 
+export const AUTO_MODEL_SELECTION: ModelSelection = {
+  provider: "auto",
+  model: "auto",
+  reasoningEffort: "high",
+};
+
+export function isAutoSelection(selection?: { provider?: unknown; model?: unknown } | null): boolean {
+  return Boolean(selection && (selection.provider === "auto" || selection.model === "auto"));
+}
+
 export function isProvider(value: unknown): value is Provider {
   return modelGroups.some(group => group.provider === value);
 }

@@ -1192,6 +1192,16 @@ export function WorkspaceAgentPlaza() {
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "my_avatar"}
+            className={tab === "my_avatar" ? "is-active" : ""}
+            onClick={() => setTab("my_avatar")}
+          >
+            <BadgeCheck size={14} />
+            我的分身 ({myCards.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "discover"}
             className={tab === "discover" ? "is-active" : ""}
             onClick={() => setTab("discover")}
@@ -1258,16 +1268,6 @@ export function WorkspaceAgentPlaza() {
           >
             <Handshake size={14} />
             AA 共创
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "my_avatar"}
-            className={tab === "my_avatar" ? "is-active" : ""}
-            onClick={() => setTab("my_avatar")}
-          >
-            <BadgeCheck size={14} />
-            我的分身 ({myCards.length})
           </button>
         </div>
       </header>

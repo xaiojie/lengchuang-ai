@@ -2394,6 +2394,140 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+.ws-miniprogram-btn {
+  border-color: rgb(16 185 129 / 34%);
+  background: rgb(16 185 129 / 8%);
+  color: light-dark(#047857, #6ee7b7);
+}
+.ws-miniprogram-btn:hover:not(:disabled) {
+  border-color: rgb(16 185 129 / 60%);
+  background: rgb(16 185 129 / 15%);
+  color: light-dark(#065f46, #a7f3d0);
+}
+
+/* Message bottom-right Copy & Forward actions */
+.ws-msg-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ws-msg-action-note {
+  font-size: 11px;
+  color: light-dark(#047857, #6ee7b7);
+  font-weight: 600;
+}
+.ws-msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+  color: var(--w-muted);
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 130ms ease, border-color 130ms ease, background 130ms ease;
+}
+.ws-msg-action-btn:hover {
+  color: var(--w-ink);
+  border-color: color-mix(in srgb, var(--w-accent) 42%, var(--w-line));
+  background: var(--w-soft);
+}
+.ws-msg-forward-wrap {
+  position: relative;
+}
+.ws-msg-forward-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 5px);
+  z-index: 30;
+  min-width: 146px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+  box-shadow: 0 10px 28px rgb(15 23 42 / 14%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-msg-forward-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--w-ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-msg-forward-menu button:hover {
+  background: var(--w-soft);
+}
+
+/* Improved Markdown table & code styling in messages & narration */
+.ws-message-table {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border-radius: 10px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+}
+.ws-message-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ws-message-table th {
+  padding: 8px 11px;
+  text-align: left;
+  font-weight: 700;
+  color: var(--w-ink);
+  background: var(--w-soft);
+  border-bottom: 1px solid var(--w-line);
+  white-space: nowrap;
+}
+.ws-message-table td {
+  padding: 7px 11px;
+  color: var(--w-ink);
+  border-bottom: 1px solid color-mix(in srgb, var(--w-line) 70%, transparent);
+  vertical-align: top;
+}
+.ws-message-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ws-message-table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--w-soft) 45%, transparent);
+}
+.ws-message-text pre {
+  margin: 9px 0;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: light-dark(#0f172a, #0b0f17);
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+.ws-message-text pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  border: 0;
+}
 .ws-attach-tray {
   display: flex;
   flex-wrap: wrap;

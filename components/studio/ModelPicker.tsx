@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronDown, Cpu, RotateCcw, Zap } from "lucide-react";
+import { Check, ChevronDown, Cpu, RotateCcw, Sparkles, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { api } from "@/lib/browser-api";
 import ClaudeIcon from "@lobehub/icons/es/Claude/components/Color";
@@ -17,7 +17,7 @@ import OpenRouterIcon from "@lobehub/icons/es/OpenRouter/components/Mono";
 import QwenIcon from "@lobehub/icons/es/Qwen/components/Color";
 import SiliconCloudIcon from "@lobehub/icons/es/SiliconCloud/components/Color";
 import ZhipuIcon from "@lobehub/icons/es/Zhipu/components/Color";
-import { defaultEffort, defaultSelection, effortOptions, isValidProviderId, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
+import { AUTO_MODEL_SELECTION, defaultEffort, defaultSelection, effortOptions, isAutoSelection, isValidProviderId, launchGroups, validLaunchSelection, type ModelSelection, type Provider, type ReasoningEffort } from "@/lib/models";
 
 type CatalogModelItem = {
   id: string;
@@ -77,6 +77,9 @@ export function useModelCatalog() {
 
 export function readModelChoice(value: string, catalog?: { groups: CatalogGroup[] }): ModelSelection | null {
   const [provider, model, effort] = value.split(":");
+  if (provider === "auto" || model === "auto") {
+    return AUTO_MODEL_SELECTION;
+  }
   if (!isValidProviderId(provider) || !model?.trim()) return null;
   const matched = catalog?.groups.find(g => g.provider === provider)?.models.find(m => m.id === model);
   if (catalog && !matched && !validLaunchSelection(provider, model)) return null;
@@ -87,6 +90,7 @@ export function readModelChoice(value: string, catalog?: { groups: CatalogGroup[
 }
 
 export function encodeModelChoice(selection: ModelSelection) {
+  if (isAutoSelection(selection)) return "auto:auto";
   return [selection.provider, selection.model, selection.reasoningEffort ?? defaultEffort(selection.provider, selection.model)].join(":");
 }
 
@@ -134,6 +138,9 @@ function inferModelIconPreset(provider: string, modelId?: string): string {
 }
 
 function ModelIcon({ provider, modelId, icon }: { provider: Provider; modelId?: string; icon?: string | null }) {
+  if (provider === "auto" || modelId === "auto") {
+    return <Sparkles className="model-icon" size={16} aria-hidden="true" style={{ color: "var(--w-accent, #6366f1)" }} />;
+  }
   const cleanIcon = typeof icon === "string" ? icon.trim() : "";
   if (cleanIcon && isSafeImageIconUrl(cleanIcon)) {
     return (
@@ -357,21 +364,34 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
   const search = useRef({ query: "", time: 0 });
   const [active, setActive] = useState<string | null>(null);
   const open = enhanced && !disabled && active !== null;
-  const choices = catalog.groups.flatMap(item => item.models.map(model => ({
-    provider: item.provider,
-    model: model.id,
-    name: model.name,
-    icon: model.icon ?? null,
-    code: item.provider + ":" + model.id,
-    effortOptions: model.effortOptions,
-    defaultEffort: model.defaultEffort,
-  })));
-  const code = value.provider + ":" + value.model;
-  const selected = choices.find(choice => choice.code === code);
+  const autoOption = {
+    provider: "auto" as Provider,
+    model: "auto",
+    name: "Auto 智能选模型",
+    icon: null as string | null,
+    code: "auto:auto",
+    effortOptions: undefined as ReasoningEffort[] | undefined,
+    defaultEffort: "high" as ReasoningEffort,
+  };
+  const choices = [
+    autoOption,
+    ...catalog.groups.flatMap(item => item.models.map(model => ({
+      provider: item.provider,
+      model: model.id,
+      name: model.name,
+      icon: model.icon ?? null,
+      code: item.provider + ":" + model.id,
+      effortOptions: model.effortOptions,
+      defaultEffort: model.defaultEffort,
+    }))),
+  ];
+  const isAuto = isAutoSelection(value);
+  const code = isAuto ? "auto:auto" : value.provider + ":" + value.model;
+  const selected = choices.find(choice => choice.code === code) ?? (isAuto ? autoOption : undefined);
   const highlighted = choices.find(choice => choice.code === active) ?? selected ?? choices[0];
   const group = catalog.groups.find(item => item.provider === value.provider);
-  const source = group?.keySource;
-  const status = catalog.failed && source === undefined ? "状态暂不可读" : sourceLabel(source);
+  const source = isAuto ? "platform" : group?.keySource;
+  const status = isAuto ? "智能自动路由" : catalog.failed && source === undefined ? "状态暂不可读" : sourceLabel(source);
 
   const closeMenu = useCallback(() => setActive(null), []);
   useAnchoredMenu(open, trigger, menu, closeMenu);
@@ -388,7 +408,13 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
   }, [activeId]);
 
   function choose(option: (typeof choices)[number]) {
-    if (option.code !== code) onChange({ provider: option.provider, model: option.model, reasoningEffort: defaultEffort(option.provider, option.model) });
+    if (option.code !== code) {
+      if (option.code === "auto:auto") {
+        onChange(AUTO_MODEL_SELECTION);
+      } else {
+        onChange({ provider: option.provider, model: option.model, reasoningEffort: option.defaultEffort ?? defaultEffort(option.provider, option.model) });
+      }
+    }
     setActive(null);
     trigger.current?.focus({ preventScroll: true });
   }
@@ -439,6 +465,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
           const chosen = readModelChoice(event.target.value);
           if (chosen) onChange(chosen);
         }}>
+        <option value="auto:auto">Auto 智能选模型</option>
         {catalog.groups.map(item => <optgroup key={item.provider} label={item.keySource === undefined ? item.name : item.name + " · " + sourceLabel(item.keySource)}>
           {item.models.map(model => <option key={model.id} value={item.provider + ":" + model.id}>{model.name}</option>)}
         </optgroup>)}
@@ -457,6 +484,39 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
       <ChevronDown className="model-chevron" size={13} aria-hidden="true" />
     </button>}
     {open && <div ref={menu} id={id} className="model-menu" popover="manual" role="listbox" aria-label={label} onKeyDown={handleKeys}>
+      <div className="model-group" role="group" aria-labelledby={id + "-auto"}>
+        <div className="model-group-title" id={id + "-auto"}>
+          <strong>智能路由</strong>
+          <span>推荐默认</span>
+        </div>
+        <button
+          key={autoOption.code}
+          id={id + "-" + autoOption.code}
+          className="model-option"
+          type="button"
+          role="option"
+          tabIndex={-1}
+          aria-selected={code === autoOption.code}
+          data-value={autoOption.code}
+          data-active={autoOption === highlighted}
+          onPointerMove={event => {
+            if (event.pointerType === "mouse") setActive(autoOption.code);
+          }}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => choose(autoOption)}
+        >
+          <span className="model-option-label">
+            <ModelIcon provider="auto" modelId="auto" />
+            <span>
+              Auto 智能选模型
+              <small style={{ display: "block", fontSize: 10.5, opacity: 0.7, fontWeight: 400 }}>
+                根据任务自动匹配最佳模型
+              </small>
+            </span>
+          </span>
+          {code === autoOption.code && <Check size={15} aria-hidden="true" />}
+        </button>
+      </div>
       {catalog.groups.map(item => <div className="model-group" role="group" aria-labelledby={id + "-" + item.provider} key={item.provider}>
         <div className="model-group-title" id={id + "-" + item.provider}>
           <strong>{item.name}</strong>
@@ -473,7 +533,7 @@ export function ModelPicker({ catalog, value, onChange, label = "生成模型", 
         </button>)}
       </div>)}
     </div>}
-    {hydrated && <EffortPicker key={code} value={value} modelName={selected?.name ?? value.model}
+    {hydrated && !isAuto && <EffortPicker key={code} value={value} modelName={selected?.name ?? value.model}
       allowedEfforts={selected?.effortOptions} fallbackEffort={selected?.defaultEffort} onChange={onChange}
       enhanced={enhanced} disabled={disabled} />}
     <span id={id + "-status"} className="model-readiness">{status}</span>

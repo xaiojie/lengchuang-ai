@@ -814,6 +814,31 @@ class AgentRunManager {
           }).catch(() => "")
         : "";
 
+      // Share recent conversation context from sibling threads of the SAME project so "对话 2" automatically remembers "默认对话"
+      const siblingRows = await db
+        .prepare(
+          `SELECT m.role, m.content, COALESCE(t.title, '其他对话') AS threadTitle
+             FROM messages m
+             LEFT JOIN project_threads t ON t.id = m.request_thread_id
+            WHERE m.project_id = ? AND m.request_thread_id != ?
+            ORDER BY m.seq DESC
+            LIMIT 10`,
+        )
+        .bind(params.projectId, params.threadId)
+        .all<{ role: string; content: string; threadTitle: string }>()
+        .catch(() => ({ results: [] }));
+      const siblingThreadMemory =
+        siblingRows.results.length > 0
+          ? `\n\n[同项目其他对话的共享上下文记忆（最新 ${siblingRows.results.length} 条）]\n` +
+            [...siblingRows.results]
+              .reverse()
+              .map((r) => {
+                const clean = parseMessageAttachments(r.content).text.replace(/\s+/g, " ").trim().slice(0, 260);
+                return `- [${r.threadTitle}] ${r.role === "user" ? "用户" : "AI"}: ${clean}`;
+              })
+              .join("\n")
+          : "";
+
       const messages: ChatMessageParam[] = [
         {
           role: "system",
@@ -821,7 +846,7 @@ class AgentRunManager {
         },
         {
           role: "system",
-          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}${sharedMemoryBlock}`,
+          content: `当前工作区文件列表：\n${fileOverview || "(空目录)"}\n容器内服务地址：前端 Vite http://127.0.0.1:5173 ，后端 Express http://127.0.0.1:3001（不要访问宿主机映射端口）。${workspaceHint}${sshPromptNote}${sharedMemoryBlock}${siblingThreadMemory}`,
         },
       ];
 
