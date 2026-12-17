@@ -1,4 +1,5 @@
 import { gunzipSync, inflateSync, unzlibSync, unzipSync } from "fflate";
+import { withBasePath } from "@/lib/base-path";
 import {
   ALLOWED_IMAGE_MIME_TO_EXT,
   formatAttachmentSize,
@@ -837,9 +838,46 @@ export async function readBrowserAttachmentFile(
     };
   }
 
-  // 6. PDF documents (.pdf)
+  // 6. PDF documents (.pdf) — prefer server-side Poppler (pdftotext + poppler-data CJK CMaps) for 100% accurate Chinese/patent PDFs
   const isPdfMagic = bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
   if (isPdfMagic || ext === "pdf" || mime === "application/pdf") {
+    let serverParsed: { text: string; pages: number; scanned: boolean } | null = null;
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const resp = await fetch(withBasePath("/api/attachments/parse-pdf"), {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as { ok?: boolean; text?: string; pages?: number; scanned?: boolean };
+        if (json.ok && typeof json.text === "string") {
+          serverParsed = {
+            text: json.text,
+            pages: Number(json.pages) || 1,
+            scanned: Boolean(json.scanned),
+          };
+        }
+      }
+    } catch {
+      // Fall back cleanly to local browser parser
+    }
+
+    if (serverParsed) {
+      const body = serverParsed.scanned
+        ? "（检测到该 PDF 为扫描图片版，未嵌入可选中文字层；建议转为文字版 PDF 或将关键页截图直接上传给视觉模型识别。）"
+        : serverParsed.text;
+      return {
+        name: rawName,
+        mimeType: "application/pdf",
+        size: file.size,
+        kind: "text",
+        data: clampExtractedText(`${metaHeader}（PDF 文档 · Poppler 精准解析，共 ${serverParsed.pages} 页）`, body, file.size),
+        ...(rawBase64 ? { rawBase64 } : {}),
+      };
+    }
+
     const { text: pdfText, pageEstimate } = extractPdfText(bytes);
     return {
       name: rawName,

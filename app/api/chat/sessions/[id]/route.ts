@@ -1,3 +1,4 @@
+import { stripChatDocsMarker } from "@/lib/agent/attachments";
 import { ApiError, readObject, reply, withApi } from "@/lib/platform/http";
 import { chatRunManager } from "@/lib/platform/chat-run-manager";
 import {
@@ -21,7 +22,10 @@ export function GET(request: Request, { params }: Context) {
     const account = await accountInfo(db, request);
     const session = await getChatSession(db, id, visitor.ownerId, account?.id ?? null);
     if (!session) throw new ApiError(404, "未找到该对话会话。");
-    const messages = await getChatMessages(db, id);
+    const rawMessages = await getChatMessages(db, id);
+    const messages = rawMessages.map((m) =>
+      m.role === "user" ? { ...m, content: stripChatDocsMarker(m.content) } : m,
+    );
     const assistantIds = messages.filter((m) => m.role === "assistant").map((m) => m.id);
     const totalCredits = await getChatSessionTotalCredits(db, assistantIds);
     const activeRun = chatRunManager.getActiveRun(id);

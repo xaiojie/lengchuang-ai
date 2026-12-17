@@ -1,4 +1,4 @@
-import { validateAttachments } from "@/lib/agent/attachments";
+import { encodeChatMessageWithDocs, validateAttachments } from "@/lib/agent/attachments";
 import { prepareChatOrchestration } from "@/lib/agent/auto-router";
 import { isValidProviderId, type Provider, type ReasoningEffort } from "@/lib/models";
 import { chatRunManager, type ChatRunEvent } from "@/lib/platform/chat-run-manager";
@@ -149,6 +149,10 @@ export function POST(request: Request) {
       attachments.length > 0
         ? `${prompt}\n\n${attachments.map((a) => `[已附带${a.kind === "image" ? "图片" : "文件"}: ${a.name}]`).join(" ")}`
         : prompt;
+    const textDocs = attachments
+      .filter((a) => a.kind === "text" && a.data.trim().length > 0)
+      .map((a) => ({ name: a.name, data: a.data }));
+    const storedUserContent = encodeChatMessageWithDocs(userDisplayContent, textDocs);
     const userMsgId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
     await db
@@ -156,7 +160,7 @@ export function POST(request: Request) {
         `INSERT INTO chat_messages (id, session_id, role, content, reasoning, provider, model, created_at)
          VALUES (?, ?, 'user', ?, NULL, ?, ?, ?)`,
       )
-      .bind(userMsgId, session.id, userDisplayContent, provider, model, nowIso)
+      .bind(userMsgId, session.id, storedUserContent, provider, model, nowIso)
       .run();
     await db
       .prepare("UPDATE chat_sessions SET provider = ?, model = ?, reasoning_effort = ?, updated_at = ? WHERE id = ?")

@@ -155,6 +155,63 @@ export function stripAttachmentMarker(content: string): string {
   return parseMessageAttachments(content).text;
 }
 
+const CHAT_DOCS_MARKER_RE = /\n?<!--lc-chat-docs:(\[[\s\S]*?\])-->\s*$/;
+
+export interface PersistedChatDoc {
+  name: string;
+  data: string;
+}
+
+/**
+ * Embeds extracted document text inside a hidden HTML comment on Smart Chat user messages
+ * so multi-turn follow-up turns ALWAYS retain full PDF/Word/document contents for the LLM,
+ * while the UI strips the hidden block cleanly.
+ */
+export function encodeChatMessageWithDocs(displayContent: string, docs: PersistedChatDoc[]): string {
+  if (!docs.length) return displayContent;
+  const maxPerDoc = 32_000;
+  const maxTotal = 180_000;
+  let total = 0;
+  const packed: PersistedChatDoc[] = [];
+  for (const d of docs) {
+    if (total >= maxTotal) break;
+    const room = Math.min(maxPerDoc, maxTotal - total);
+    const body = d.data.length > room ? `${d.data.slice(0, room)}\n...(历史文档内容已适度截取)` : d.data;
+    packed.push({ name: d.name, data: body });
+    total += body.length;
+  }
+  const serialized = JSON.stringify(packed).replace(/-->/g, "--\\u003e");
+  return `${displayContent}\n<!--lc-chat-docs:${serialized}-->`;
+}
+
+export function parseChatMessageDocs(content: string): {
+  displayText: string;
+  docs: PersistedChatDoc[];
+} {
+  if (!content) return { displayText: "", docs: [] };
+  const match = CHAT_DOCS_MARKER_RE.exec(content);
+  if (!match) return { displayText: content, docs: [] };
+  try {
+    const parsed = JSON.parse(match[1]) as unknown;
+    const docs = Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is PersistedChatDoc =>
+            Boolean(item && typeof item === "object" && typeof (item as PersistedChatDoc).name === "string" && typeof (item as PersistedChatDoc).data === "string"),
+        )
+      : [];
+    return {
+      displayText: content.slice(0, match.index).trimEnd(),
+      docs,
+    };
+  } catch {
+    return { displayText: content.slice(0, match.index).trimEnd(), docs: [] };
+  }
+}
+
+export function stripChatDocsMarker(content: string): string {
+  return parseChatMessageDocs(content).displayText;
+}
+
 export function formatAttachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;

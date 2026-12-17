@@ -5,7 +5,7 @@ import {
   type ChatContentPart,
   type ChatMessageParam,
 } from "@/lib/agent/llm-client";
-import { MAX_TEXT_IN_PROMPT_CHARS, type UploadedAttachmentInput } from "@/lib/agent/attachments";
+import { MAX_TEXT_IN_PROMPT_CHARS, parseChatMessageDocs, type UploadedAttachmentInput } from "@/lib/agent/attachments";
 import type { Provider, ReasoningEffort } from "@/lib/models";
 import { resolveProviderRuntime } from "./commercial-config";
 import { platformKey } from "./model-key";
@@ -199,10 +199,22 @@ export async function buildChatLlmMessages(params: {
     out.push({ role: "system", content: `此前对话摘要记忆：\n${params.summary}` });
   }
 
-  // Keep latest 24 turns of exact history for strong multi-turn continuity
+  // Keep latest 24 turns of exact history for strong multi-turn continuity (preserving persisted PDF/Docx text across turns!)
   const recent = params.history.slice(-24);
   for (const m of recent) {
-    out.push({ role: m.role, content: m.content });
+    if (m.role === "user") {
+      const { displayText, docs } = parseChatMessageDocs(m.content);
+      if (docs.length > 0) {
+        const docBlocks = docs
+          .map((d) => `[历史附带文件：${d.name}]\n\`\`\`\n${d.data.slice(0, MAX_TEXT_IN_PROMPT_CHARS)}\n\`\`\``)
+          .join("\n\n");
+        out.push({ role: "user", content: `${displayText}\n\n${docBlocks}`.trim() });
+      } else {
+        out.push({ role: "user", content: displayText });
+      }
+    } else {
+      out.push({ role: m.role, content: m.content });
+    }
   }
 
   if (params.attachments.length === 0) {
