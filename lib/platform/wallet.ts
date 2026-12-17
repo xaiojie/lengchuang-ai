@@ -373,13 +373,18 @@ export async function settleUsageBilling(
   try {
     const config = await getCommercialConfig(db);
     return await db.transaction(async (tx) => {
-      // Idempotency check: never double-deduct for the same usageId
+      // Idempotency check: never double-deduct for the same usageId; return CURRENT wallet balance (not stale historical balance_after)
       const existingLedger = await tx
         .prepare("SELECT balance_after AS balanceAfter FROM credit_ledger WHERE ref_type = 'usage' AND ref_id = ? LIMIT 1")
         .bind(params.usageId)
         .first<{ balanceAfter: number | string }>();
       if (existingLedger) {
-        return { deducted: false, creditsDeducted: 0, balanceAfter: Number(existingLedger.balanceAfter) };
+        const currentWallet = await tx
+          .prepare("SELECT balance_credits AS balanceCredits FROM user_wallets WHERE account_id = ? LIMIT 1")
+          .bind(params.accountId!)
+          .first<{ balanceCredits: number | string }>();
+        const liveBalance = currentWallet ? Number(currentWallet.balanceCredits) : Number(existingLedger.balanceAfter);
+        return { deducted: false, creditsDeducted: 0, balanceAfter: liveBalance };
       }
 
       const wallet = await ensureWalletTx(tx, params.accountId!, {
@@ -387,7 +392,9 @@ export async function settleUsageBilling(
       });
 
       const nowIso = new Date().toISOString();
-      const nextBalance = wallet.balanceCredits - creditsToDeduct;
+      // Clamp balance at 0 so single-turn settlement never drives a user wallet into negative debt (-1, -35, etc.)
+      const nextBalance = Math.max(0, wallet.balanceCredits - creditsToDeduct);
+      const actualDeducted = Math.max(0, wallet.balanceCredits - nextBalance);
 
       await tx
         .prepare(
@@ -395,7 +402,7 @@ export async function settleUsageBilling(
               SET balance_credits = ?, total_spent_credits = total_spent_credits + ?, updated_at = ?
             WHERE account_id = ?`,
         )
-        .bind(nextBalance, creditsToDeduct, nowIso, params.accountId)
+        .bind(nextBalance, actualDeducted, nowIso, params.accountId)
         .run();
 
       await tx
@@ -407,7 +414,7 @@ export async function settleUsageBilling(
         .bind(
           crypto.randomUUID(),
           params.accountId,
-          -creditsToDeduct,
+          -actualDeducted,
           nextBalance,
           params.usageId,
           JSON.stringify({
@@ -417,6 +424,8 @@ export async function settleUsageBilling(
             jobId: params.jobId,
             officialCostCny: params.officialCostCny,
             billedCostCny: params.billedCostCny,
+            rawCreditsToDeduct: creditsToDeduct,
+            actualCreditsDeducted: actualDeducted,
             modelMultiplier: params.modelMultiplier,
             memberDiscount: params.memberDiscount,
             effectiveMultiplier: params.effectiveMultiplier,
@@ -426,7 +435,7 @@ export async function settleUsageBilling(
         )
         .run();
 
-      return { deducted: true, creditsDeducted: creditsToDeduct, balanceAfter: nextBalance };
+      return { deducted: true, creditsDeducted: actualDeducted, balanceAfter: nextBalance };
     });
   } catch (error) {
     if (isCommercialSchemaMissing(error)) {

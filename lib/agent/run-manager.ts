@@ -612,10 +612,11 @@ class AgentRunManager {
     }
 
     const controller = new AbortController();
-    // Safety wall-clock cap (20 min; stalled streams are aborted independently after 180s idle in llm-client)
+    // Safety wall-clock cap (30 min; stalled streams are aborted independently after 180s idle in llm-client)
+    const wallTimeoutReason = "本轮生成已超过 30 分钟单轮时长上限，当前工作区文件与进度已保留，发送「继续」即可接着完成。";
     const wallTimeout = setTimeout(() => {
-      controller.abort(new Error("本轮生成已超过 20 分钟总时长上限，工作区文件已保留。"));
-    }, 20 * 60_000);
+      controller.abort(new Error(wallTimeoutReason));
+    }, 30 * 60_000);
 
     const run: ActiveRun = {
       jobId: params.jobId,
@@ -1227,10 +1228,13 @@ class AgentRunManager {
         });
 
         const creditsExhausted =
-          !pricing.trialFreeMode && settled.balanceAfter !== null && settled.balanceAfter <= 0;
+          !pricing.trialFreeMode &&
+          settled.deducted &&
+          settled.balanceAfter !== null &&
+          settled.balanceAfter <= 0;
         if (creditsExhausted && turnResult.toolCalls.length > 0) {
           throw new Error(
-            `积分余额已用尽（当前余额 ${settled.balanceAfter} 积分），已停止后续工具调用并保留当前工作区文件，请充值后继续生成。`,
+            "当轮扣费后积分余额已用尽（剩余 0 积分），已暂停后续工具调用并保留当前工作区文件，充值后发送「继续」即可接着执行。",
           );
         }
 
@@ -1927,7 +1931,8 @@ class AgentRunManager {
       run.snapshot = reconcileSnapshot(run.snapshot, "ready");
       this.emit(run, false);
     } catch (err) {
-      const timeout = run.controller.signal.reason instanceof Error && run.controller.signal.reason.message === "本轮生成已超时，工作区文件已保留。";
+      const reasonMsg = run.controller.signal.reason instanceof Error ? run.controller.signal.reason.message : "";
+      const timeout = reasonMsg.includes("时长上限") || reasonMsg.includes("已超时");
       const settled = await db.transaction(async tx => {
         const row = await tx.prepare("SELECT status FROM jobs WHERE id=? FOR UPDATE")
           .bind(params.jobId).first<{ status: string }>();
@@ -1935,7 +1940,7 @@ class AgentRunManager {
         if (isTerminalRun(row.status)) return reconcileSnapshot(run.snapshot, row.status);
         if (row.status !== "running" && row.status !== "cancelling") return null;
         const stopped = row.status === "cancelling" || (run.controller.signal.aborted && !timeout);
-        const detail = stopped ? "已取消本轮生成。" : timeout ? "本轮生成已超时，工作区文件已保留。"
+        const detail = stopped ? "已取消本轮生成。" : timeout ? (reasonMsg || "本轮生成已超时，工作区文件已保留。")
           : err instanceof Error ? err.message : "生成过程中发生未知错误。";
         const snapshot = reconcileSnapshot(run.snapshot, stopped ? "cancelled" : "failed");
         snapshot.error = detail;
