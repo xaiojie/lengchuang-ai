@@ -11267,3 +11267,782 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+ * Agent World 4.0: GTA6 霓虹都市 + 小游戏中心（麻将/坦克/贪吃蛇） + 好友 + 聊天内 AA 共创
+ * ============================================================================ */
+
+.ws-aw-nav-badge,
+.ws-aw-mini-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ws-aw-gta-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-aw-gta-hudbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: linear-gradient(120deg, #1b1038 0%, #2b134e 52%, #112445 100%);
+  border: 1px solid rgb(244 114 182 / 40%);
+  color: #f8fafc;
+}
+
+.ws-aw-gta-hud-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.ws-aw-gta-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ec4899, #8b5cf6, #06b6d4);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.ws-aw-gta-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #fde68a;
+}
+.ws-aw-gta-quota strong {
+  font-size: 15px;
+  color: #facc15;
+}
+.ws-aw-gta-quota em {
+  font-style: normal;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.ws-aw-gta-hud-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-aw-gta-hudbar .ws-aw-ctrl-pill {
+  background: rgb(255 255 255 / 10%);
+  border-color: rgb(255 255 255 / 22%);
+  color: #f8fafc;
+}
+.ws-aw-gta-hudbar .ws-aw-ctrl-pill.is-active {
+  background: linear-gradient(90deg, #ec4899, #6366f1);
+  border-color: transparent;
+  color: #fff;
+}
+
+.ws-aw-gta-panel {
+  overflow: hidden;
+  border-color: rgb(236 72 153 / 32%);
+}
+
+.ws-aw-gta-active-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, rgb(234 179 8 / 18%), rgb(236 72 153 / 18%));
+  border-bottom: 1px solid rgb(250 204 21 / 35%);
+}
+
+.ws-aw-gta-active-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ws-aw-gta-active-info strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--w-ink);
+}
+.ws-aw-gta-active-info span {
+  display: block;
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-aw-gta-active-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-aw-gta-timer {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fde047;
+  font-weight: 800;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ws-aw-gta-timer.is-urgent {
+  background: #dc2626;
+  color: #fff;
+}
+
+.ws-aw-gta-online-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgb(16 185 129 / 14%);
+  color: #059669;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ws-aw-gta-canvas-box {
+  position: relative;
+  width: 100%;
+  background: #0e0b22;
+  border-bottom: 1px solid var(--w-line);
+}
+
+.ws-aw-gta-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 760 / 440;
+  cursor: crosshair;
+  touch-action: manipulation;
+}
+
+.ws-aw-gta-claiming {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgb(15 23 42 / 72%);
+  color: #fde047;
+  font-weight: 700;
+  font-size: 14px;
+  z-index: 6;
+}
+
+.ws-aw-dpad {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, 34px);
+  grid-template-rows: repeat(3, 34px);
+  gap: 3px;
+  z-index: 4;
+  user-select: none;
+}
+.ws-aw-dpad.is-inline {
+  position: static;
+  grid-template-columns: repeat(3, 40px);
+  grid-template-rows: repeat(3, 40px);
+}
+.ws-aw-dpad button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1px solid rgb(255 255 255 / 26%);
+  background: rgb(15 23 42 / 72%);
+  color: #f8fafc;
+  font-size: 13px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.ws-aw-dpad button:active {
+  background: #ec4899;
+  border-color: #f9a8d4;
+}
+.ws-aw-dpad .is-up { grid-column: 2; grid-row: 1; }
+.ws-aw-dpad .is-left { grid-column: 1; grid-row: 2; }
+.ws-aw-dpad .is-down { grid-column: 2; grid-row: 3; }
+.ws-aw-dpad .is-right { grid-column: 3; grid-row: 2; }
+
+.ws-aw-gta-missions {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-aw-gta-missions-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ws-aw-gta-missions-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--w-ink);
+}
+.ws-aw-gta-missions-head span {
+  font-size: 12px;
+  color: var(--w-muted);
+}
+
+.ws-aw-gta-mission-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 9px;
+}
+
+.ws-aw-gta-mcard {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.ws-aw-gta-mcard:hover {
+  border-color: rgb(236 72 153 / 50%);
+  transform: translateY(-1px);
+}
+.ws-aw-gta-mcard.is-running {
+  border-color: #f59e0b;
+  background: rgb(250 204 21 / 10%);
+}
+
+.ws-aw-gta-mtop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ws-aw-gta-stars {
+  color: #f59e0b;
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+.ws-aw-gta-reward {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #ec4899);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.ws-aw-gta-mcard h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--w-ink);
+}
+.ws-aw-gta-mcard p {
+  margin: 0;
+  font-size: 11.8px;
+  color: var(--w-muted);
+  line-height: 1.45;
+  flex: 1;
+}
+
+.ws-aw-gta-mfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ws-aw-gta-mfoot small {
+  font-size: 11px;
+  color: var(--w-muted);
+}
+
+.ws-aw-gta-go-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: none;
+  background: linear-gradient(90deg, #7c3aed, #ec4899);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ws-aw-gta-go-btn:hover {
+  filter: brightness(1.08);
+}
+
+.ws-aw-gta-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--w-line);
+}
+.ws-aw-gta-shortcuts button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ws-aw-gta-shortcuts button:hover {
+  border-color: #8b5cf6;
+  color: #7c3aed;
+}
+
+/* ==================== 小游戏中心（麻将 / 坦克大战 / 霓虹贪吃蛇） ==================== */
+.ws-aw-minigames-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-aw-minigames-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.ws-aw-minigames-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ws-aw-minigames-tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-ink);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.ws-aw-minigames-tabs button small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--w-muted);
+}
+.ws-aw-minigames-tabs button.is-active {
+  background: linear-gradient(120deg, #6366f1, #ec4899);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 6px 16px rgb(99 102 241 / 25%);
+}
+.ws-aw-minigames-tabs button.is-active small {
+  color: rgb(255 255 255 / 88%);
+}
+
+.ws-aw-minigames-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgb(245 158 11 / 12%);
+  border: 1px solid rgb(245 158 11 / 32%);
+  font-size: 12.5px;
+  color: var(--w-ink);
+}
+.ws-aw-minigames-quota strong {
+  color: #d97706;
+}
+.ws-aw-minigames-quota em {
+  font-style: normal;
+  color: var(--w-muted);
+}
+
+.ws-aw-arcade-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--w-line);
+  background: var(--w-card);
+}
+
+.ws-aw-arcade-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ws-aw-arcade-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--w-ink);
+}
+.ws-aw-arcade-prize {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgb(16 185 129 / 14%);
+  color: #059669;
+  font-weight: 700;
+  font-size: 12px;
+}
+.ws-aw-arcade-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.ws-aw-arcade-board-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 16px;
+  align-items: start;
+}
+
+.ws-aw-arcade-canvas-holder {
+  position: relative;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 2px solid rgb(99 102 241 / 38%);
+  background: #0a0f1d;
+  box-shadow: 0 12px 32px rgb(15 23 42 / 26%);
+}
+.ws-aw-arcade-canvas-holder.is-square {
+  max-width: 440px;
+}
+
+.ws-aw-arcade-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ws-aw-arcade-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px;
+  background: rgb(10 15 29 / 82%);
+  color: #f8fafc;
+}
+.ws-aw-arcade-overlay h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.ws-aw-arcade-overlay p {
+  margin: 0;
+  max-width: 340px;
+  font-size: 13px;
+  color: #cbd5e1;
+  line-height: 1.5;
+}
+
+.ws-aw-arcade-side-pad {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+
+.ws-aw-arcade-guide {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+.ws-aw-arcade-guide h4 {
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.ws-aw-arcade-guide ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.2px;
+  color: var(--w-muted);
+  line-height: 1.45;
+}
+
+.ws-aw-touch-pad {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+}
+
+.ws-aw-fire-btn {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 2px solid #fda4af;
+  background: linear-gradient(135deg, #ef4444, #ec4899);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgb(239 68 68 / 35%);
+  touch-action: manipulation;
+}
+.ws-aw-fire-btn:active {
+  transform: scale(0.95);
+}
+
+/* ==================== 聊天内好友录 + 聊天内 AA 共创抽屉 ==================== */
+.ws-aw-chatside-tabs {
+  display: flex;
+  gap: 6px;
+}
+.ws-aw-chatside-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ws-aw-chatside-tabs button.is-active {
+  background: rgb(99 102 241 / 12%);
+  border-color: rgb(99 102 241 / 30%);
+  color: #4f46e5;
+}
+
+.ws-aw-friends-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.ws-aw-add-friend-bar {
+  display: flex;
+  gap: 6px;
+}
+.ws-aw-add-friend-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--w-line);
+  background: var(--w-soft);
+  color: var(--w-ink);
+  font-size: 12px;
+}
+.ws-aw-add-friend-bar button {
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ws-aw-friend-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-aw-friend-sec-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--w-muted);
+  padding: 0 2px;
+}
+.ws-aw-friend-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--w-muted);
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--w-soft);
+}
+
+.ws-aw-friend-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-aw-friend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: var(--w-soft);
+  border: 1px solid var(--w-line);
+}
+.ws-aw-friend-row.is-req {
+  border-color: rgb(245 158 11 / 45%);
+  background: rgb(254 243 199 / 28%);
+}
+.ws-aw-friend-meta {
+  flex: 1;
+  min-width: 0;
+}
+.ws-aw-friend-meta strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--w-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-aw-friend-meta small {
+  display: block;
+  font-size: 11px;
+  color: var(--w-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-aw-friend-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ws-aw-friend-acts button {
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+
+.ws-aw-aa-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgb(236 72 153 / 40%);
+  background: linear-gradient(90deg, rgb(236 72 153 / 12%), rgb(139 92 246 / 12%));
+  color: #be185d;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ws-aw-aa-trigger.is-open,
+.ws-aw-aa-trigger:hover {
+  background: linear-gradient(90deg, #ec4899, #8b5cf6);
+  border-color: transparent;
+  color: #fff;
+}
+
+.ws-aw-aa-drawer {
+  background: linear-gradient(180deg, rgb(253 242 248 / 55%), rgb(245 243 255 / 55%));
+  border-bottom: 1px solid rgb(236 72 153 / 26%);
+}
+
+.ws-aw-aa-form-row {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr 1fr;
+  gap: 8px;
+}
+
+.ws-aw-aa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ws-aw-aa-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--w-card);
+  border: 1px solid var(--w-line);
+}
+.ws-aw-aa-item strong {
+  display: block;
+  font-size: 12.5px;
+}
+.ws-aw-aa-item small {
+  font-size: 11.5px;
+  color: var(--w-muted);
+}
+
+@media (max-width: 900px) {
+  .ws-aw-arcade-board-wrap {
+    grid-template-columns: 1fr;
+  }
+  .ws-aw-aa-form-row {
+    grid-template-columns: 1fr;
+  }
+}

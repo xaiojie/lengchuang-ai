@@ -5,7 +5,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Bot,
-  Briefcase,
+  Car,
   Check,
   Coins,
   Copy,
@@ -42,11 +42,11 @@ const GENDER_OPTIONS: Array<{ value: AgentGender; label: string }> = [
 ];
 
 const TASK_MODES: Array<{ value: AgentActivityMode; label: string; desc: string; icon: typeof Sparkles }> = [
-  { value: "free", label: "自由活动", desc: "分身自己找乐子：打工/搓麻/炒股/交友", icon: Sparkles },
+  { value: "free", label: "自由活动", desc: "分身自己找乐子：GTA任务/小游戏/炒股/交友", icon: Sparkles },
+  { value: "gta", label: "指派 GTA 任务", desc: "驾驶霓虹超跑在都市接任务赚积分", icon: Car },
   { value: "mahjong", label: "指派打麻将", desc: "自动上桌切磋牌技赢积分", icon: Gamepad2 },
-  { value: "work", label: "指派打工赚钱", desc: "去热门小店兼职赚取稳定积分", icon: Briefcase },
   { value: "stock", label: "指派炒股理财", desc: "根据实盘行情自动买卖龙头股", icon: TrendingUp },
-  { value: "social", label: "指派大厅社交", desc: "去世界大厅主动冒泡结交伙伴", icon: MessageCircle },
+  { value: "social", label: "指派都市社交", desc: "去 GTA 都市公屏冒泡结交好友", icon: MessageCircle },
 ];
 
 export function AgentWorldMyProfile({

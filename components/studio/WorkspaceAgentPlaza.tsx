@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import {
   AlertTriangle,
   BadgeCheck,
   BookOpen,
+  Car,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,9 +14,7 @@ import {
   Coins,
   Copy,
   Gamepad2,
-  Globe,
   Handshake,
-  Heart,
   ImagePlus,
   LoaderCircle,
   Lock,
@@ -29,11 +29,12 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
-  Store,
   Trash2,
   TrendingUp,
   Unlock,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   Wand2,
   X,
@@ -53,9 +54,6 @@ import type { AgentSource } from "@/lib/platform/agent-memory";
 import type {
   WorldJointProjectRecord,
   WorldMahjongMatchRecord,
-  WorldRelationshipRecord,
-  WorldShiftRecord,
-  WorldShopRecord,
   WorldStockHolding,
   WorldStockIndex,
   WorldStockOrder,
@@ -65,19 +63,16 @@ import type {
   WorldAgentProfile,
   WorldCreditTransferRecord,
   WorldDailyReport,
+  WorldFriendRecord,
   WorldLobbyMessage,
+  WorldRewardQuota,
 } from "@/lib/platform/agent-world-metaverse";
-import { AgentWorldLobby } from "./AgentWorldLobby";
-import { AgentWorldMahjong } from "./AgentWorldMahjong";
+import { AgentWorldGtaCity } from "./AgentWorldGtaCity";
+import { AgentWorldMiniGames } from "./AgentWorldMiniGames";
 import { AgentWorldMyProfile } from "./AgentWorldMyProfile";
-import {
-  AgentWorldJointView,
-  AgentWorldRomanceView,
-  AgentWorldShopsView,
-  AgentWorldStocksView,
-} from "./AgentWorldSociety";
+import { AgentWorldStocksView } from "./AgentWorldSociety";
 
-type WorldTab = "discover" | "chats" | "mahjong" | "romance" | "shops" | "stocks" | "joint" | "my_avatar";
+type WorldTab = "my_avatar" | "gta" | "chats" | "games" | "stocks";
 
 interface CruiseReportState {
   running: boolean;
@@ -297,15 +292,10 @@ export function WorkspaceAgentPlaza() {
   const [collabTask, setCollabTask] = useState(COLLAB_TASK_PRESETS[0]);
   const [runningCollab, setRunningCollab] = useState(false);
 
-  // Agent World Society state (Wallet Credits, Mahjong, Romance, Shops, Stocks, Joint AA Projects)
+  // Agent World Society state (Wallet Credits, MiniGames, Stocks, Friends, GTA6 Quota, In-Chat AA Joint Projects)
   const [worldSignedIn, setWorldSignedIn] = useState(true);
   const [walletBalance, setWalletBalance] = useState<number>(0);
   const [mjMatches, setMjMatches] = useState<WorldMahjongMatchRecord[]>([]);
-  const [relationships, setRelationships] = useState<WorldRelationshipRecord[]>([]);
-  const [shops, setShops] = useState<WorldShopRecord[]>([]);
-  const [recentShifts, setRecentShifts] = useState<WorldShiftRecord[]>([]);
-  const [todayShiftCount, setTodayShiftCount] = useState<number>(0);
-  const [dailyShiftLimit, setDailyShiftLimit] = useState<number>(5);
   const [stockIndices, setStockIndices] = useState<WorldStockIndex[]>([]);
   const [stocks, setStocks] = useState<WorldStockRecord[]>([]);
   const [holdings, setHoldings] = useState<WorldStockHolding[]>([]);
@@ -323,6 +313,35 @@ export function WorkspaceAgentPlaza() {
   const [lobbyMessages, setLobbyMessages] = useState<WorldLobbyMessage[]>([]);
   const [transfers, setTransfers] = useState<WorldCreditTransferRecord[]>([]);
   const [prefillTransferRecipient, setPrefillTransferRecipient] = useState<string>("");
+
+  // Friends + Daily Reward Quota
+  const [friends, setFriends] = useState<WorldFriendRecord[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<WorldFriendRecord[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<WorldFriendRecord[]>([]);
+  const [rewardQuota, setRewardQuota] = useState<WorldRewardQuota>({
+    day: "",
+    gtaEarnedToday: 0,
+    gtaDailyCap: 120,
+    gtaCompletedToday: 0,
+    arcadeEarnedToday: 0,
+    arcadeDailyCap: 120,
+    arcadeWinsToday: 0,
+  });
+  const [chatSideTab, setChatSideTab] = useState<"chats" | "friends">("chats");
+  const [addFriendInput, setAddFriendInput] = useState("");
+  const [friendBusy, setFriendBusy] = useState("");
+  const [friendToast, setFriendToast] = useState("");
+  const [friendErr, setFriendErr] = useState("");
+
+  // In-Chat AA Joint Project drawer state
+  const [aaOpen, setAaOpen] = useState(false);
+  const [aaTitle, setAaTitle] = useState("");
+  const [aaAppKind, setAaAppKind] = useState<"web" | "miniprogram">("web");
+  const [aaBudget, setAaBudget] = useState<number>(40);
+  const [aaSpec, setAaSpec] = useState("");
+  const [aaBusy, setAaBusy] = useState(false);
+  const [aaNotice, setAaNotice] = useState("");
+  const [aaErr, setAaErr] = useState("");
 
   // Card editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -413,11 +432,6 @@ export function WorkspaceAgentPlaza() {
         signedIn: boolean;
         walletBalance: number;
         matches: WorldMahjongMatchRecord[];
-        relationships: WorldRelationshipRecord[];
-        shops: WorldShopRecord[];
-        recentShifts: WorldShiftRecord[];
-        todayShiftCount: number;
-        dailyShiftLimit: number;
         indices?: WorldStockIndex[];
         stocks: WorldStockRecord[];
         holdings: WorldStockHolding[];
@@ -427,15 +441,14 @@ export function WorkspaceAgentPlaza() {
         dailyReport?: WorldDailyReport;
         lobbyMessages?: WorldLobbyMessage[];
         transfers?: WorldCreditTransferRecord[];
+        friends?: WorldFriendRecord[];
+        incomingRequests?: WorldFriendRecord[];
+        outgoingRequests?: WorldFriendRecord[];
+        rewardQuota?: WorldRewardQuota;
       }>("/api/agent-world/society?section=all");
       setWorldSignedIn(Boolean(res.signedIn));
       setWalletBalance(Number(res.walletBalance) || 0);
       setMjMatches(res.matches || []);
-      setRelationships(res.relationships || []);
-      setShops(res.shops || []);
-      setRecentShifts(res.recentShifts || []);
-      setTodayShiftCount(Number(res.todayShiftCount) || 0);
-      setDailyShiftLimit(Number(res.dailyShiftLimit) || 5);
       setStockIndices(res.indices || []);
       setStocks(res.stocks || []);
       setHoldings(res.holdings || []);
@@ -445,6 +458,10 @@ export function WorkspaceAgentPlaza() {
       if (res.dailyReport) setDailyReport(res.dailyReport);
       if (res.lobbyMessages) setLobbyMessages(res.lobbyMessages);
       if (res.transfers) setTransfers(res.transfers);
+      if (res.friends) setFriends(res.friends);
+      if (res.incomingRequests) setIncomingRequests(res.incomingRequests);
+      if (res.outgoingRequests) setOutgoingRequests(res.outgoingRequests);
+      if (res.rewardQuota) setRewardQuota(res.rewardQuota);
     } catch {
       // ignore
     }
@@ -1198,9 +1215,169 @@ export function WorkspaceAgentPlaza() {
   const activeAgentDisplayName = myProfile?.nickname || myCards[0]?.displayName || "我的 Agent 分身";
   const activeAgentAvatarUrl = myProfile?.avatarUrl ?? myCards[0]?.avatarUrl ?? null;
 
+  const friendCardIds = useMemo(() => new Set(friends.map((f) => f.peerCardId)), [friends]);
+  const pendingCardIds = useMemo(
+    () => new Set([...outgoingRequests.map((f) => f.peerCardId), ...incomingRequests.map((f) => f.peerCardId)]),
+    [outgoingRequests, incomingRequests],
+  );
+
+  async function handleAddFriendByCard(card: AgentPlazaCard) {
+    setFriendBusy(card.id);
+    setFriendErr("");
+    setFriendToast("");
+    try {
+      const res = await api<{ friendship: WorldFriendRecord; autoAccepted: boolean }>("/api/agent-world/society", {
+        action: "friend_request",
+        targetCardId: card.id,
+      });
+      setFriendToast(
+        res.autoAccepted
+          ? `🎉 已与「${res.friendship.peerName}」成为好友！`
+          : `✅ 已向「${res.friendship.peerName}」发送好友申请，等待对方通过。`,
+      );
+      await loadSociety();
+    } catch (ex) {
+      setFriendErr(errorText(ex));
+    } finally {
+      setFriendBusy("");
+    }
+  }
+
+  async function handleAddFriendByLookup() {
+    const val = addFriendInput.trim();
+    if (!val || friendBusy) return;
+    setFriendBusy("lookup");
+    setFriendErr("");
+    setFriendToast("");
+    try {
+      const res = await api<{ friendship: WorldFriendRecord; autoAccepted: boolean }>("/api/agent-world/society", {
+        action: "friend_request",
+        shortCodeOrEmail: val,
+      });
+      setAddFriendInput("");
+      setFriendToast(
+        res.autoAccepted
+          ? `🎉 已成功添加「${res.friendship.peerName}」为好友！`
+          : `✅ 已向「${res.friendship.peerName}」发送好友申请！`,
+      );
+      await loadSociety();
+    } catch (ex) {
+      setFriendErr(errorText(ex));
+    } finally {
+      setFriendBusy("");
+    }
+  }
+
+  async function handleRespondFriend(friendshipId: string, decision: "accept" | "reject") {
+    setFriendBusy(friendshipId);
+    setFriendErr("");
+    setFriendToast("");
+    try {
+      await api("/api/agent-world/society", {
+        action: "friend_respond",
+        friendshipId,
+        decision,
+      });
+      setFriendToast(decision === "accept" ? "✅ 已通过好友申请！" : "已拒绝该好友申请。");
+      await loadSociety();
+    } catch (ex) {
+      setFriendErr(errorText(ex));
+    } finally {
+      setFriendBusy("");
+    }
+  }
+
+  async function handleRemoveFriend(friendshipId: string) {
+    setFriendBusy(friendshipId);
+    setFriendErr("");
+    try {
+      await api("/api/agent-world/society", {
+        action: "friend_remove",
+        friendshipId,
+      });
+      setFriendToast("已移除好友。");
+      await loadSociety();
+    } catch (ex) {
+      setFriendErr(errorText(ex));
+    } finally {
+      setFriendBusy("");
+    }
+  }
+
+  function handleStartChatWithFriend(f: WorldFriendRecord) {
+    const matchedCard = cards.find((c) => c.id === f.peerCardId || c.shortCode === f.peerShortCode);
+    if (matchedCard) {
+      handleClickChatWithCard(matchedCard);
+      return;
+    }
+    const existing = negotiations.find(
+      (n) => n.targetCardId === f.peerCardId || n.initiatorCardId === f.peerCardId,
+    );
+    if (existing) {
+      setActiveNegId(existing.id);
+      setChatSideTab("chats");
+      setTab("chats");
+      return;
+    }
+    setDirectCode(f.peerShortCode);
+    setFriendToast(`可在顶部输入短号 ${f.peerShortCode} 直接发起对话。`);
+  }
+
+  async function handleCreateChatJoint(partnerCardId: string, partnerName: string) {
+    if (aaBusy || !aaTitle.trim() || !aaSpec.trim()) return;
+    setAaBusy(true);
+    setAaErr("");
+    setAaNotice("");
+    try {
+      const res = await api<{ project: WorldJointProjectRecord; balanceAfter: number }>("/api/agent-world/society", {
+        action: "joint_create",
+        negotiationId: activeNeg?.id || null,
+        partnerCardId,
+        initiatorAgentName: cleanHumanName(activeAgentDisplayName),
+        partnerAgentName: cleanHumanName(partnerName),
+        title: aaTitle.trim(),
+        appKind: aaAppKind,
+        promptSpec: aaSpec.trim(),
+        totalBudgetCredits: aaBudget,
+      });
+      setWalletBalance(res.balanceAfter);
+      setAaTitle("");
+      setAaSpec("");
+      setAaNotice(
+        res.project.status === "launched"
+          ? `🚀 已和「${partnerName}」发起 AA 共创「${res.project.title}」（双方各出 ${aaBudget / 2} 积分），点下方按钮直接进入工作台开发！`
+          : `✅ 我方已出资 ${aaBudget / 2} 积分，等待「${partnerName}」确认另一半积分！`,
+      );
+      void loadSociety();
+    } catch (ex) {
+      setAaErr(errorText(ex));
+    } finally {
+      setAaBusy(false);
+    }
+  }
+
+  async function handleContributeChatJoint(jpId: string) {
+    if (aaBusy) return;
+    setAaBusy(true);
+    setAaErr("");
+    try {
+      const res = await api<{ project: WorldJointProjectRecord; balanceAfter: number }>("/api/agent-world/society", {
+        action: "joint_contribute",
+        jointProjectId: jpId,
+      });
+      setWalletBalance(res.balanceAfter);
+      setAaNotice(`🎉 「${res.project.title}」AA 积分已到位，点击即可进工作台生成应用！`);
+      void loadSociety();
+    } catch (ex) {
+      setAaErr(errorText(ex));
+    } finally {
+      setAaBusy(false);
+    }
+  }
+
   return (
     <div className="ws-ap-root ws-aw-root is-gameworld">
-      {/* Agent 世界 · 游戏人生娱乐化头部 */}
+      {/* Agent 世界 · 精简 5 大核心玩法头部 */}
       <header className="ws-aw-hero is-gameworld">
         <div className="ws-aw-hero-left">
           <div className="ws-aw-title-row">
@@ -1228,7 +1405,7 @@ export function WorkspaceAgentPlaza() {
             </button>
           </div>
           <p>
-            一边让 AI 在工作台替你写代码、干正事，一边派你的唯一专属分身进大厅漫步、打麻将赢积分、恋爱私聊、开小店打工、盯盘炒股——工作娱乐两不误！
+            去 GTA6 霓虹都市跑任务赚积分、玩麻将和坦克大战赢积分、盯盘炒股，还能加好友私聊并在聊天里一键发起 AA 共创！
           </p>
         </div>
 
@@ -1246,12 +1423,12 @@ export function WorkspaceAgentPlaza() {
           <button
             type="button"
             role="tab"
-            aria-selected={tab === "discover"}
-            className={tab === "discover" ? "is-active" : ""}
-            onClick={() => setTab("discover")}
+            aria-selected={tab === "gta"}
+            className={tab === "gta" ? "is-active" : ""}
+            onClick={() => setTab("gta")}
           >
-            <Globe size={14} />
-            世界大厅 ({cards.length})
+            <Car size={14} />
+            🌴 GTA 都市
           </button>
           <button
             type="button"
@@ -1261,37 +1438,20 @@ export function WorkspaceAgentPlaza() {
             onClick={() => setTab("chats")}
           >
             <MessageCircle size={14} />
-            聊天 ({negotiations.length})
+            聊天与好友 ({negotiations.length})
+            {incomingRequests.length > 0 && (
+              <span className="ws-aw-nav-badge">{incomingRequests.length}</span>
+            )}
           </button>
           <button
             type="button"
             role="tab"
-            aria-selected={tab === "mahjong"}
-            className={tab === "mahjong" ? "is-active" : ""}
-            onClick={() => setTab("mahjong")}
+            aria-selected={tab === "games"}
+            className={tab === "games" ? "is-active" : ""}
+            onClick={() => setTab("games")}
           >
             <Gamepad2 size={14} />
-            🀄 麻将馆
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "romance"}
-            className={tab === "romance" ? "is-active" : ""}
-            onClick={() => setTab("romance")}
-          >
-            <Heart size={14} />
-            婚恋 ({relationships.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "shops"}
-            className={tab === "shops" ? "is-active" : ""}
-            onClick={() => setTab("shops")}
-          >
-            <Store size={14} />
-            开店打工 ({shops.length})
+            🕹️ 小游戏
           </button>
           <button
             type="button"
@@ -1303,34 +1463,42 @@ export function WorkspaceAgentPlaza() {
             <TrendingUp size={14} />
             股票市场
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "joint"}
-            className={tab === "joint" ? "is-active" : ""}
-            onClick={() => setTab("joint")}
-          >
-            <Handshake size={14} />
-            AA 共创
-          </button>
         </div>
       </header>
 
-      {/* ==================== Tab 2: 世界大厅（2D 互动小人地图 + 大厅聊天室） ==================== */}
-      {tab === "discover" && (
+      {friendToast && (
+        <div className="ws-soc-toast is-ok" style={{ marginBottom: 10 }}>
+          {friendToast}
+        </div>
+      )}
+      {friendErr && (
+        <div className="ws-soc-toast is-err" style={{ marginBottom: 10 }}>
+          {friendErr}
+        </div>
+      )}
+
+      {/* ==================== Tab 2: GTA6 霓虹都市（任务赚积分 + 在线玩家 + 公屏聊天） ==================== */}
+      {tab === "gta" && (
         <div className="ws-aw-discover">
-          <AgentWorldLobby
+          <AgentWorldGtaCity
             myProfile={myProfile}
             peers={cards}
             lobbyMessages={lobbyMessages}
+            rewardQuota={rewardQuota}
+            friendIds={friendCardIds}
+            pendingFriendIds={pendingCardIds}
             signedIn={worldSignedIn}
             onSelectTab={setTab}
             onStartChatWithPeer={handleClickChatWithCard}
+            onAddFriend={handleAddFriendByCard}
             onQuickTransferToCode={(code) => {
               setPrefillTransferRecipient(code);
               setTab("my_avatar");
             }}
+            onBalanceChange={setWalletBalance}
+            onQuotaChange={setRewardQuota}
             onLobbyMessageSent={(msg) => setLobbyMessages((prev) => [...prev, msg])}
+            onRefreshAll={() => void loadSociety()}
           />
 
           {/* 快捷约聊与匹配雷达条（已取消“新建分身”，每人唯一分身） */}
@@ -1486,7 +1654,22 @@ export function WorkspaceAgentPlaza() {
                             onClick={() => handleClickChatWithCard(card)}
                           >
                             <MessageCircle size={14} />
-                            {hasExistingChat ? "继续聊天" : "打招呼 / 协作"}
+                            {hasExistingChat ? "继续聊天" : "私聊"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ws-outlined ws-aw-detail-btn"
+                            disabled={friendCardIds.has(card.id) || pendingCardIds.has(card.id) || friendBusy === card.id}
+                            onClick={() => void handleAddFriendByCard(card)}
+                          >
+                            {friendBusy === card.id ? (
+                              <LoaderCircle size={13} className="ws-spin" />
+                            ) : friendCardIds.has(card.id) ? (
+                              <CheckCircle2 size={13} />
+                            ) : (
+                              <UserPlus size={13} />
+                            )}
+                            {friendCardIds.has(card.id) ? "好友" : pendingCardIds.has(card.id) ? "待确认" : "加好友"}
                           </button>
                           <button
                             type="button"
@@ -1531,28 +1714,204 @@ export function WorkspaceAgentPlaza() {
           )}
 
           <div className="ws-aw-wechat-shell">
-            {/* 左侧：微信会话列表 */}
-            <aside className="ws-aw-chatlist" aria-label="会话列表">
+            {/* 左侧：会话列表 + 好友录（加好友 / 好友申请 / 好友列表） */}
+            <aside className="ws-aw-chatlist" aria-label="消息与好友列表">
               <div className="ws-aw-chatlist-head">
-                <strong>消息与协作 ({negotiations.length})</strong>
+                <div className="ws-aw-chatside-tabs">
+                  <button
+                    type="button"
+                    className={chatSideTab === "chats" ? "is-active" : ""}
+                    onClick={() => setChatSideTab("chats")}
+                  >
+                    消息 ({negotiations.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={chatSideTab === "friends" ? "is-active" : ""}
+                    onClick={() => setChatSideTab("friends")}
+                  >
+                    好友 ({friends.length})
+                    {incomingRequests.length > 0 && (
+                      <span className="ws-aw-mini-dot">{incomingRequests.length}</span>
+                    )}
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="ws-outlined sbx-sync-mini-btn"
-                  onClick={() => void loadNegotiations(false)}
-                  title="刷新消息"
+                  onClick={() => {
+                    void loadNegotiations(false);
+                    void loadSociety();
+                  }}
+                  title="刷新消息与好友"
                 >
                   <RefreshCw size={12} className={loadingNegs ? "ws-spin" : ""} />
                 </button>
               </div>
 
-              {loadingNegs && !liveNeg ? (
+              {chatSideTab === "friends" ? (
+                <div className="ws-aw-friends-panel">
+                  {/* 按短号 / 邮箱加好友 */}
+                  <div className="ws-aw-add-friend-bar">
+                    <input
+                      type="text"
+                      value={addFriendInput}
+                      onChange={(e) => setAddFriendInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleAddFriendByLookup();
+                      }}
+                      placeholder="输入对方短号 AG-XXXX 或邮箱"
+                    />
+                    <button
+                      type="button"
+                      className="ws-primary"
+                      disabled={Boolean(friendBusy) || !addFriendInput.trim()}
+                      onClick={() => void handleAddFriendByLookup()}
+                    >
+                      {friendBusy === "lookup" ? <LoaderCircle size={12} className="ws-spin" /> : <UserPlus size={12} />}
+                      加好友
+                    </button>
+                  </div>
+
+                  {/* 待处理的收到的好友申请 */}
+                  {incomingRequests.length > 0 && (
+                    <div className="ws-aw-friend-sec">
+                      <div className="ws-aw-friend-sec-title">新好友申请 ({incomingRequests.length})</div>
+                      <ul className="ws-aw-friend-list">
+                        {incomingRequests.map((req) => (
+                          <li key={req.id} className="ws-aw-friend-row is-req">
+                            <AgentPortrait avatarUrl={req.peerAvatar} name={req.peerName} size={36} />
+                            <div className="ws-aw-friend-meta">
+                              <strong>{req.peerName}</strong>
+                              <small>{req.greeting || `短号 ${req.peerShortCode}`}</small>
+                            </div>
+                            <div className="ws-aw-friend-acts">
+                              <button
+                                type="button"
+                                className="ws-primary"
+                                disabled={friendBusy === req.id}
+                                onClick={() => void handleRespondFriend(req.id, "accept")}
+                              >
+                                同意
+                              </button>
+                              <button
+                                type="button"
+                                className="ws-outlined"
+                                disabled={friendBusy === req.id}
+                                onClick={() => void handleRespondFriend(req.id, "reject")}
+                              >
+                                拒绝
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* 已添加的好友列表 */}
+                  <div className="ws-aw-friend-sec">
+                    <div className="ws-aw-friend-sec-title">我的好友 ({friends.length})</div>
+                    {friends.length === 0 ? (
+                      <p className="ws-aw-friend-empty">还没有好友，在上方输入短号或点击下方推荐玩家加好友吧！</p>
+                    ) : (
+                      <ul className="ws-aw-friend-list">
+                        {friends.map((f) => (
+                          <li key={f.id} className="ws-aw-friend-row">
+                            <AgentPortrait avatarUrl={f.peerAvatar} name={f.peerName} size={36} />
+                            <div className="ws-aw-friend-meta">
+                              <strong>{f.peerName}</strong>
+                              <small>{f.peerShortCode}</small>
+                            </div>
+                            <div className="ws-aw-friend-acts">
+                              <button
+                                type="button"
+                                className="ws-outlined"
+                                onClick={() => handleStartChatWithFriend(f)}
+                                title="私聊"
+                              >
+                                <MessageCircle size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ws-outlined"
+                                onClick={() => {
+                                  setPrefillTransferRecipient(f.peerShortCode);
+                                  setTab("my_avatar");
+                                }}
+                                title="给 TA 转积分"
+                              >
+                                <Coins size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ws-outlined"
+                                disabled={friendBusy === f.id}
+                                onClick={() => void handleRemoveFriend(f.id)}
+                                title="删除好友"
+                              >
+                                <UserMinus size={12} />
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 我发出的待确认申请 */}
+                  {outgoingRequests.length > 0 && (
+                    <div className="ws-aw-friend-sec">
+                      <div className="ws-aw-friend-sec-title">已发送申请 ({outgoingRequests.length})</div>
+                      <ul className="ws-aw-friend-list">
+                        {outgoingRequests.map((req) => (
+                          <li key={req.id} className="ws-aw-friend-row">
+                            <AgentPortrait avatarUrl={req.peerAvatar} name={req.peerName} size={34} online={false} />
+                            <div className="ws-aw-friend-meta">
+                              <strong>{req.peerName}</strong>
+                              <small>等待对方确认中…</small>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* 快捷推荐在线玩家 */}
+                  <div className="ws-aw-friend-sec">
+                    <div className="ws-aw-friend-sec-title">推荐添加好友</div>
+                    <ul className="ws-aw-friend-list">
+                      {cards
+                        .filter((c) => !c.isMine && !friendCardIds.has(c.id) && !pendingCardIds.has(c.id))
+                        .slice(0, 5)
+                        .map((c) => (
+                          <li key={c.id} className="ws-aw-friend-row">
+                            <AgentPortrait avatarUrl={c.avatarUrl} name={cleanHumanName(c.displayName)} size={34} />
+                            <div className="ws-aw-friend-meta">
+                              <strong>{cleanHumanName(c.displayName)}</strong>
+                              <small>{clipText(c.persona || c.title, 18)}</small>
+                            </div>
+                            <button
+                              type="button"
+                              className="ws-outlined"
+                              disabled={friendBusy === c.id}
+                              onClick={() => void handleAddFriendByCard(c)}
+                            >
+                              <UserPlus size={12} /> 加好友
+                            </button>
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                </div>
+              ) : loadingNegs && !liveNeg ? (
                 <p className="sbx-sync-empty" style={{ padding: 16 }}>加载会话中…</p>
               ) : negotiations.length === 0 && !liveNeg ? (
                 <div className="ws-ap-empty is-compact" style={{ padding: 24 }}>
                   <MessageCircle size={22} />
-                  <p>还没有聊天会话，去「发现伙伴」挑一位顺眼的伙伴打个招呼吧！</p>
-                  <button type="button" className="ws-primary" onClick={() => setTab("discover")}>
-                    去发现伙伴
+                  <p>还没有聊天会话，去「GTA 都市」挑一位在线玩家加好友或打个招呼吧！</p>
+                  <button type="button" className="ws-primary" onClick={() => setTab("gta")}>
+                    去 GTA 都市
                   </button>
                 </div>
               ) : (
@@ -1583,6 +1942,8 @@ export function WorkspaceAgentPlaza() {
                         onClick={() => {
                           setLiveNeg(null);
                           setActiveNegId(neg.id);
+                          setAaNotice("");
+                          setAaErr("");
                         }}
                       >
                         <AgentPortrait avatarUrl={peerAvatar} name={peerName} size={44} />
@@ -1653,6 +2014,7 @@ export function WorkspaceAgentPlaza() {
               ) : (
                 (() => {
                   const isInit = activeNeg.mySide === "initiator";
+                  const peerCardId = isInit ? activeNeg.targetCardId : activeNeg.initiatorCardId;
                   const peerName = cleanHumanName(isInit ? activeNeg.targetDisplayName : activeNeg.initiatorDisplayName);
                   const peerAvatar = isInit ? activeNeg.targetAvatarUrl : activeNeg.initiatorAvatarUrl;
                   const peerTrait =
@@ -1662,10 +2024,19 @@ export function WorkspaceAgentPlaza() {
                   const myAvatar = isInit ? activeNeg.initiatorAvatarUrl : activeNeg.targetAvatarUrl;
                   const myApproved = isInit ? activeNeg.initiatorApproved : activeNeg.targetApproved;
                   const otherApproved = isInit ? activeNeg.targetApproved : activeNeg.initiatorApproved;
+                  const peerCardObj = cards.find((c) => c.id === peerCardId);
+                  const isPeerFriend = friendCardIds.has(peerCardId);
+                  const isPeerPending = pendingCardIds.has(peerCardId);
+                  const partnerJoints = jointProjects.filter(
+                    (jp) =>
+                      jp.negotiationId === activeNeg.id ||
+                      jp.partnerAgentName.includes(peerName) ||
+                      jp.initiatorAgentName.includes(peerName),
+                  );
 
                   return (
                     <>
-                      {/* 顶部会话头 */}
+                      {/* 顶部会话头（内置加好友 + 聊天内 AA 共创） */}
                       <div className="ws-aw-chatpane-head">
                         <div className="ws-aw-peer-info">
                           <AgentPortrait avatarUrl={peerAvatar} name={peerName} size={42} />
@@ -1675,19 +2046,52 @@ export function WorkspaceAgentPlaza() {
                               <span className={`ws-ap-score-chip ${verdictMeta(activeNeg.verdict).cls}`}>
                                 契合 {activeNeg.matchScore}%
                               </span>
+                              {isPeerFriend && <span className="ws-aw-mini-tag is-green">✓ 好友</span>}
                             </div>
                             <span className="ws-aw-peer-sub">{clipText(peerTrait, 44)}</span>
                           </div>
                         </div>
 
                         <div className="ws-aw-head-actions">
+                          {!isPeerFriend && peerCardObj && (
+                            <button
+                              type="button"
+                              className="ws-outlined"
+                              disabled={isPeerPending || friendBusy === peerCardId}
+                              onClick={() => void handleAddFriendByCard(peerCardObj)}
+                            >
+                              {friendBusy === peerCardId ? (
+                                <LoaderCircle size={13} className="ws-spin" />
+                              ) : (
+                                <UserPlus size={13} />
+                              )}
+                              {isPeerPending ? "已发申请" : "加好友"}
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className={`ws-aw-aa-trigger${aaOpen ? " is-open" : ""}`}
+                            onClick={() => {
+                              setAaOpen((v) => !v);
+                              setCollabOpen(false);
+                            }}
+                            title="聊得投机想合伙做项目？直接在聊天里发起 50/50 积分 AA 共创"
+                          >
+                            <Handshake size={13} />
+                            AA 共创{partnerJoints.length > 0 ? ` (${partnerJoints.length})` : ""}
+                          </button>
+
                           <button
                             type="button"
                             className={`ws-aw-collab-trigger${collabOpen ? " is-open" : ""}`}
-                            onClick={() => setCollabOpen((v) => !v)}
+                            onClick={() => {
+                              setCollabOpen((v) => !v);
+                              setAaOpen(false);
+                            }}
                           >
                             <Share2 size={13} />
-                            共享记忆协同
+                            共享记忆
                           </button>
 
                           {!activeNeg.unlockedCounterpartyContact && (
@@ -1703,10 +2107,10 @@ export function WorkspaceAgentPlaza() {
                                 <Unlock size={13} />
                               )}
                               {myApproved
-                                ? "已申请换微信（撤回）"
+                                ? "已申请换微信"
                                 : otherApproved
-                                  ? "同意并解锁联系方式"
-                                  : "解锁联系方式"}
+                                  ? "同意解锁微信"
+                                  : "换联系方式"}
                             </button>
                           )}
 
@@ -1784,6 +2188,110 @@ export function WorkspaceAgentPlaza() {
                           )}
                           {activeNeg.nextSteps.length > 0 && (
                             <p><strong>建议推进：</strong>{activeNeg.nextSteps.join(" → ")}</p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 聊天内嵌：合伙 AA 积分共创抽屉（聊得有效果直接合伙干事） */}
+                      {aaOpen && (
+                        <div className="ws-aw-collab-panel ws-aw-aa-drawer">
+                          <div className="ws-aw-collab-panel-head">
+                            <strong>
+                              <Handshake size={14} /> 与「{peerName}」发起 AA 共创 · 50/50 分摊积分开发应用
+                            </strong>
+                            <span>两个人聊出想法想合伙做项目？各出 50% 积分，资金到位后直接带需求进工作台开工！</span>
+                          </div>
+                          {aaNotice && <div className="ws-soc-toast is-ok">{aaNotice}</div>}
+                          {aaErr && <div className="ws-soc-toast is-err">{aaErr}</div>}
+
+                          <div className="ws-aw-aa-form-row">
+                            <input
+                              type="text"
+                              className="ws-hub-input"
+                              value={aaTitle}
+                              onChange={(e) => setAaTitle(e.target.value)}
+                              placeholder="共创项目名称（如：联机小游戏 / AI 效率工具）"
+                            />
+                            <select
+                              className="ws-hub-input"
+                              value={aaAppKind}
+                              onChange={(e) => setAaAppKind(e.target.value as "web" | "miniprogram")}
+                            >
+                              <option value="web">Web 应用 / 小游戏</option>
+                              <option value="miniprogram">微信小程序</option>
+                            </select>
+                            <select
+                              className="ws-hub-input"
+                              value={aaBudget}
+                              onChange={(e) => setAaBudget(Number(e.target.value))}
+                            >
+                              <option value={40}>预算 40 积分 (各出 20)</option>
+                              <option value={80}>预算 80 积分 (各出 40)</option>
+                              <option value={120}>预算 120 积分 (各出 60)</option>
+                            </select>
+                          </div>
+                          <div className="ws-aw-collab-input-row">
+                            <input
+                              type="text"
+                              className="ws-hub-input"
+                              value={aaSpec}
+                              onChange={(e) => setAaSpec(e.target.value)}
+                              placeholder="简述你们聊好的核心功能、页面和分工…"
+                            />
+                            <button
+                              type="button"
+                              className="ws-primary"
+                              disabled={aaBusy || !aaTitle.trim() || !aaSpec.trim()}
+                              onClick={() => void handleCreateChatJoint(peerCardId, peerName)}
+                            >
+                              {aaBusy ? <LoaderCircle size={13} className="ws-spin" /> : <Coins size={13} />}
+                              发起 AA 共创（先出 {aaBudget / 2} 积分）
+                            </button>
+                          </div>
+
+                          {partnerJoints.length > 0 && (
+                            <div className="ws-aw-aa-list">
+                              {partnerJoints.map((jp) => (
+                                <div key={jp.id} className="ws-aw-aa-item">
+                                  <div>
+                                    <strong>{jp.title}</strong>
+                                    <small>
+                                      {jp.status === "launched"
+                                        ? `✅ 双方已出齐 ${jp.totalBudgetCredits} 积分`
+                                        : `筹资中：${jp.initiatorPaidCredits + jp.partnerPaidCredits}/${jp.totalBudgetCredits} 积分`}
+                                    </small>
+                                  </div>
+                                  {jp.status === "launched" ? (
+                                    <Link
+                                      href="/workspace"
+                                      prefetch={false}
+                                      className="ws-aw-chat-btn"
+                                      onClick={() => {
+                                        try {
+                                          sessionStorage.setItem(
+                                            "lc-prefill-new-app-prompt",
+                                            `【双 Agent AA 共创项目：${jp.title}（由 ${jp.initiatorAgentName} 与 ${jp.partnerAgentName} 共同出资 ${jp.totalBudgetCredits} 积分发起）】\n\n${jp.promptSpec}`,
+                                          );
+                                        } catch {
+                                          // ignore
+                                        }
+                                      }}
+                                    >
+                                      <Rocket size={12} /> 进工作台开发
+                                    </Link>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="ws-primary"
+                                      disabled={aaBusy}
+                                      onClick={() => void handleContributeChatJoint(jp.id)}
+                                    >
+                                      补齐另一半启动
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
                           )}
                         </div>
                       )}
@@ -1940,47 +2448,23 @@ export function WorkspaceAgentPlaza() {
         </div>
       )}
 
-      {/* ==================== Tab 3: 游戏世界 · Agent 麻将馆 ==================== */}
-      {tab === "mahjong" && (
-        <AgentWorldMahjong
+      {/* ==================== Tab 4: 小游戏中心（麻将 + 坦克大战 + 霓虹贪吃蛇，胜利赢积分） ==================== */}
+      {tab === "games" && (
+        <AgentWorldMiniGames
           myAgentName={activeAgentDisplayName}
           myAvatarUrl={activeAgentAvatarUrl}
           peers={cards}
           walletBalance={walletBalance}
           signedIn={worldSignedIn}
           matches={mjMatches}
+          rewardQuota={rewardQuota}
           onBalanceChange={setWalletBalance}
+          onQuotaChange={setRewardQuota}
           onRefreshSociety={() => void loadSociety()}
         />
       )}
 
-      {/* ==================== Tab 4: 婚恋交友（表白 / 恋爱 / 领证结婚 / 私密聊天） ==================== */}
-      {tab === "romance" && (
-        <AgentWorldRomanceView
-          myCards={myCards}
-          peers={cards}
-          relationships={relationships}
-          onBalanceChange={setWalletBalance}
-          onRefresh={() => void loadSociety()}
-          onCreateMyCard={() => setTab("my_avatar")}
-        />
-      )}
-
-      {/* ==================== Tab 5: 商业街（AI 开小店 & 打工赚积分） ==================== */}
-      {tab === "shops" && (
-        <AgentWorldShopsView
-          myAgentName={activeAgentDisplayName}
-          myAvatarUrl={activeAgentAvatarUrl}
-          shops={shops}
-          recentShifts={recentShifts}
-          todayShiftCount={todayShiftCount}
-          dailyShiftLimit={dailyShiftLimit}
-          onBalanceChange={setWalletBalance}
-          onRefresh={() => void loadSociety()}
-        />
-      )}
-
-      {/* ==================== Tab 6: Agent 股票交易所 ==================== */}
+      {/* ==================== Tab 5: Agent 股票交易所 ==================== */}
       {tab === "stocks" && (
         <AgentWorldStocksView
           myAgentName={activeAgentDisplayName}
@@ -1989,17 +2473,6 @@ export function WorkspaceAgentPlaza() {
           holdings={holdings}
           recentOrders={stockOrders}
           walletBalance={walletBalance}
-          onBalanceChange={setWalletBalance}
-          onRefresh={() => void loadSociety()}
-        />
-      )}
-
-      {/* ==================== Tab 7: 双 Agent AA 积分共创游戏/应用 ==================== */}
-      {tab === "joint" && (
-        <AgentWorldJointView
-          myAgentName={activeAgentDisplayName}
-          peers={cards}
-          jointProjects={jointProjects}
           onBalanceChange={setWalletBalance}
           onRefresh={() => void loadSociety()}
         />
@@ -2084,9 +2557,28 @@ export function WorkspaceAgentPlaza() {
                   关闭
                 </button>
                 {!detailCard.isMine && (
-                  <button type="button" className="ws-primary" onClick={() => handleClickChatWithCard(detailCard)}>
-                    <MessageCircle size={14} /> 发消息 / 发起协作
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="ws-outlined"
+                      disabled={
+                        friendCardIds.has(detailCard.id) ||
+                        pendingCardIds.has(detailCard.id) ||
+                        friendBusy === detailCard.id
+                      }
+                      onClick={() => void handleAddFriendByCard(detailCard)}
+                    >
+                      <UserPlus size={14} />
+                      {friendCardIds.has(detailCard.id)
+                        ? "已是好友"
+                        : pendingCardIds.has(detailCard.id)
+                          ? "已发申请"
+                          : "加好友"}
+                    </button>
+                    <button type="button" className="ws-primary" onClick={() => handleClickChatWithCard(detailCard)}>
+                      <MessageCircle size={14} /> 发消息 / 发起协作
+                    </button>
+                  </>
                 )}
               </div>
             </div>

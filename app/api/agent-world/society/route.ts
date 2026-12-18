@@ -16,14 +16,21 @@ import {
   workShopShift,
 } from "@/lib/platform/agent-world-society";
 import {
+  claimArcadeVictoryReward,
+  claimGtaMissionReward,
   dispatchAgentAutonomousTask,
   getDailyAgentReport,
+  getDailyRewardQuota,
   getOrInitAgentProfile,
   listCreditTransfers,
+  listFriendships,
   listLobbyMessages,
   listRomanceMessages,
   moveAgentWalletCredits,
   postLobbyMessage,
+  removeFriendship,
+  respondFriendRequest,
+  sendFriendRequest,
   sendRomanceMessage,
   transferCreditsToUser,
   updateAgentProfile,
@@ -85,18 +92,36 @@ export function GET(request: Request) {
       return reply({ messages }, 200, visitor.cookie);
     }
 
-    const [matches, relationships, shopsData, stockData, jointProjects, myProfile, dailyReport, lobbyMessages, transfers] =
-      await Promise.all([
-        listMahjongMatches(db, accountId),
-        listRelationships(db, accountId),
-        listShopsAndShifts(db, accountId),
-        getStockMarket(db, accountId),
-        listJointProjects(db, accountId),
-        getOrInitAgentProfile(db, { ownerId: visitor.ownerId, accountId }),
-        getDailyAgentReport(db, accountId),
-        listLobbyMessages(db),
-        listCreditTransfers(db, accountId),
-      ]);
+    if (section === "friends") {
+      const friendships = await listFriendships(db, accountId);
+      return reply({ signedIn: Boolean(accountId), ...friendships }, 200, visitor.cookie);
+    }
+
+    const [
+      matches,
+      relationships,
+      shopsData,
+      stockData,
+      jointProjects,
+      myProfile,
+      dailyReport,
+      lobbyMessages,
+      transfers,
+      friendships,
+      rewardQuota,
+    ] = await Promise.all([
+      listMahjongMatches(db, accountId),
+      listRelationships(db, accountId),
+      listShopsAndShifts(db, accountId),
+      getStockMarket(db, accountId),
+      listJointProjects(db, accountId),
+      getOrInitAgentProfile(db, { ownerId: visitor.ownerId, accountId }),
+      getDailyAgentReport(db, accountId),
+      listLobbyMessages(db),
+      listCreditTransfers(db, accountId),
+      listFriendships(db, accountId),
+      getDailyRewardQuota(db, accountId),
+    ]);
 
     return reply(
       {
@@ -114,6 +139,10 @@ export function GET(request: Request) {
         dailyReport,
         lobbyMessages,
         transfers,
+        friends: friendships.friends,
+        incomingRequests: friendships.incomingRequests,
+        outgoingRequests: friendships.outgoingRequests,
+        rewardQuota,
       },
       200,
       visitor.cookie,
@@ -261,10 +290,56 @@ export function POST(request: Request) {
         return reply(res, 200, visitor.cookie);
       }
       case "agent_dispatch": {
-        const mode = (["free", "mahjong", "work", "stock", "social"].includes(String(body.mode))
+        const mode = (["free", "gta", "mahjong", "work", "stock", "social"].includes(String(body.mode))
           ? String(body.mode)
           : "free") as AgentActivityMode;
         const res = await dispatchAgentAutonomousTask(db, { ownerId: visitor.ownerId, accountId }, mode);
+        return reply(res, 200, visitor.cookie);
+      }
+      case "friend_request": {
+        const res = await sendFriendRequest(
+          db,
+          { ownerId: visitor.ownerId, accountId },
+          {
+            targetCardId: typeof body.targetCardId === "string" ? body.targetCardId : undefined,
+            shortCodeOrEmail: typeof body.shortCodeOrEmail === "string" ? body.shortCodeOrEmail : undefined,
+            greeting: typeof body.greeting === "string" ? body.greeting : undefined,
+          },
+        );
+        return reply(res, 201, visitor.cookie);
+      }
+      case "friend_respond": {
+        const res = await respondFriendRequest(db, accountId, {
+          friendshipId: String(body.friendshipId || ""),
+          decision: body.decision === "reject" ? "reject" : "accept",
+        });
+        return reply(res, 200, visitor.cookie);
+      }
+      case "friend_remove": {
+        await removeFriendship(db, accountId, String(body.friendshipId || ""));
+        return reply({ ok: true }, 200, visitor.cookie);
+      }
+      case "gta_mission_claim": {
+        const res = await claimGtaMissionReward(
+          db,
+          { ownerId: visitor.ownerId, accountId },
+          {
+            missionId: String(body.missionId || ""),
+            elapsedSec: typeof body.elapsedSec === "number" ? body.elapsedSec : undefined,
+          },
+        );
+        return reply(res, 200, visitor.cookie);
+      }
+      case "arcade_reward_claim": {
+        const res = await claimArcadeVictoryReward(
+          db,
+          { ownerId: visitor.ownerId, accountId },
+          {
+            game: body.game === "tank" ? "tank" : "snake",
+            stage: typeof body.stage === "number" ? body.stage : 1,
+            score: typeof body.score === "number" ? body.score : 0,
+          },
+        );
         return reply(res, 200, visitor.cookie);
       }
       case "lobby_send": {

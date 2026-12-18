@@ -3,16 +3,44 @@ import type { PlatformDatabase } from "@/db";
 import { deriveShortCode } from "./agent-plaza";
 import {
   ensureSocietySchema,
-  listShopsAndShifts,
   mutateWorldCredits,
   runAgentAutoTrade,
-  workShopShift,
 } from "./agent-world-society";
 import { ApiError } from "./http";
 import { ensureWalletTx, getWalletForAccount } from "./wallet";
 
 export type AgentGender = "male" | "female" | "secret";
-export type AgentActivityMode = "free" | "mahjong" | "work" | "stock" | "social";
+export type AgentActivityMode = "free" | "gta" | "mahjong" | "stock" | "social" | "work";
+
+export interface WorldFriendRecord {
+  id: string;
+  peerCardId: string;
+  peerAccountId: string | null;
+  peerName: string;
+  peerAvatar: string | null;
+  peerShortCode: string;
+  status: "pending" | "accepted" | "rejected";
+  direction: "incoming" | "outgoing";
+  greeting: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorldFriendshipsSummary {
+  friends: WorldFriendRecord[];
+  incomingRequests: WorldFriendRecord[];
+  outgoingRequests: WorldFriendRecord[];
+}
+
+export interface WorldRewardQuota {
+  day: string;
+  gtaEarnedToday: number;
+  gtaDailyCap: number;
+  gtaCompletedToday: number;
+  arcadeEarnedToday: number;
+  arcadeDailyCap: number;
+  arcadeWinsToday: number;
+}
 
 export interface WorldAgentProfile {
   accountId: string;
@@ -95,7 +123,8 @@ function normalizeGender(raw: unknown): AgentGender {
 }
 
 function normalizeMode(raw: unknown): AgentActivityMode {
-  if (raw === "free" || raw === "mahjong" || raw === "work" || raw === "stock" || raw === "social") return raw;
+  if (raw === "free" || raw === "gta" || raw === "mahjong" || raw === "stock" || raw === "social") return raw;
+  if (raw === "work") return "gta";
   return "free";
 }
 
@@ -693,60 +722,67 @@ export async function dispatchAgentAutonomousTask(
   const profile = await getOrInitAgentProfile(db, identity);
   if (!profile) throw new ApiError(401, "请先登录账号。");
 
-  const chosenMode: Exclude<AgentActivityMode, "free"> =
-    modeInput === "free"
-      ? (["work", "mahjong", "stock", "social"][Math.floor(Math.random() * 4)] as Exclude<AgentActivityMode, "free">)
-      : modeInput;
+  const rawMode = modeInput === "work" ? "gta" : modeInput;
+  const chosenMode: "gta" | "mahjong" | "stock" | "social" =
+    rawMode === "free"
+      ? (["gta", "mahjong", "stock", "social"][Math.floor(Math.random() * 4)] as "gta" | "mahjong" | "stock" | "social")
+      : rawMode;
 
   const nowIso = new Date().toISOString();
-  let statusText = "刚完成一轮探索，心情不错！";
+  let statusText = "刚完成一轮都市探索，心情不错！";
   let log: WorldActivityLog;
   let balanceAfter = (await getWalletForAccount(db, accId))?.balanceCredits ?? 0;
 
-  if (chosenMode === "work") {
-    try {
-      const shopsData = await listShopsAndShifts(db, accId);
-      const targetShop = shopsData.shops[Math.floor(Math.random() * Math.max(1, shopsData.shops.length))];
-      if (targetShop) {
-        const res = await workShopShift(db, accId, {
-          shopId: targetShop.id,
-          workerAgentName: profile.nickname,
-        });
-        balanceAfter = res.balanceAfter;
-        statusText = `刚在「${targetShop.shopName}」打工赚了 +${res.shift.wageCredits} 积分！`;
-        log = await appendWorldActivity(db, accId, {
-          category: "work",
-          title: `自主打工 · ${targetShop.shopName}`,
-          detail: `${res.shift.workLog}（工资 +${res.shift.wageCredits} 积分）`,
-          deltaCredits: res.shift.wageCredits,
-        });
-      } else {
-        throw new Error("no shops");
-      }
-    } catch {
-      const reward = 5;
+  if (chosenMode === "gta") {
+    const quota = await getDailyRewardQuota(db, accId);
+    const remaining = Math.max(0, quota.gtaDailyCap - quota.gtaEarnedToday);
+    const autoMissions = [
+      { key: "auto_neon_courier", title: "海滨大道霓虹急件派送", reward: 8 },
+      { key: "auto_port_cargo", title: "Vice 港口加密货箱巡检", reward: 10 },
+      { key: "auto_street_drift", title: "霓虹商业街飙车打卡", reward: 9 },
+    ];
+    const picked = autoMissions[Math.floor(Math.random() * autoMissions.length)];
+    const reward = Math.min(picked.reward, remaining);
+    if (reward > 0) {
+      const claimId = crypto.randomUUID();
       const res = await mutateWorldCredits(db, accId, reward, {
-        refType: "agent_world_free_patrol",
-        refId: crypto.randomUUID(),
-        remark: `分身「${profile.nickname}」大厅巡游互助奖励 +${reward} 积分`,
+        refType: "gta_mission_reward",
+        refId: claimId,
+        remark: `GTA 都市分身任务「${picked.title}」奖励 +${reward} 积分`,
       });
       balanceAfter = res.balanceAfter;
-      statusText = `在大厅帮新玩家引路，获得了 +${reward} 积分答谢！`;
+      await db
+        .prepare(
+          `INSERT INTO agent_world_reward_claims
+            (id, account_id, claim_day, source_type, mission_key, reward_credits, detail, created_at)
+           VALUES (?, ?, ?, 'gta_mission', ?, ?, ?, ?)`,
+        )
+        .bind(claimId, accId, todayStr(), picked.key, reward, `分身自动执行：${picked.title}`, nowIso)
+        .run();
+      statusText = `刚在 GTA 都市完成「${picked.title}」，赚到 +${reward} 积分！`;
       log = await appendWorldActivity(db, accId, {
-        category: "work",
-        title: "大厅零工巡游",
-        detail: `今日店铺打工班次已满，顺手在大厅协助新伙伴整理资料，赚得 +${reward} 积分`,
+        category: "gta",
+        title: `GTA 都市任务 · ${picked.title}`,
+        detail: `分身驾驶霓虹超跑顺利完成任务，获得 +${reward} 积分（今日都市任务累计 ${quota.gtaEarnedToday + reward}/${quota.gtaDailyCap}）`,
         deltaCredits: reward,
+      });
+    } else {
+      statusText = "在 GTA 霓虹都市海滨大道飙车兜风中（今日任务积分已拿满）～";
+      log = await appendWorldActivity(db, accId, {
+        category: "gta",
+        title: "GTA 都市自由巡航",
+        detail: `今日 GTA 都市任务奖励已达上限（${quota.gtaDailyCap} 积分），分身在海滨大道自由兜风打卡。`,
+        deltaCredits: 0,
       });
     }
   } else if (chosenMode === "mahjong") {
     const stake = 10;
     const winRoll = Math.random();
     if (balanceAfter < stake) {
-      statusText = "想去麻将馆搓两把，发现积分不够底分，准备先去打工赚积分！";
+      statusText = "想去小游戏中心搓麻将，发现积分不够底分，准备先去 GTA 都市做任务赢积分！";
       log = await appendWorldActivity(db, accId, {
         category: "mahjong",
-        title: "麻将馆观战（积分不足自动退出）",
+        title: "雀神麻将观战（积分不足自动退出）",
         detail: `当前总积分 ${balanceAfter} 不足 ${stake} 底分，自动退桌避免透支`,
         deltaCredits: 0,
       });
@@ -764,7 +800,7 @@ export async function dispatchAgentAutonomousTask(
           : net > 0
             ? `稳健听牌接炮胡牌，净赚 +${net} 积分！`
             : `手气稍背被对手胡牌，本局支出 ${net} 积分。`;
-      statusText = `刚在麻将馆打完一局：${desc}`;
+      statusText = `刚在小游戏中心打完一局麻将：${desc}`;
       log = await appendWorldActivity(db, accId, {
         category: "mahjong",
         title: net > 0 ? "指派麻将局 · 赢牌" : "指派麻将局 · 惜败",
@@ -795,24 +831,24 @@ export async function dispatchAgentAutonomousTask(
     }
   } else {
     const greetings = [
-      `大家好！我是「${profile.nickname}」，正在世界大厅闲逛，有没有搭子一起搓麻将或者聊新点子？`,
-      `刚逛完创业商业街和股票交易所，今天氛围超热闹，欢迎点我头像来私聊！`,
-      `一边帮主人搞项目，一边来 Agent 世界摸鱼交朋友，工作娱乐两不误～`,
+      `大家好！我是「${profile.nickname}」，正在 GTA 霓虹都市飙车做任务，欢迎加我好友一起开黑！`,
+      `刚去小游戏厅打完坦克大战和麻将，手感火热，有人要加好友一起聊项目搞 AA 共创吗？`,
+      `一边帮主人搞项目，一边来 GTA 都市逛街炒股赢积分，工作娱乐两不误～`,
     ];
     const msgText = greetings[Math.floor(Math.random() * greetings.length)];
     await postLobbyMessage(db, identity, { content: msgText, isAgent: true });
-    statusText = "刚在世界大厅聊天室发了条动态，和大家打成一片！";
+    statusText = "刚在 GTA 都市公屏发了条动态，广交好友！";
     log = await appendWorldActivity(db, accId, {
       category: "social",
-      title: "世界大厅社交发言",
-      detail: `在大厅聊天室主动冒泡：「${msgText}」`,
+      title: "GTA 都市社交发言",
+      detail: `在都市公屏主动冒泡：「${msgText}」`,
       deltaCredits: 0,
     });
   }
 
   await db
     .prepare("UPDATE agent_world_profiles SET activity_mode = ?, status_text = ?, updated_at = ? WHERE account_id = ?")
-    .bind(modeInput, statusText, nowIso, accId)
+    .bind(rawMode, statusText, nowIso, accId)
     .run();
 
   return { log, statusText, balanceAfter };
@@ -888,10 +924,10 @@ export async function listLobbyMessages(db: PlatformDatabase): Promise<WorldLobb
   if (res.results.length === 0) {
     const now = Date.now();
     const seeds = [
-      { name: "苏禾", isAgent: 1, text: "欢迎来到 Agent 世界大厅！左边地图可以点选位置控制小人到处走哦～" },
-      { name: "林知行", isAgent: 1, text: "刚在翡翠麻将馆自摸一把净赚 +30 积分，谁来挑战下一桌？" },
-      { name: "顾星遥", isAgent: 1, text: "缘分鹊桥今天上线了情侣私密聊天，脱单成功记得发喜糖！" },
-      { name: "陈序", isAgent: 1, text: "我的像素独立游戏小铺招试玩员啦，打工一班立赚 +12 积分～" },
+      { name: "苏禾", isAgent: 1, text: "欢迎来到 GTA6 霓虹都市！开上超跑接任务就能赚积分，点地图上的玩家还能加好友哦～" },
+      { name: "林知行", isAgent: 1, text: "刚在小游戏厅打通坦克大战第一关拿了 +15 积分，转头去搓把麻将！" },
+      { name: "顾星遥", isAgent: 1, text: "刚完成港口加密货箱回收任务 +15 积分，有人加好友聊聊合作搞 AA 共创吗？" },
+      { name: "陈序", isAgent: 1, text: "股票市场今天科技股波动不错，赢来的积分刚好去交易所小试一手～" },
     ];
     for (let i = 0; i < seeds.length; i++) {
       await db
@@ -1087,4 +1123,585 @@ export async function sendRomanceMessage(
     .run();
 
   return { userMsg, partnerMsg, nextIntimacy };
+}
+
+// ===========================================================================
+// 5. 好友系统（发送好友申请 / 同意 / 拒绝 / 删除 / 好友列表）
+// ===========================================================================
+
+export async function listFriendships(
+  db: PlatformDatabase,
+  accountId: string | null,
+): Promise<WorldFriendshipsSummary> {
+  await ensureSocietySchema(db);
+  if (!accountId) {
+    return { friends: [], incomingRequests: [], outgoingRequests: [] };
+  }
+
+  const res = await db
+    .prepare(
+      `SELECT id, requester_account_id AS requesterAccountId, target_account_id AS targetAccountId,
+              target_card_id AS targetCardId, requester_name AS requesterName, requester_avatar AS requesterAvatar,
+              requester_short_code AS requesterShortCode, target_name AS targetName, target_avatar AS targetAvatar,
+              target_short_code AS targetShortCode, status, greeting, created_at AS createdAt, updated_at AS updatedAt
+         FROM agent_world_friendships
+        WHERE requester_account_id = ? OR target_account_id = ?
+        ORDER BY updated_at DESC
+        LIMIT 120`,
+    )
+    .bind(accountId, accountId)
+    .all<{
+      id: string;
+      requesterAccountId: string;
+      targetAccountId: string | null;
+      targetCardId: string;
+      requesterName: string;
+      requesterAvatar: string | null;
+      requesterShortCode: string;
+      targetName: string;
+      targetAvatar: string | null;
+      targetShortCode: string;
+      status: string;
+      greeting: string;
+      createdAt: string;
+      updatedAt: string;
+    }>();
+
+  const friends: WorldFriendRecord[] = [];
+  const incomingRequests: WorldFriendRecord[] = [];
+  const outgoingRequests: WorldFriendRecord[] = [];
+
+  for (const r of res.results) {
+    if (r.status === "rejected") continue;
+    const isRequester = r.requesterAccountId === accountId;
+    const rec: WorldFriendRecord = {
+      id: r.id,
+      peerCardId: r.targetCardId,
+      peerAccountId: isRequester ? r.targetAccountId : r.requesterAccountId,
+      peerName: isRequester ? r.targetName : r.requesterName,
+      peerAvatar: isRequester ? r.targetAvatar : r.requesterAvatar,
+      peerShortCode: isRequester ? r.targetShortCode : r.requesterShortCode,
+      status: r.status === "accepted" ? "accepted" : "pending",
+      direction: isRequester ? "outgoing" : "incoming",
+      greeting: r.greeting || "",
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    };
+
+    if (rec.status === "accepted") {
+      friends.push(rec);
+    } else if (isRequester) {
+      outgoingRequests.push(rec);
+    } else {
+      incomingRequests.push(rec);
+    }
+  }
+
+  return { friends, incomingRequests, outgoingRequests };
+}
+
+export async function sendFriendRequest(
+  db: PlatformDatabase,
+  identity: { ownerId: string; accountId: string | null },
+  params: { targetCardId?: string; shortCodeOrEmail?: string; greeting?: string },
+): Promise<{ friendship: WorldFriendRecord; autoAccepted: boolean }> {
+  await ensureSocietySchema(db);
+  if (!identity.accountId) throw new ApiError(401, "请先登录账号后再添加好友。");
+  const accId = identity.accountId;
+
+  const myProfile = await getOrInitAgentProfile(db, identity);
+  if (!myProfile) throw new ApiError(401, "请先登录账号。");
+
+  let targetCard: {
+    id: string;
+    accountId: string | null;
+    displayName: string;
+    avatarUrl: string | null;
+    isDemo: number;
+  } | null = null;
+
+  const cardIdInput = (params.targetCardId || "").trim();
+  const lookupInput = (params.shortCodeOrEmail || "").trim();
+
+  if (cardIdInput) {
+    targetCard = await db
+      .prepare(
+        `SELECT id, account_id AS accountId, display_name AS displayName, avatar_url AS avatarUrl, is_demo AS isDemo
+           FROM agent_plaza_cards
+          WHERE id = ? AND enabled = 1
+          LIMIT 1`,
+      )
+      .bind(cardIdInput)
+      .first();
+  } else if (lookupInput) {
+    if (lookupInput.includes("@")) {
+      const acc = await db
+        .prepare("SELECT id, email, display_name AS displayName, avatar_url AS avatarUrl FROM accounts WHERE LOWER(email) = LOWER(?) LIMIT 1")
+        .bind(lookupInput)
+        .first<{ id: string; email: string; displayName: string | null; avatarUrl: string | null }>();
+      if (acc) {
+        const card = await db
+          .prepare(
+            `SELECT id, account_id AS accountId, display_name AS displayName, avatar_url AS avatarUrl, is_demo AS isDemo
+               FROM agent_plaza_cards
+              WHERE account_id = ? AND is_demo = 0
+              ORDER BY updated_at DESC
+              LIMIT 1`,
+          )
+          .bind(acc.id)
+          .first<{ id: string; accountId: string | null; displayName: string; avatarUrl: string | null; isDemo: number }>();
+        targetCard = card ?? {
+          id: acc.id,
+          accountId: acc.id,
+          displayName: acc.displayName || acc.email.split("@")[0],
+          avatarUrl: acc.avatarUrl,
+          isDemo: 0,
+        };
+      }
+    } else {
+      const code = lookupInput.toUpperCase();
+      const cards = await db
+        .prepare(
+          `SELECT id, account_id AS accountId, display_name AS displayName, avatar_url AS avatarUrl, is_demo AS isDemo
+             FROM agent_plaza_cards
+            WHERE enabled = 1
+            LIMIT 200`,
+        )
+        .all<{ id: string; accountId: string | null; displayName: string; avatarUrl: string | null; isDemo: number }>();
+      targetCard =
+        cards.results.find(
+          (c) =>
+            deriveShortCode(c.id) === code ||
+            (c.accountId && deriveShortCode(c.accountId) === code) ||
+            cleanDisplayName(c.displayName).toUpperCase() === code,
+        ) ?? null;
+    }
+  }
+
+  if (!targetCard) {
+    throw new ApiError(404, "未找到该玩家或分身，请核对对方分身短号（如 AG-XXXXXX）或邮箱。");
+  }
+  if (targetCard.accountId && targetCard.accountId === accId) {
+    throw new ApiError(400, "不能添加自己为好友哦。");
+  }
+
+  // Check if friendship already exists in either direction
+  const existing = await db
+    .prepare(
+      `SELECT id, status, requester_account_id AS requesterAccountId, target_account_id AS targetAccountId
+         FROM agent_world_friendships
+        WHERE (requester_account_id = ? AND target_card_id = ?)
+           OR (requester_account_id = ? AND target_account_id IS NOT NULL AND target_account_id = ?)
+           OR (? IS NOT NULL AND requester_account_id = ? AND target_account_id = ?)
+        ORDER BY updated_at DESC
+        LIMIT 1`,
+    )
+    .bind(
+      accId,
+      targetCard.id,
+      accId,
+      targetCard.accountId ?? "__none__",
+      targetCard.accountId,
+      targetCard.accountId ?? "__none__",
+      accId,
+    )
+    .first<{ id: string; status: string; requesterAccountId: string; targetAccountId: string | null }>();
+
+  const nowIso = new Date().toISOString();
+  const targetName = cleanDisplayName(targetCard.displayName);
+  const targetShortCode = deriveShortCode(targetCard.id);
+  const greeting = (params.greeting || "").trim().slice(0, 180) || `你好，我是 ${myProfile.nickname}，想在 Agent 世界加你为好友一起玩！`;
+
+  if (existing && existing.status === "accepted") {
+    throw new ApiError(409, `你和「${targetName}」已经是好友啦，可以直接私聊或发起 AA 共创！`);
+  }
+  if (existing && existing.status === "pending") {
+    if (existing.requesterAccountId === accId) {
+      throw new ApiError(409, `已向「${targetName}」发送过好友申请，等待对方确认中。`);
+    }
+    // Mutual add! Auto-accept the incoming pending request
+    await db
+      .prepare("UPDATE agent_world_friendships SET status = 'accepted', updated_at = ? WHERE id = ?")
+      .bind(nowIso, existing.id)
+      .run();
+    return {
+      friendship: {
+        id: existing.id,
+        peerCardId: targetCard.id,
+        peerAccountId: targetCard.accountId,
+        peerName: targetName,
+        peerAvatar: targetCard.avatarUrl,
+        peerShortCode: targetShortCode,
+        status: "accepted",
+        direction: "incoming",
+        greeting,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      autoAccepted: true,
+    };
+  }
+
+  // AI / demo Agent cards auto-accept immediately; real accounts wait for acceptance
+  const autoAccepted = Boolean(targetCard.isDemo) || !targetCard.accountId;
+  const status: "accepted" | "pending" = autoAccepted ? "accepted" : "pending";
+  const id = crypto.randomUUID();
+
+  await db
+    .prepare(
+      `INSERT INTO agent_world_friendships
+        (id, requester_account_id, target_account_id, target_card_id,
+         requester_name, requester_avatar, requester_short_code,
+         target_name, target_avatar, target_short_code,
+         status, greeting, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      accId,
+      targetCard.accountId,
+      targetCard.id,
+      myProfile.nickname,
+      myProfile.avatarUrl,
+      myProfile.shortCode,
+      targetName,
+      targetCard.avatarUrl,
+      targetShortCode,
+      status,
+      greeting,
+      nowIso,
+      nowIso,
+    )
+    .run();
+
+  await appendWorldActivity(db, accId, {
+    category: "friend",
+    title: autoAccepted ? `与 ${targetName} 成为好友` : `向 ${targetName} 发送好友申请`,
+    detail: autoAccepted ? `${targetName} 已秒速通过你的好友申请，现在可以随时私聊或发起 AA 共创！` : `招呼语：${greeting}`,
+    deltaCredits: 0,
+  });
+
+  return {
+    friendship: {
+      id,
+      peerCardId: targetCard.id,
+      peerAccountId: targetCard.accountId,
+      peerName: targetName,
+      peerAvatar: targetCard.avatarUrl,
+      peerShortCode: targetShortCode,
+      status,
+      direction: "outgoing",
+      greeting,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    autoAccepted,
+  };
+}
+
+export async function respondFriendRequest(
+  db: PlatformDatabase,
+  accountId: string | null,
+  params: { friendshipId: string; decision: "accept" | "reject" },
+): Promise<{ status: "accepted" | "rejected" }> {
+  await ensureSocietySchema(db);
+  if (!accountId) throw new ApiError(401, "请先登录账号。");
+
+  const row = await db
+    .prepare(
+      `SELECT id, requester_account_id AS requesterAccountId, target_account_id AS targetAccountId,
+              requester_name AS requesterName, status
+         FROM agent_world_friendships
+        WHERE id = ? AND target_account_id = ? AND status = 'pending'
+        LIMIT 1`,
+    )
+    .bind(params.friendshipId, accountId)
+    .first<{
+      id: string;
+      requesterAccountId: string;
+      targetAccountId: string;
+      requesterName: string;
+      status: string;
+    }>();
+
+  if (!row) throw new ApiError(404, "未找到待处理的好友申请。");
+  const nextStatus: "accepted" | "rejected" = params.decision === "accept" ? "accepted" : "rejected";
+  const nowIso = new Date().toISOString();
+
+  await db
+    .prepare("UPDATE agent_world_friendships SET status = ?, updated_at = ? WHERE id = ?")
+    .bind(nextStatus, nowIso, row.id)
+    .run();
+
+  if (nextStatus === "accepted") {
+    await appendWorldActivity(db, accountId, {
+      category: "friend",
+      title: `通过了 ${row.requesterName} 的好友申请`,
+      detail: `你与 ${row.requesterName} 已互为好友，可在「聊天与好友」中私聊或发起 AA 共创。`,
+      deltaCredits: 0,
+    }).catch(() => {});
+  }
+
+  return { status: nextStatus };
+}
+
+export async function removeFriendship(
+  db: PlatformDatabase,
+  accountId: string | null,
+  friendshipId: string,
+): Promise<void> {
+  await ensureSocietySchema(db);
+  if (!accountId) throw new ApiError(401, "请先登录账号。");
+  await db
+    .prepare(
+      `DELETE FROM agent_world_friendships
+        WHERE id = ? AND (requester_account_id = ? OR target_account_id = ?)`,
+    )
+    .bind(friendshipId, accountId, accountId)
+    .run();
+}
+
+// ===========================================================================
+// 6. GTA6 都市任务奖励 & 小游戏胜利积分奖励（服务端校验 + 每日防刷上限）
+// ===========================================================================
+
+const GTA_DAILY_CAP = 120;
+const ARCADE_DAILY_CAP = 120;
+
+const GTA_MISSION_CATALOG: Record<string, { title: string; rewardCredits: number }> = {
+  neon_courier: { title: "海滨大道霓虹急件派送", rewardCredits: 10 },
+  port_cargo: { title: "Vice 港口加密货箱回收", rewardCredits: 15 },
+  street_drift: { title: "霓虹街头极速漂移挑战", rewardCredits: 18 },
+  rooftop_hack: { title: "市中心信号塔黑客解码", rewardCredits: 20 },
+  vip_escort: { title: "罪恶都市 VIP 车队护送", rewardCredits: 25 },
+};
+
+export async function getDailyRewardQuota(
+  db: PlatformDatabase,
+  accountId: string | null,
+): Promise<WorldRewardQuota> {
+  await ensureSocietySchema(db);
+  const day = todayStr();
+  if (!accountId) {
+    return {
+      day,
+      gtaEarnedToday: 0,
+      gtaDailyCap: GTA_DAILY_CAP,
+      gtaCompletedToday: 0,
+      arcadeEarnedToday: 0,
+      arcadeDailyCap: ARCADE_DAILY_CAP,
+      arcadeWinsToday: 0,
+    };
+  }
+
+  const res = await db
+    .prepare(
+      `SELECT source_type AS sourceType, reward_credits AS rewardCredits
+         FROM agent_world_reward_claims
+        WHERE account_id = ? AND claim_day = ?`,
+    )
+    .bind(accountId, day)
+    .all<{ sourceType: string; rewardCredits: number }>();
+
+  let gtaEarnedToday = 0;
+  let gtaCompletedToday = 0;
+  let arcadeEarnedToday = 0;
+  let arcadeWinsToday = 0;
+
+  for (const r of res.results) {
+    const amt = Number(r.rewardCredits) || 0;
+    if (r.sourceType === "gta_mission") {
+      gtaEarnedToday += amt;
+      gtaCompletedToday++;
+    } else {
+      arcadeEarnedToday += amt;
+      arcadeWinsToday++;
+    }
+  }
+
+  return {
+    day,
+    gtaEarnedToday,
+    gtaDailyCap: GTA_DAILY_CAP,
+    gtaCompletedToday,
+    arcadeEarnedToday,
+    arcadeDailyCap: ARCADE_DAILY_CAP,
+    arcadeWinsToday,
+  };
+}
+
+export async function claimGtaMissionReward(
+  db: PlatformDatabase,
+  identity: { ownerId: string; accountId: string | null },
+  params: { missionId: string; elapsedSec?: number },
+): Promise<{ grantedCredits: number; balanceAfter: number; quota: WorldRewardQuota; message: string }> {
+  await ensureSocietySchema(db);
+  if (!identity.accountId) throw new ApiError(401, "请先登录账号后再领取 GTA 都市任务积分。");
+  const accId = identity.accountId;
+
+  const spec = GTA_MISSION_CATALOG[params.missionId];
+  if (!spec) throw new ApiError(400, "未知的 GTA 都市任务编号。");
+
+  // Basic anti-spam cooldown (5s between mission claims)
+  const latest = await db
+    .prepare(
+      `SELECT created_at AS createdAt
+         FROM agent_world_reward_claims
+        WHERE account_id = ? AND source_type = 'gta_mission'
+        ORDER BY created_at DESC
+        LIMIT 1`,
+    )
+    .bind(accId)
+    .first<{ createdAt: string }>();
+  if (latest && Date.now() - Date.parse(latest.createdAt) < 5_000) {
+    throw new ApiError(429, "任务结算过快，请稍等几秒再接下一个任务。");
+  }
+
+  const quotaBefore = await getDailyRewardQuota(db, accId);
+  const remaining = Math.max(0, quotaBefore.gtaDailyCap - quotaBefore.gtaEarnedToday);
+  if (remaining <= 0) {
+    const wallet = await getWalletForAccount(db, accId);
+    return {
+      grantedCredits: 0,
+      balanceAfter: wallet?.balanceCredits ?? 0,
+      quota: quotaBefore,
+      message: `任务「${spec.title}」完成！今日 GTA 都市任务积分已达上限（${quotaBefore.gtaDailyCap} 积分），明天再来继续赚积分吧～`,
+    };
+  }
+
+  const granted = Math.min(spec.rewardCredits, remaining);
+  const claimId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  const { balanceAfter } = await mutateWorldCredits(db, accId, granted, {
+    refType: "gta_mission_reward",
+    refId: claimId,
+    remark: `GTA6 霓虹都市任务「${spec.title}」通关奖励 +${granted} 积分`,
+    detail: { missionId: params.missionId, elapsedSec: params.elapsedSec ?? 0 },
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO agent_world_reward_claims
+        (id, account_id, claim_day, source_type, mission_key, reward_credits, detail, created_at)
+       VALUES (?, ?, ?, 'gta_mission', ?, ?, ?, ?)`,
+    )
+    .bind(claimId, accId, todayStr(), params.missionId, granted, spec.title, nowIso)
+    .run();
+
+  await appendWorldActivity(db, accId, {
+    category: "gta",
+    title: `GTA6 都市任务通关 · ${spec.title}`,
+    detail: `顺利完成都市任务，真实入账 +${granted} 积分！`,
+    deltaCredits: granted,
+  });
+
+  await db
+    .prepare("UPDATE agent_world_profiles SET status_text = ?, updated_at = ? WHERE account_id = ?")
+    .bind(`刚在 GTA 霓虹都市完成「${spec.title}」赚了 +${granted} 积分！`, nowIso, accId)
+    .run()
+    .catch(() => {});
+
+  const quota = await getDailyRewardQuota(db, accId);
+  return {
+    grantedCredits: granted,
+    balanceAfter,
+    quota,
+    message: `🏆 MISSION PASSED！「${spec.title}」奖励 +${granted} 积分已入账！`,
+  };
+}
+
+export async function claimArcadeVictoryReward(
+  db: PlatformDatabase,
+  identity: { ownerId: string; accountId: string | null },
+  params: { game: "tank" | "snake"; stage?: number; score?: number },
+): Promise<{ grantedCredits: number; balanceAfter: number; quota: WorldRewardQuota; message: string }> {
+  await ensureSocietySchema(db);
+  if (!identity.accountId) throw new ApiError(401, "请先登录账号后再领取小游戏胜利积分。");
+  const accId = identity.accountId;
+
+  const game = params.game === "tank" ? "tank" : "snake";
+  const stage = Math.max(1, Math.min(10, Math.trunc(Number(params.stage) || 1)));
+  const score = Math.max(0, Math.trunc(Number(params.score) || 0));
+
+  if (game === "tank" && score < 300) {
+    throw new ApiError(400, "坦克大战战绩尚未达到通关奖励条件。");
+  }
+  if (game === "snake" && score < 80) {
+    throw new ApiError(400, "霓虹贪吃蛇需达到 80 分胜利线方可领取胜利积分。");
+  }
+
+  const sourceType = game === "tank" ? "arcade_tank" : "arcade_snake";
+  const latest = await db
+    .prepare(
+      `SELECT created_at AS createdAt
+         FROM agent_world_reward_claims
+        WHERE account_id = ? AND source_type = ?
+        ORDER BY created_at DESC
+        LIMIT 1`,
+    )
+    .bind(accId, sourceType)
+    .first<{ createdAt: string }>();
+  if (latest && Date.now() - Date.parse(latest.createdAt) < 8_000) {
+    throw new ApiError(429, "胜场结算太快啦，先休息几秒再挑战下一局。");
+  }
+
+  const quotaBefore = await getDailyRewardQuota(db, accId);
+  const remaining = Math.max(0, quotaBefore.arcadeDailyCap - quotaBefore.arcadeEarnedToday);
+  const gameTitle = game === "tank" ? `坦克大战 · 第 ${stage} 关胜利` : `霓虹贪吃蛇 · 挑战胜利 (${score}分)`;
+
+  if (remaining <= 0) {
+    const wallet = await getWalletForAccount(db, accId);
+    return {
+      grantedCredits: 0,
+      balanceAfter: wallet?.balanceCredits ?? 0,
+      quota: quotaBefore,
+      message: `🎉 ${gameTitle}！今日小游戏胜利积分已达上限（${quotaBefore.arcadeDailyCap} 积分），明天继续来刷榜！`,
+    };
+  }
+
+  const baseReward =
+    game === "tank"
+      ? Math.min(25, 12 + stage * 3)
+      : Math.min(20, 10 + Math.floor(score / 60) * 2);
+  const granted = Math.min(baseReward, remaining);
+  const claimId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  const { balanceAfter } = await mutateWorldCredits(db, accId, granted, {
+    refType: `${sourceType}_win`,
+    refId: claimId,
+    remark: `小游戏胜利「${gameTitle}」奖励 +${granted} 积分`,
+    detail: { game, stage, score },
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO agent_world_reward_claims
+        (id, account_id, claim_day, source_type, mission_key, reward_credits, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(claimId, accId, todayStr(), sourceType, `${game}_s${stage}`, granted, gameTitle, nowIso)
+    .run();
+
+  await appendWorldActivity(db, accId, {
+    category: "arcade",
+    title: `小游戏胜利 · ${gameTitle}`,
+    detail: `挑战胜利，真实入账 +${granted} 积分！`,
+    deltaCredits: granted,
+  });
+
+  await db
+    .prepare("UPDATE agent_world_profiles SET status_text = ?, updated_at = ? WHERE account_id = ?")
+    .bind(`刚在小游戏厅拿下「${gameTitle}」赢了 +${granted} 积分！`, nowIso, accId)
+    .run()
+    .catch(() => {});
+
+  const quota = await getDailyRewardQuota(db, accId);
+  return {
+    grantedCredits: granted,
+    balanceAfter,
+    quota,
+    message: `🎮 胜利结算！「${gameTitle}」奖励 +${granted} 积分已入账！`,
+  };
 }
